@@ -209,7 +209,7 @@ when a server binary exists. Install Playwright with
 
 ## 10. Study content and exam boards
 
-- Core and timetable subjects: `web/src/data/rag.ts`, `rag-more.ts`, `ko*.ts`,
+- Core subjects: `web/src/data/rag.ts`, `rag-more.ts`, `ko*.ts`,
   `papers*.ts`, `paperSubjects.ts`.
 - Option subjects (37): compact specs in `option-languages.ts`,
   `option-humanities.ts`, `option-enterprise.ts`, `option-arts.ts`,
@@ -217,7 +217,11 @@ when a server binary exists. Install Playwright with
   `optionKit.ts` and collected in `optionSubjects.ts`.
 - Every subject records its exam board and specification (AQA, Edexcel, OCR or
   Eduqas) on its RAG sheet; the Knowledge → Exam boards tab lists them for the
-  student's timetable and profile subjects.
+  student's profile subjects.
+- The school timetable is not bundled. Students import their own school calendar
+  (`.ics`) in Settings → Timetable; the imported events and the revision plan are
+  stored in this browser's local storage (`keystone.calendar.v1` and
+  `keystone.revision.v1`), not on the sync server.
 - Current content totals: 48 subjects, 1,598 RAG subtopics, 281 topics, 281
   knowledge organisers, 482 practice questions and 56 official paper links.
 - To add or edit a subject: change the data file, run

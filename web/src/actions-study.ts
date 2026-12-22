@@ -6,7 +6,7 @@
 import type { App } from './app';
 import { openAiCards, sendTutorMessage } from './actions';
 import { clearDeviceWorkspace, command, getCloudMeta, isOnline, localApiBase, saveCloudMeta } from './core';
-import { activeDecks, activeNotes } from './derive';
+import { activeDecks, activeNotes, subjectIds } from './derive';
 import { KNOWLEDGE } from './data/ko';
 import { PAPER_QUESTIONS } from './data/papers';
 import { firstPaperId } from './data/paperSubjects';
@@ -14,7 +14,12 @@ import { questionInRagTopic } from './data/topicAliases';
 import type { KnowledgeEntry, PaperQuestion } from './data/schema';
 import { clampConfig, loadPomo, modeMinutes, nextAfterFinish, savePomo } from './pomodoro';
 import type { PomoTarget } from './pomodoro';
-import { findSubtopic } from './taskLinks';
+import { findSubtopic, subtopicSelectHtml } from './taskLinks';
+import {
+  defaultRevisionSubjects, importIcsText, loadCalendar, loadRevisionStore, normalizeRevisionConfig,
+  saveCalendar, saveRevisionStore, type RevisionConfig, type RevisionOverride,
+} from './revision';
+import { currentPlan } from './views/timetable';
 import { activeRagMarks, markFor, ragSubjects, sheetsForSubject } from './views/rag';
 import { findKnowledgeForTopic } from './views/knowledge';
 import { clearLiveCache, noteBelongsToSubject, updateLiveBlock } from './views/notes';
@@ -430,6 +435,46 @@ function finishAttemptIfDone(app: App): void {
   }
 }
 
+// ----------------------------- calendar & revision helpers -----------------------------
+
+async function handleCalendarFile(app: App, input: HTMLInputElement): Promise<void> {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const res = importIcsText(text, app.catalog, Date.now(), file.name);
+    if (!res.ok) {
+      app.ui.timetableNotice = { message: res.error, ok: false };
+      app.toast(res.error, 'error');
+      app.render();
+      return;
+    }
+    saveCalendar(res.calendar);
+    app.ui.timetable.weekOffset = 0;
+    const mapped = res.calendar.events.filter((e) => e.k).length;
+    const message = `Imported ${res.calendar.events.length} events from ${file.name} (${mapped} matched to subjects). School timetable is on.`;
+    app.ui.timetableNotice = { message, ok: true };
+    app.toast('School calendar imported. Timetable on.', 'success');
+    app.render();
+  } catch {
+    const message = 'Could not read that file. Choose a school calendar .ics file.';
+    app.ui.timetableNotice = { message, ok: false };
+    app.toast(message, 'error');
+    app.render();
+  }
+}
+
+function saveRevisionConfig(app: App, patch: (config: RevisionConfig) => RevisionConfig): RevisionConfig {
+  const store = loadRevisionStore();
+  const fallback = defaultRevisionSubjects(subjectIds(app.ws.profile));
+  const base = normalizeRevisionConfig(store.config, fallback);
+  const next = patch(base);
+  store.config = next;
+  saveRevisionStore(store);
+  return next;
+}
+
 function logFocusSession(app: App, minutes: number): void {
   const store = loadPomo();
   store.config = app.ui.pomodoro;
@@ -819,10 +864,10 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement)
       go(app, 'timetable');
       return true;
 
-    // ---------------- Timetable ----------------
+    // ---------------- Calendar, school timetable and revision plan ----------------
     case 'tt-week': {
       const delta = Number(ds.delta) || 0;
-      app.ui.timetable.weekOffset = Math.max(-26, Math.min(26, app.ui.timetable.weekOffset + delta));
+      app.ui.timetable.weekOffset = Math.max(-52, Math.min(52, app.ui.timetable.weekOffset + delta));
       app.render();
       return true;
     }
@@ -836,6 +881,77 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement)
       const known = ragSubjects(app).some((s) => s.subjectId === subjectId);
       if (known) openSubjectPage(app, subjectId);
       else go(app, 'subjects');
+      return true;
+    }
+    case 'open-timetable-settings':
+      app.ui.modal = 'settings';
+      app.ui.settingsTab = 'timetable';
+      app.render();
+      return true;
+    case 'tt-pick-calendar': {
+      const input = (document.getElementById('settings-timetable-input') || document.getElementById('timetable-input')) as HTMLInputElement | null;
+      input?.click();
+      return true;
+    }
+    case 'tt-toggle-calendar': {
+      const cal = loadCalendar();
+      if (!cal) {
+        app.toast('Import a school calendar first.', 'info');
+        return true;
+      }
+      const next = { ...cal, enabled: !cal.enabled };
+      saveCalendar(next);
+      app.ui.timetableNotice = {
+        message: next.enabled ? 'School timetable turned on.' : 'School timetable turned off. Revision falls back to the default week.',
+        ok: null,
+      };
+      app.toast(next.enabled ? 'School timetable on.' : 'School timetable off.', 'success');
+      app.render();
+      return true;
+    }
+    case 'tt-remove-calendar': {
+      const cal = loadCalendar();
+      if (!cal) return true;
+      saveCalendar(null);
+      app.ui.timetable.weekOffset = 0;
+      app.ui.timetableNotice = { message: `Removed ${cal.fileName}. Import a school calendar to turn the timetable on again.`, ok: null };
+      app.toast('School calendar removed.', 'info');
+      app.render();
+      return true;
+    }
+    case 'rev-randomise': {
+      const seed = Math.floor(Math.random() * 900000) + 1000;
+      saveRevisionConfig(app, (c) => ({ ...c, seed }));
+      app.toast('Revision plan shuffled. Each subject gets a new order.', 'success');
+      app.render();
+      return true;
+    }
+    case 'rev-edit-block': {
+      const blockId = ds.id || '';
+      if (!blockId) return true;
+      const { plan } = currentPlan(app);
+      const block = plan.days.flatMap((d) => d.blocks).find((b) => b.id === blockId);
+      if (!block) {
+        app.toast('That block is not in this week any more.', 'info');
+        return true;
+      }
+      app.ui.revBlockId = blockId;
+      app.ui.revBlockSubject = block.subjectId;
+      app.ui.modal = 'revision-block';
+      app.render();
+      return true;
+    }
+    case 'rev-block-delete': {
+      const blockId = ds.id || app.ui.revBlockId || '';
+      if (!blockId) return true;
+      const store = loadRevisionStore();
+      store.overrides = { ...store.overrides, [blockId]: { ...store.overrides[blockId], hidden: true } };
+      saveRevisionStore(store);
+      app.ui.modal = null;
+      app.ui.revBlockId = null;
+      app.ui.revBlockSubject = '';
+      app.render();
+      app.toast('Block removed from this week. Change the plan or shuffle for a new block.', 'info');
       return true;
     }
 
@@ -924,7 +1040,21 @@ export function handleStudyInput(app: App, el: HTMLInputElement | HTMLTextAreaEl
 
 /** Change events (selects). Returns true when handled. */
 export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean {
+  if (el.id === 'timetable-input' || el.id === 'settings-timetable-input') {
+    void handleCalendarFile(app, el as HTMLInputElement);
+    return true;
+  }
   const kind = el.dataset.change || '';
+  if (kind === 'rev-block-subject') {
+    const subjectId = el.value || '';
+    app.ui.revBlockSubject = subjectId;
+    const subSelect = document.getElementById('rev-block-subtopic') as HTMLSelectElement | null;
+    if (subSelect) subSelect.innerHTML = subtopicSelectHtml(app, subjectId, '');
+    const info = app.catalog.find((s) => s.id === subjectId);
+    const nameEl = document.querySelector('.cal-modal-summary strong');
+    if (info && nameEl) nameEl.textContent = info.name;
+    return true;
+  }
   if (kind === 'papers-topic') {
     app.ui.papers.topic = el.value || 'all';
     app.ui.papers.openId = null;
@@ -945,6 +1075,72 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
 
 /** Form submit events. Returns true when handled. */
 export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<boolean> {
+  if (form.dataset.form === 'revision-plan') {
+    const data = new FormData(form);
+    const subjects = data.getAll('subjects').filter((v): v is string => typeof v === 'string' && v.length > 0);
+    if (subjects.length === 0) {
+      app.toast('Choose at least one subject for your revision plan.', 'error');
+      return true;
+    }
+    const fallback = defaultRevisionSubjects(subjectIds(app.ws.profile));
+    const cfg = normalizeRevisionConfig({
+      subjects,
+      schoolBlocks: Number(data.get('schoolBlocks')),
+      holidayBlocks: Number(data.get('holidayBlocks')),
+      seed: Number(data.get('seed')),
+    }, fallback);
+    const store = loadRevisionStore();
+    store.config = cfg;
+    saveRevisionStore(store);
+    app.render();
+    app.toast('Revision plan saved.', 'success');
+    return true;
+  }
+  if (form.dataset.form === 'revision-block') {
+    const data = new FormData(form);
+    const blockId = String(data.get('id') || '');
+    if (!blockId) return true;
+    const subjectId = String(data.get('subject_id') || '');
+    const taskIdRaw = String(data.get('task_id') || '');
+    const subSelect = form.querySelector('select[name="subtopic_id"]') as HTMLSelectElement | null;
+    let subtopicId = subSelect?.value || '';
+    const subOption = subSelect?.selectedOptions?.[0];
+    const topicId = subOption?.dataset.topic || '';
+    const paperId = subOption?.dataset.paper || '';
+    let subtopicLabel: string | null = null;
+    if (subtopicId) {
+      const ref = findSubtopic(app, subjectId, subtopicId, topicId, paperId);
+      subtopicLabel = ref ? `${ref.topicTitle} · ${ref.subtopicTitle}` : null;
+    }
+    const task = taskIdRaw ? app.ws.tasks.find((t) => t.id === taskIdRaw && !t.deleted) : null;
+    const taskId = task ? task.id : null;
+    if (!subtopicId && task?.subtopic_id && (!task.subject_id || task.subject_id === subjectId)) {
+      const ref = findSubtopic(app, task.subject_id, task.subtopic_id, task.topic_id, task.paper_id);
+      if (ref) {
+        subtopicId = ref.subtopicId;
+        subtopicLabel = `${ref.topicTitle} · ${ref.subtopicTitle}`;
+      }
+    }
+    const label = String(data.get('label') || '').trim();
+    const done = data.get('done') === 'on';
+    const store = loadRevisionStore();
+    const prev = store.overrides[blockId] || {};
+    const next: RevisionOverride = { ...prev, hidden: false };
+    if (subjectId) next.subjectId = subjectId;
+    if (taskId) next.taskId = taskId; else delete next.taskId;
+    if (subtopicId) next.subtopicId = subtopicId; else delete next.subtopicId;
+    if (subtopicLabel) next.subtopicLabel = subtopicLabel; else delete next.subtopicLabel;
+    if (label) next.label = label; else delete next.label;
+    if (done) next.done = true; else delete next.done;
+    store.overrides = { ...store.overrides, [blockId]: next };
+    saveRevisionStore(store);
+    app.ui.modal = null;
+    app.ui.revBlockId = null;
+    app.ui.revBlockSubject = '';
+    app.render();
+    app.toast('Revision block saved.', 'success');
+    return true;
+  }
   if (form.dataset.form !== 'pomodoro') return false;
   const get = (name: string) => (form.querySelector(`[name="${name}"]`) as HTMLInputElement | null);
   const cfg = clampConfig({

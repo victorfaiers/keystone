@@ -1,207 +1,479 @@
 import type { App } from '../app';
+import { subjectIds, subjectInfo } from '../derive';
+import { esc, icon, plural, tint } from '../ui';
+import { subtopicSelectHtml } from '../taskLinks';
 import {
-  DAYS, DAYS_SHORT, PERIODS, TIMETABLE_SOURCE, dateKeyFromLocal, entriesFor, mondayOf, minutesOf, weekLetterForMonday,
-  type TimetableEntry, type WeekLetter,
-} from '../data/timetable';
-import { esc, icon, tint } from '../ui';
+  BLOCK_MINUTES, MAX_BLOCKS_PER_DAY, buildWeekPlan, dateFromKey, defaultRevisionSubjects, loadCalendar,
+  loadRevisionStore, minutesOf, mondayOf, normalizeRevisionConfig, weekdayIndex,
+  type RevisionBlock, type RevisionConfig, type RevisionOverride, type SchoolCalendar, type SchoolEvent, type WeekPlan,
+} from '../revision';
+import { modalHeader } from './sync';
 
-export interface LessonSlot {
-  entry: TimetableEntry;
-  periodLabel: string;
-  start: string;
-  end: string;
-  dayOffset: number;
-  startsAt: Date;
-  endsAt: Date;
+const DAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const DAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+/** Pixels per minute on the day grid. */
+const SCALE = 1;
+const MIN_GRID_START = 8 * 60;
+const MAX_GRID_END = 21 * 60;
+const DAY_MS = 86400000;
+
+function profilePool(app: App, extra: string[] = []): string[] {
+  const ids = defaultRevisionSubjects(subjectIds(app.ws.profile));
+  for (const id of extra) if (id && !ids.includes(id)) ids.push(id);
+  return ids;
 }
 
-function slotDate(base: Date, dayOffset: number, hhmm: string): Date {
-  const [h, m] = hhmm.split(':').map(Number);
-  return new Date(base.getFullYear(), base.getMonth(), base.getDate() + dayOffset, h || 0, m || 0, 0, 0);
+/** Everything the calendar view and the block editor need for the shown week. */
+export function currentPlan(app: App, now = new Date()) {
+  const store = loadRevisionStore();
+  const calendar: SchoolCalendar | null = loadCalendar();
+  const fallback = defaultRevisionSubjects(subjectIds(app.ws.profile));
+  const config: RevisionConfig = normalizeRevisionConfig(store.config, fallback);
+  const weekOffset = app.ui.timetable.weekOffset;
+  const mondayMs = mondayOf(now) + weekOffset * 7 * DAY_MS;
+  const plan: WeekPlan = buildWeekPlan(mondayMs, config, calendar, store.overrides, now);
+  return { store, calendar, config, plan };
 }
 
-/** The lesson happening now (if any) and the next examined lesson, in local time. */
-export function nowAndNext(now: Date): { current: LessonSlot | null; next: LessonSlot | null } {
-  const today = midnight(now);
-  let current: LessonSlot | null = null;
-  let next: LessonSlot | null = null;
-  for (let offset = 0; offset < 8 && (!current || !next); offset += 1) {
-    const day = new Date(today.getFullYear(), today.getMonth(), today.getDate() + offset);
-    const weekday = day.getDay();
-    if (weekday === 0 || weekday === 6) continue;
-    const letter = weekLetterForMonday(mondayOf(day));
-    const dayIndex = weekday - 1;
-    const entries = entriesFor(letter).filter((e) => e.day === dayIndex);
-    for (const period of PERIODS) {
-      const entry = entries.find((e) => e.period === period.key);
-      if (!entry) continue;
-      const startsAt = slotDate(today, offset, period.start);
-      const endsAt = slotDate(today, offset, period.end);
-      const slot: LessonSlot = { entry, periodLabel: period.label, start: period.start, end: period.end, dayOffset: offset, startsAt, endsAt };
-      if (offset === 0 && now >= startsAt && now < endsAt) current = slot;
-      if (!next && endsAt > now) next = slot;
-    }
-  }
-  return { current, next: next === current ? null : next };
-}
-
-function midnight(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
-}
-
-function relativeDay(slot: LessonSlot, now: Date): string {
-  const days = Math.round((midnight(slot.startsAt).getTime() - midnight(now).getTime()) / 86400000);
-  if (days === 0) return 'today';
-  if (days === 1) return 'tomorrow';
-  return DAYS[slot.startsAt.getDay() === 0 ? 6 : slot.startsAt.getDay() - 1];
-}
-
-function untilText(slot: LessonSlot, now: Date): string {
-  const mins = Math.max(0, Math.round((slot.startsAt.getTime() - now.getTime()) / 60000));
-  if (mins < 1) return 'starting now';
-  if (mins < 60) return `in ${mins} min`;
+function fmtTimeRange(mins: number): string {
   const h = Math.floor(mins / 60);
   const m = mins % 60;
-  return `in ${h}h${m ? ` ${m}m` : ''}`;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
-function entryColor(app: App, entry: TimetableEntry): string {
-  if (entry.color) return entry.color;
-  const info = app.catalog.find((s) => s.id === entry.subjectId);
-  return info?.color || '#64748b';
+function durationText(blocks: number): string {
+  const mins = blocks * BLOCK_MINUTES;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h === 0) return `${m}m`;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
+function blockLink(app: App, b: RevisionBlock): { text: string; linked: boolean } {
+  const task = b.taskId ? app.ws.tasks.find((t) => t.id === b.taskId && !t.deleted) : null;
+  const bits: string[] = [];
+  if (b.label) bits.push(b.label);
+  if (task) bits.push(task.title);
+  if (b.subtopicLabel) bits.push(b.subtopicLabel);
+  const linked = Boolean(task || b.subtopicId);
+  return { linked, text: bits.join(' · ') };
+}
+
+interface PlacedEvent {
+  ev: SchoolEvent;
+  start: number;
+  end: number;
+  lane: number;
+  lanes: number;
+}
+
+function placeEvents(events: SchoolEvent[]): PlacedEvent[] {
+  const sorted = [...events].sort((a, b) => minutesOf(a.s) - minutesOf(b.s) || minutesOf(a.e) - minutesOf(b.e));
+  const laneEnds: number[] = [];
+  const placed = sorted.map((ev) => {
+    const start = minutesOf(ev.s);
+    const end = Math.max(start + 5, minutesOf(ev.e));
+    let lane = laneEnds.findIndex((laneEnd) => laneEnd <= start);
+    if (lane === -1) {
+      lane = laneEnds.length;
+      laneEnds.push(end);
+    } else {
+      laneEnds[lane] = end;
+    }
+    return { ev, start, end, lane, lanes: 1 };
+  });
+  // Count lanes for each overlap cluster so side-by-side events share the width.
+  for (const item of placed) {
+    let maxEnd = item.end;
+    let lanes = item.lane + 1;
+    for (let i = 0; i < placed.length; i += 1) {
+      const other = placed[i];
+      if (other === item) continue;
+      if (other.start < maxEnd && other.end > item.start) {
+        maxEnd = Math.max(maxEnd, other.end);
+        lanes = Math.max(lanes, other.lane + 1);
+      }
+    }
+    item.lanes = lanes;
+  }
+  return placed;
+}
+
+function eventsOnDay(app: App, events: SchoolEvent[], rangeStart: number): string {
+  return placeEvents(events)
+    .map(({ ev, start, end, lane, lanes }) => {
+      const top = (Math.max(start, rangeStart) - rangeStart) * SCALE;
+      const height = Math.max(15, (Math.min(end, rangeStart + 24 * 60) - Math.max(start, rangeStart)) * SCALE - 2);
+      const tiny = height < 27;
+      const subject = ev.k ? subjectInfo(app.catalog, ev.k) : null;
+      const known = Boolean(ev.k && app.catalog.some((s) => s.id === ev.k));
+      const color = known && subject ? subject.color : '#94a3b8';
+      const label = ev.t;
+      const room = ev.r ? ` · ${ev.r}` : '';
+      const title = `${label} · ${ev.s}–${ev.e}${room}`;
+      const style = `top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;left:calc(${(lane * 100) / lanes}% + 1px);width:calc(${100 / lanes}% - 3px);--c:${color};--ct:${tint(color, known ? 0.14 : 0.08)}`;
+      const inner = `${tiny ? '' : `<strong>${esc(label)}</strong><small>${esc(ev.s)}–${esc(ev.e)}</small>`}${tiny ? `<span class="cal-event-tiny">${esc(label)}</span>` : ''}`;
+      if (known && ev.k) {
+        return `<button type="button" class="cal-event is-subject ${tiny ? 'is-tiny' : ''}" style="${style}" data-action="tt-open" data-kind="lesson" data-date="${ev.d}" data-start="${ev.s}" data-end="${ev.e}" data-subject="${esc(ev.k)}" title="${esc(title)} — open in Keystone">${inner}</button>`;
+      }
+      return `<div class="cal-event is-other ${tiny ? 'is-tiny' : ''}" style="${style}" data-kind="event" data-date="${ev.d}" data-start="${ev.s}" data-end="${ev.e}" title="${esc(title)}">${inner}</div>`;
+    })
+    .join('');
+}
+
+function blocksOnDay(app: App, blocks: RevisionBlock[], rangeStart: number): string {
+  return blocks
+    .map((b) => {
+      const info = subjectInfo(app.catalog, b.subjectId);
+      const color = app.catalog.some((s) => s.id === b.subjectId) ? info.color : '#2743e3';
+      const top = (b.startMin - rangeStart) * SCALE;
+      const height = Math.max(18, BLOCK_MINUTES * SCALE - 2);
+      const link = blockLink(app, b);
+      const title = `${info.name} · ${b.start}–${b.end}${link.text ? ` · ${link.text}` : ''}${b.done ? ' · done' : ''}`;
+      const style = `top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;--c:${color};--ct:${tint(color, 0.12)}`;
+      const short = info.short_name || info.name;
+      return `<button type="button" class="cal-block ${b.done ? 'is-done' : ''} ${link.linked ? 'is-linked' : ''}" style="${style}" data-action="rev-edit-block" data-kind="revision" data-id="${esc(b.id)}" data-date="${b.date}" data-start="${b.start}" data-end="${b.end}" data-subject="${esc(b.subjectId)}" data-linked="${link.linked ? '1' : '0'}" data-task="${esc(b.taskId || '')}" data-subtopic="${esc(b.subtopicId || '')}" title="${esc(title)} — edit this revision block">
+        <strong>${esc(short)}</strong><span>${esc(b.start)}</span>
+      </button>`;
+    })
+    .join('');
+}
+
+function weekBadge(plan: WeekPlan, calendar: SchoolCalendar | null): { text: string; cls: string } {
+  if (plan.calendarActive) {
+    return plan.kind === 'school'
+      ? { text: 'School week', cls: 'is-school' }
+      : { text: 'Holiday week', cls: 'is-holiday' };
+  }
+  return calendar && !calendar.enabled
+    ? { text: 'Timetable off', cls: 'is-default' }
+    : { text: 'Default week', cls: 'is-default' };
 }
 
 export function renderTimetable(app: App): string {
   const now = new Date();
+  const { calendar, config, plan, store } = currentPlan(app, now);
   const offset = app.ui.timetable.weekOffset;
-  const thisMonday = mondayOf(now);
-  const monday = new Date(thisMonday + offset * 7 * 86400000);
-  const letter: WeekLetter = weekLetterForMonday(monday.getTime());
-  const entries = entriesFor(letter);
-  const { current, next } = nowAndNext(now);
-  const thisWeekLetter = weekLetterForMonday(thisMonday);
-  const todayIndex = now.getDay() === 0 || now.getDay() === 6 ? -1 : now.getDay() - 1;
   const isCurrentWeek = offset === 0;
+  const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const badge = weekBadge(plan, calendar);
+  const notice = app.ui.timetableNotice;
 
-  const dayDates = DAYS.map((_, i) => new Date(monday.getUTCFullYear(), monday.getUTCMonth(), monday.getUTCDate() + i));
-  const rangeLabel = `${dayDates[0].toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} – ${dayDates[4].toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  const first = dateFromKey(plan.days[0].date);
+  const last = dateFromKey(plan.days[6].date);
+  const rangeLabel = `${first.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} – ${last.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  const offsetLabel = offset === 0 ? 'This week' : offset === 1 ? 'Next week' : offset === -1 ? 'Last week' : `${Math.abs(offset)} weeks ${offset > 0 ? 'ahead' : 'ago'}`;
+  const todayIndex = weekdayIndex(todayKey);
 
-  const findEntry = (day: number, periodKey: string) => entries.find((e) => e.day === day && e.period === periodKey);
+  const calendarActive = plan.calendarActive;
+  const mappedCount = calendar ? calendar.events.filter((e) => e.k).length : 0;
 
-  const rows = PERIODS.map((period) => {
-    const cells = DAYS.map((_, day) => {
-      const entry = findEntry(day, period.key);
-      if (!entry) return `<td class="tt-cell tt-empty"><span>—</span></td>`;
-      const color = entryColor(app, entry);
-      const isNow = isCurrentWeek && day === todayIndex && current && current.periodLabel === period.label;
-      const isBreak = period.key === 'reg';
-      const label = entry.nonExam ? 'span' : 'button';
-      const attrs = entry.nonExam
-        ? ''
-        : `type="button" data-action="tt-open" data-subject="${esc(entry.subjectId || '')}" title="${esc(entry.label)} — open in Keystone"`;
-      return `<td class="tt-cell ${isNow ? 'is-now' : ''} ${isBreak ? 'tt-reg' : ''}" style="--c:${color};--ct:${tint(color, entry.nonExam ? 0.06 : 0.13)}">
-        <${label} class="tt-lesson ${entry.nonExam ? 'is-nonexam' : ''}" ${attrs}>
-          ${isNow ? `<span class="tt-now-flag">Now</span>` : ''}
-          <strong>${esc(entry.short)}</strong>
-          <small>${esc(entry.label)}</small>
-        </${label}>
-      </td>`;
-    }).join('');
-    return `<tr class="${period.key === 'reg' ? 'tt-reg-row' : ''}">
-      <th scope="row" class="tt-period"><strong>${esc(period.label)}</strong><small>${esc(period.start)}–${esc(period.end)}</small></th>
-      ${cells}
-    </tr>`;
+  // Day grid range: always include the school day and after-school revision slots.
+  let rangeStart = MIN_GRID_START;
+  let rangeEnd = MAX_GRID_END;
+  for (const day of plan.days) {
+    for (const e of day.events) {
+      const s = minutesOf(e.s);
+      const en = minutesOf(e.e);
+      if (s >= 6 * 60) rangeStart = Math.min(rangeStart, Math.floor(s / 60) * 60);
+      if (en <= 23 * 60) rangeEnd = Math.max(rangeEnd, Math.ceil(en / 60) * 60);
+    }
+    for (const b of day.blocks) {
+      rangeStart = Math.min(rangeStart, Math.floor(b.startMin / 60) * 60);
+      rangeEnd = Math.max(rangeEnd, Math.ceil(b.endMin / 60) * 60);
+    }
+  }
+  const gridHeight = (rangeEnd - rangeStart) * SCALE;
+  const hourMarks: string[] = [];
+  for (let m = rangeStart; m <= rangeEnd; m += 60) {
+    hourMarks.push(`<span style="top:${(m - rangeStart) * SCALE}px">${fmtTimeRange(m)}</span>`);
+  }
+
+  const headCells = plan.days.map((day, i) => {
+    const d = dateFromKey(day.date);
+    const isToday = day.date === todayKey;
+    const weekend = i >= 5;
+    return `<div class="cal-day-head ${isToday ? 'is-today' : ''} ${weekend ? 'is-weekend' : ''}">
+      <strong>${isToday ? 'Today' : DAY_SHORT[i]}</strong>
+      <small>${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</small>
+    </div>`;
   }).join('');
 
-  // Count lessons per examined subject in the displayed week.
-  const counts = new Map<string, { label: string; count: number; color: string; subjectId: string }>();
-  for (const e of entries) {
-    if (!e.subjectId || e.nonExam) continue;
-    const key = e.subjectId;
-    const existing = counts.get(key);
-    const info = app.catalog.find((s) => s.id === key);
-    const label = info?.name || e.label;
-    if (existing) existing.count += 1;
-    else counts.set(key, { label, count: 1, color: entryColor(app, e), subjectId: key });
+  const columns = plan.days.map((day, i) => {
+    const isToday = day.date === todayKey;
+    const weekend = i >= 5;
+    const free = day.noLessons;
+    return `<div class="cal-col ${isToday ? 'is-today' : ''} ${weekend ? 'is-weekend' : ''} ${free ? 'is-free-day' : ''}" style="height:${gridHeight}px">
+      ${free ? '<span class="cal-free">No lessons</span>' : ''}
+      ${eventsOnDay(app, day.events, rangeStart)}
+      ${blocksOnDay(app, day.blocks, rangeStart)}
+    </div>`;
+  }).join('');
+
+  // ----- school calendar status / import card -----
+  let calendarCard = '';
+  if (!calendar) {
+    calendarCard = `<div class="cal-setup panel">
+      <span class="cal-setup-icon">${icon('upload')}</span>
+      <div class="cal-setup-copy">
+        <p class="eyebrow">School timetable · not imported</p>
+        <h2>Import your school calendar</h2>
+        <p>Keystone does not include a school timetable because every student's timetable is different. Export your own school calendar as an <code>.ics</code> file (from Google Calendar, Outlook or your school portal), then import it here or in Settings → Timetable.</p>
+        <div class="cal-setup-actions">
+          <button type="button" class="btn btn-primary" data-action="tt-pick-calendar">${icon('upload')} Choose .ics file</button>
+          <button type="button" class="btn btn-secondary" data-action="open-timetable-settings">${icon('settings')} Timetable settings</button>
+        </div>
+      </div>
+    </div>`;
+  } else if (!calendar.enabled) {
+    calendarCard = `<div class="cal-setup panel">
+      <span class="cal-setup-icon">${icon('calendar')}</span>
+      <div class="cal-setup-copy">
+        <p class="eyebrow">School timetable · turned off</p>
+        <h2>Your school timetable is off</h2>
+        <p>${esc(calendar.fileName)} is saved on this device but turned off. Turn it on to show lessons again, or keep the default revision week.</p>
+        <div class="cal-setup-actions">
+          <button type="button" class="btn btn-primary" data-action="tt-toggle-calendar">${icon('check')} Turn timetable on</button>
+          <button type="button" class="btn btn-secondary" data-action="open-timetable-settings">${icon('settings')} Timetable settings</button>
+        </div>
+      </div>
+    </div>`;
   }
-  const summary = Array.from(counts.values()).sort((a, b) => b.count - a.count);
 
-  const banner = current
-    ? `<div class="tt-banner tt-banner-now" style="--c:${current.entry.color || app.catalog.find((s) => s.id === current.entry.subjectId)?.color || '#2743e3'}">
-        <span class="tt-banner-icon">${icon('clock')}</span>
-        <div><p class="eyebrow">Happening now · ${esc(current.periodLabel)} · until ${esc(current.end)}</p><strong>${esc(current.entry.label)}</strong><span>${current.entry.subjectId ? 'Tap to open this subject in Keystone.' : 'Non-examined lesson.'}</span></div>
-        ${current.entry.subjectId ? `<button type="button" class="btn btn-primary btn-sm" data-action="tt-open" data-subject="${esc(current.entry.subjectId)}">${icon('arrow-right')} Open subject</button>` : ''}
-      </div>`
-    : '';
-  const nextBanner = next
-    ? `<div class="tt-banner tt-banner-next" style="--c:${entryColor(app, next.entry)}">
-        <span class="tt-banner-icon">${icon('calendar-days')}</span>
-        <div><p class="eyebrow">Next lesson · ${esc(relativeDay(next, now))} ${esc(next.periodLabel)} · ${esc(next.start)}–${esc(next.end)}</p><strong>${esc(next.entry.label)}</strong><span>${esc(untilText(next, now))} · Week ${weekLetterForMonday(mondayOf(next.startsAt))}${next.entry.nonExam ? '' : ' · examined subject'}</span></div>
-        ${next.entry.subjectId ? `<button type="button" class="btn btn-secondary btn-sm" data-action="tt-open" data-subject="${esc(next.entry.subjectId)}">${icon('arrow-right')} Open subject</button>` : ''}
-      </div>`
-    : '';
+  const weekNote = calendarActive
+    ? plan.kind === 'school'
+      ? `School week from your imported calendar: ${plural(plan.lessonCount, 'lesson')} across ${plural(plan.days.filter((d) => d.hasLessons).length, 'school day')}. You do ${config.schoolBlocks} × 20-minute revision ${config.schoolBlocks === 1 ? 'block' : 'blocks'} a day, after your last lesson or event.`
+      : `Holiday week: your imported calendar has no lessons. You do ${config.holidayBlocks} × 20-minute revision ${config.holidayBlocks === 1 ? 'block' : 'blocks'} a day, with earlier start times.`
+    : calendar && !calendar.enabled
+      ? `Your school timetable is turned off, so this is a default week: weekdays ${config.schoolBlocks} × 20-minute ${config.schoolBlocks === 1 ? 'block' : 'blocks'} from 16:30, weekends ${config.holidayBlocks} × 20-minute ${config.holidayBlocks === 1 ? 'block' : 'blocks'} from 10:00.`
+      : `Default week: import your school calendar to see lessons. Until then, weekdays use the school-week count (${config.schoolBlocks}) from 16:30 and weekends use the holiday-week count (${config.holidayBlocks}) from 10:00.`;
 
-  return `<div class="view timetable-view">
+  // ----- revision plan form -----
+  const pool = profilePool(app, config.subjects);
+  const subjectChecks = pool
+    .map((id) => {
+      const info = subjectInfo(app.catalog, id);
+      const checked = config.subjects.includes(id);
+      return `<label class="cal-subject-check ${checked ? 'is-checked' : ''}" style="--c:${info.color};--ct:${tint(info.color, 0.12)}">
+        <input type="checkbox" name="subjects" value="${esc(id)}" ${checked ? 'checked' : ''} />
+        <span class="cal-subject-dot"></span>
+        <span>${esc(info.name)}</span>
+      </label>`;
+    })
+    .join('');
+
+  const planForm = `<form class="cal-plan panel" data-form="revision-plan">
+    <div class="cal-panel-head">
+      <div>
+        <p class="eyebrow">Revision timetable</p>
+        <h2>Build your revision week</h2>
+      </div>
+      <span class="cal-pill">${icon('timer')} 20-minute blocks</span>
+    </div>
+    <p class="field-help">Choose the subjects you want to revise. Keystone shuffles them across the week so each subject gets a fair share. Change anything later by tapping a block.</p>
+    <div class="field">
+      <span class="field-label">Subjects in your revision mix</span>
+      ${pool.length ? `<div class="cal-subjects">${subjectChecks}</div>` : `<p class="field-help">Add subjects to your profile first.</p>`}
+    </div>
+    <div class="form-grid-2">
+      <div class="field">
+        <label class="field-label" for="rev-school-blocks">School week · blocks per day</label>
+        <input class="input" id="rev-school-blocks" name="schoolBlocks" type="number" min="0" max="${MAX_BLOCKS_PER_DAY}" step="1" value="${config.schoolBlocks}" />
+        <p class="field-help">Less revision on school days. Blocks start after school.</p>
+      </div>
+      <div class="field">
+        <label class="field-label" for="rev-holiday-blocks">Holiday week · blocks per day</label>
+        <input class="input" id="rev-holiday-blocks" name="holidayBlocks" type="number" min="0" max="${MAX_BLOCKS_PER_DAY}" step="1" value="${config.holidayBlocks}" />
+        <p class="field-help">More revision when there are no lessons. Blocks start from 10:00.</p>
+      </div>
+    </div>
+    <input type="hidden" name="seed" value="${config.seed}" />
+    <div class="cal-plan-actions">
+      <button type="button" class="btn btn-secondary btn-sm" data-action="rev-randomise">${icon('refresh-cw')} Shuffle subjects</button>
+      <span class="actions-spacer"></span>
+      <button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save plan</button>
+    </div>
+    <p class="field-help">${icon('info')} <span>Revision blocks never overlap an imported lesson or event. School days in a school week and all days in a holiday week use your saved counts.</span></p>
+  </form>`;
+
+  // ----- sessions list -----
+  const sessionDays = plan.days.map((day) => {
+    const rows = day.blocks.map((b) => {
+      const info = subjectInfo(app.catalog, b.subjectId);
+      const color = app.catalog.some((s) => s.id === b.subjectId) ? info.color : '#2743e3';
+      const link = blockLink(app, b);
+      return `<div class="cal-session ${b.done ? 'is-done' : ''}" style="--c:${color}">
+        <span class="cal-session-dot"></span>
+        <div class="cal-session-main">
+          <div class="cal-session-line">
+            <strong>${esc(info.name)}</strong>
+            <span class="cal-session-time">${esc(b.start)}–${esc(b.end)}</span>
+            ${b.done ? `<span class="cal-done-tag">${icon('check')} Done</span>` : ''}
+          </div>
+          <small class="${link.text ? '' : 'is-empty'}">${link.text ? esc(link.text) : 'No task or subtopic linked yet'}</small>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="rev-edit-block" data-id="${esc(b.id)}">${icon('pencil')} Edit</button>
+      </div>`;
+    }).join('');
+    if (!rows) return '';
+    const d = dateFromKey(day.date);
+    const label = `${DAY_LONG[day.weekday]} ${d.getDate()} ${d.toLocaleDateString('en-GB', { month: 'short' })}`;
+    return `<div class="cal-session-day">
+      <h4>${esc(label)} <small>${plural(day.blocks.length, 'block')}</small></h4>
+      ${rows}
+    </div>`;
+  }).filter(Boolean).join('');
+
+  const sessions = `<section class="cal-sessions panel">
+    <div class="cal-panel-head">
+      <div>
+        <p class="eyebrow">This week</p>
+        <h2>Revision sessions</h2>
+      </div>
+      <span class="cal-pill">${plural(plan.blockCount, 'block')} · ${durationText(plan.blockCount)}</span>
+    </div>
+    ${sessionDays || `<div class="empty-state compact">${icon('calendar-days')}<h3>No revision blocks this week</h3><p>Choose at least one subject in the revision plan, or raise the blocks per day above zero.</p></div>`}
+    <p class="field-help">${icon('info')} Tap a block on the calendar or Edit here to set its subject, link a task or subtopic, or mark it done. Blocks with no link are still shown in your revision colours.</p>
+  </section>`;
+
+  return `<div class="view timetable-view cal-view">
     <header class="view-head">
       <div>
-        <p class="eyebrow">Two-week timetable · ${esc(TIMETABLE_SOURCE)}</p>
-        <h1 class="view-title">Your week, <em>from the calendar.</em></h1>
-        <p class="view-sub">Week A and Week B from the school calendar. Tap a lesson to open that subject.</p>
+        <p class="eyebrow">School calendar + revision timetable</p>
+        <h1 class="view-title">Your week, <em>from your own calendar.</em></h1>
+        <p class="view-sub">Import your school's calendar, then see every lesson next to your 20-minute revision blocks. School weeks and holiday weeks get different revision plans.</p>
       </div>
       <div class="head-actions">
+        <button type="button" class="btn btn-secondary" data-action="open-timetable-settings">${icon('settings')} Timetable settings</button>
         <button type="button" class="btn btn-secondary" data-action="tt-today">${icon('target')} This week</button>
-        <button type="button" class="btn btn-primary" data-action="go" data-route="focus">${icon('timer')} Start a focus block</button>
+        <button type="button" class="btn btn-primary" data-action="go" data-route="study">${icon('timer')} Start a focus block</button>
       </div>
     </header>
 
-    <div class="tt-banners">${banner}${nextBanner}</div>
+    <input type="file" id="timetable-input" accept=".ics,.ical,text/calendar" hidden />
+
+    ${notice.message ? `<div class="ai-test-result cal-notice ${notice.ok === true ? 'is-ok' : notice.ok === false ? 'is-error' : ''}">${icon(notice.ok === true ? 'circle-check' : notice.ok === false ? 'circle-alert' : 'info')} <span>${esc(notice.message)}</span></div>` : ''}
+
+    ${calendarCard}
 
     <div class="tt-weekbar">
       <button type="button" class="tt-nav" data-action="tt-week" data-delta="-1" aria-label="Previous week">${icon('chevron-left')}</button>
       <div class="tt-weekbar-main">
-        <span class="tt-week-badge tt-week-${letter}">Week ${letter}</span>
-        <div><strong>${esc(rangeLabel)}</strong><small>${isCurrentWeek ? `This week is Week ${thisWeekLetter}${offset === 0 ? ' · today is ' + (todayIndex >= 0 ? DAYS[todayIndex] : 'the weekend') : ''}` : offset === 1 ? 'Next week' : offset === -1 ? 'Last week' : `${Math.abs(offset)} weeks ${offset > 0 ? 'ahead' : 'ago'}`}</small></div>
+        <span class="tt-week-badge ${badge.cls}">${badge.text}</span>
+        <div>
+          <strong>${esc(rangeLabel)}</strong>
+          <small>${esc(offsetLabel)} · ${calendar ? esc(calendar.fileName) : 'No calendar imported'}${calendar ? ` · ${plural(calendar.events.length, 'event')}` : ''}</small>
+        </div>
       </div>
       <button type="button" class="tt-nav" data-action="tt-week" data-delta="1" aria-label="Next week">${icon('chevron-right')}</button>
     </div>
 
-    <div class="tt-grid-wrap panel">
-      <table class="tt-grid">
-        <thead>
-          <tr>
-            <th class="tt-corner"><span class="sr-only">Period</span></th>
-            ${DAYS.map((d, i) => `<th scope="col" class="${isCurrentWeek && i === todayIndex ? 'is-today' : ''}"><strong>${esc(isCurrentWeek && i === todayIndex ? 'Today' : DAYS_SHORT[i])}</strong><small>${esc(d)} ${dayDates[i].getDate()} ${dayDates[i].toLocaleDateString('en-GB', { month: 'short' })}</small></th>`).join('')}
-          </tr>
-        </thead>
-        <tbody>${rows}</tbody>
-      </table>
+    <div class="cal-week-note ${plan.calendarActive ? (plan.kind === 'school' ? 'is-school' : 'is-holiday') : 'is-default'}">
+      ${icon(plan.calendarActive && plan.kind === 'holiday' ? 'sparkles' : 'calendar-days')}
+      <span>${esc(weekNote)}</span>
     </div>
-    <p class="tt-footnote">${icon('info')} Timetable taken from your Google Calendar on 21 December 2026. Week A is the week beginning 16 November 2026 and the weeks alternate. If the school swaps a week or adds an exam, check your calendar — Keystone shows the pattern, not live changes.</p>
 
-    <section class="tt-summary">
-      <h2>Subjects in Week ${letter}</h2>
-      <div class="tt-summary-grid">
-        ${summary.map((s) => `<button type="button" class="tt-summary-card" data-action="tt-open" data-subject="${esc(s.subjectId)}" style="--c:${s.color};--ct:${tint(s.color, 0.12)}">
-          <span class="tt-summary-count">${s.count}</span>
-          <span><strong>${esc(s.label)}</strong><small>${s.count === 1 ? 'lesson' : 'lessons'} this week · open in Keystone</small></span>
-          ${icon('arrow-right')}
-        </button>`).join('')}
+    <div class="cal-grid-wrap panel">
+      <div class="cal-grid cal-grid-head">
+        <div class="cal-corner" aria-hidden="true"></div>
+        ${headCells}
       </div>
-    </section>
+      <div class="cal-grid cal-grid-body">
+        <div class="cal-ruler" style="height:${gridHeight}px">${hourMarks.join('')}</div>
+        ${columns}
+      </div>
+    </div>
+    <div class="cal-legend">
+      <span><i class="cal-legend-swatch is-lesson"></i> Lesson or school event</span>
+      <span><i class="cal-legend-swatch is-revision"></i> Revision block (20 min)</span>
+      <span><i class="cal-legend-swatch is-linked"></i> Linked to a task or subtopic</span>
+      <span>${icon('info')} Tap a revision block to edit it. Tap a subject lesson to open that subject.</span>
+    </div>
+
+    <div class="cal-lower">
+      ${planForm}
+      ${sessions}
+    </div>
+
+    <p class="tt-footnote">${icon('info')} Your imported calendar and revision plan are stored on this device only. They are not sent to the sync server. Import again after you change your school calendar. ${store.config ? `Seed ${config.seed}.` : `Default plan · seed ${config.seed}.`}</p>
   </div>`;
 }
 
-/** Human label for a date key used in tests and links. */
-export function timetableDateLabel(d: Date): string {
-  return `${dateKeyFromLocal(d)} (Week ${(() => { const l = weekLetterForMonday(mondayOf(d)); return l; })()})`;
-}
+/** Modal for editing one revision block: subject, task, subtopic, note and done state. */
+export function renderRevisionBlockModal(app: App): string {
+  const id = app.ui.revBlockId;
+  if (!id) return '';
+  const { store, plan } = currentPlan(app);
+  const block = plan.days.flatMap((d) => d.blocks).find((b) => b.id === id);
+  if (!block) return '';
+  const ov: RevisionOverride = store.overrides[id] || {};
+  const subjectId = app.ui.revBlockSubject || block.subjectId;
+  const subject = subjectInfo(app.catalog, subjectId);
+  const pool = profilePool(app, [subjectId, ...Object.keys(store.overrides)]);
+  const tasks = app.ws.tasks
+    .filter((t) => !t.deleted && !t.done)
+    .sort((a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999') || a.created_at - b.created_at);
+  const d = dateFromKey(block.date);
+  const dateLabel = `${DAY_LONG[weekdayIndex(block.date)]} ${d.getDate()} ${d.toLocaleDateString('en-GB', { month: 'long' })}`;
 
-export function minutesSinceMidnight(d: Date): number {
-  return d.getHours() * 60 + d.getMinutes();
-}
-
-export function periodAt(date: Date): string | null {
-  const mins = minutesSinceMidnight(date);
-  const p = PERIODS.find((x) => mins >= minutesOf(x.start) && mins < minutesOf(x.end));
-  return p ? p.label : null;
+  return `<div class="modal-backdrop" data-action="modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Edit revision block">
+      ${modalHeader('Revision timetable', 'Edit <em>block.</em>')}
+      <div class="modal-body">
+        <div class="cal-modal-summary" style="--c:${app.catalog.some((s) => s.id === subjectId) ? subject.color : '#2743e3'};--ct:${tint(app.catalog.some((s) => s.id === subjectId) ? subject.color : '#2743e3', 0.12)}">
+          <span class="cal-modal-time">${esc(block.start)}–${esc(block.end)}</span>
+          <div><strong>${esc(subject.name)}</strong><small>${esc(dateLabel)} · ${BLOCK_MINUTES} minutes</small></div>
+        </div>
+        <form class="modal-form" data-form="revision-block">
+          <input type="hidden" name="id" value="${esc(id)}" />
+          <div class="form-grid-2">
+            <div class="field">
+              <label class="field-label" for="rev-block-subject">Subject</label>
+              <select class="select" id="rev-block-subject" name="subject_id" data-change="rev-block-subject">
+                ${pool.map((sid) => {
+                  const info = subjectInfo(app.catalog, sid);
+                  return `<option value="${esc(sid)}" ${sid === subjectId ? 'selected' : ''}>${esc(info.name)}</option>`;
+                }).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="rev-block-done-wrap">Status</label>
+              <label class="cal-done-toggle" id="rev-block-done-wrap">
+                <input type="checkbox" name="done" ${ov.done ? 'checked' : ''} />
+                <span>${icon('check')} Mark as done</span>
+              </label>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="rev-block-task">Link a task <span class="field-hint">optional</span></label>
+            <select class="select" id="rev-block-task" name="task_id">
+              <option value="">No task</option>
+              ${tasks.map((t) => {
+                const ts = t.subject_id ? subjectInfo(app.catalog, t.subject_id) : null;
+                return `<option value="${esc(t.id)}" ${ov.taskId === t.id ? 'selected' : ''}>${esc(t.title)}${ts ? ` · ${esc(ts.name)}` : ''}${t.due_date ? ` · due ${esc(t.due_date)}` : ''}</option>`;
+              }).join('')}
+            </select>
+            <p class="field-help">Open tasks from Study → Tasks. Linking a task ties this 20-minute block to your plan.</p>
+          </div>
+          <div class="field">
+            <label class="field-label" for="rev-block-subtopic">Link a subtopic <span class="field-hint">from the RAG tracker</span></label>
+            <select class="select" id="rev-block-subtopic" name="subtopic_id">
+              ${subtopicSelectHtml(app, subjectId, ov.subtopicId || '')}
+            </select>
+            <p class="field-help">Subtopics come from the ${esc(subject.name)} RAG sheet${subjectId === 'combined-science' ? 's (Biology, Chemistry and Physics)' : ''}. Rate subtopics Red to find them faster.</p>
+          </div>
+          <div class="field">
+            <label class="field-label" for="rev-block-label">Note <span class="field-hint">optional</span></label>
+            <input class="input" id="rev-block-label" name="label" type="text" maxlength="120" value="${esc(ov.label || '')}" placeholder="e.g. Recap ionic bonding and do 5 exam questions" autocomplete="off" />
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost danger-text" data-action="rev-block-delete" data-id="${esc(id)}">${icon('trash-2')} Remove block</button>
+            <span class="actions-spacer"></span>
+            <button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
+            <button type="submit" class="btn btn-primary">${icon('check')} Save block</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>`;
 }

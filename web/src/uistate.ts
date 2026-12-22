@@ -161,6 +161,7 @@ export type ModalKind =
   | 'import-tsv'
   | 'task'
   | 'subject'
+  | 'revision-block'
   | 'palette'
   | 'menu'
   | 'confirm-reset';
@@ -169,7 +170,7 @@ export interface UIState {
   route: Route;
   onboarding: OnboardingDraft | null;
   modal: ModalKind | null;
-  settingsTab: 'profile' | 'ai' | 'data' | 'about';
+  settingsTab: 'profile' | 'ai' | 'timetable' | 'data' | 'about';
   syncTab: SyncTab;
   subjectModalId: string | null;
   syncDraft: SyncDraft;
@@ -229,6 +230,11 @@ export interface UIState {
     answer: string;
   };
   timetable: { weekOffset: number };
+  /** Revision block open in the editor modal (block id is date + start time). */
+  revBlockId: string | null;
+  revBlockSubject: string;
+  /** Status line shown on the Calendar view after an import or error. */
+  timetableNotice: { message: string; ok: boolean | null };
   account: AccountState | null;
   vaultResult: VaultResult | null;
   toasts: Toast[];

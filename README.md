@@ -6,17 +6,17 @@ the web app, the Windows/Android shell, the sync server and the command line.
 - **A public website with accounts** — a welcome page at `/` with Android and Windows
 download cards, sign-in and account creation, and the full web app at `/app/`. One
 command starts the website, web server and a SQLite database, and the RAG tracker,
-knowledge organisers, past-paper practice, Pomodoro timer and timetable live inside
-the app.
+knowledge organisers, past-paper practice, Pomodoro timer, school calendar import
+and revision timetable live inside the app.
 - **RAG (Red / Amber / Green) tracking** — 48 subjects and 1,598 subtopics across 281
-  topics: the 11 core and timetable subjects (Chemistry, Biology and Physics Papers 1
+  topics: the 11 core subjects (Chemistry, Biology and Physics Papers 1
   and 2, History Papers 1–3, Maths, English Language, English Literature, Spanish, IT
   (Cambridge National), Graphics GCSE and Religious Studies) plus 37 GCSE and Cambridge
   National option subjects. Rate a subtopic with one tap or the R / A / G keys; Red
   rows lead the revision queue. Each subject has its own page with tabs for RAG,
   organisers, flashcards, exam practice and notes; Combined Science shows the
   Chemistry, Biology and Physics sheets together. The RAG tracker, knowledge library
-  and exam practice show your timetable subjects plus the option subjects from your
+  and exam practice show your core subjects plus the option subjects from your
   profile.
 - **Knowledge organisers, search and retrieval-augmented AI** — 281 organisers are
   bundled for offline search, one for every RAG topic, matched to the current AQA,
@@ -30,13 +30,23 @@ the app.
 - **Pomodoro timer and Study hub** — configurable focus, short-break, long-break and
 round settings with a focus log. The Study section runs the timer beside your tasks
 and subjects. Start a task or subject there to open its page with the timer running.
-The Week A / Week B timetable from the school Google Calendar sits in its own tab.
+- **Calendar: your school timetable and revision plan** — Keystone ships no school
+timetable because every student's is different. In Settings → Timetable, import your
+own school calendar (`.ics`); the import auto-enables the timetable and you can turn
+it on or off there later. Timed events become lessons on the Calendar and matching
+names (Maths, Chemistry, English Lit and Lang, IT and more) link to Keystone
+subjects; registration, PSHE and all-day events stay neutral or are ignored. Alongside
+lessons, the Calendar plans 20-minute revision blocks: a separate plan for school
+weeks (fewer blocks, starting after your last lesson or event) and holiday weeks
+(more blocks, starting earlier), so revision never overlaps school. Choose your own
+subjects and block counts or shuffle the order, and link each block to a task or RAG
+subtopic. The calendar and revision plan are stored on this device only.
 - **Works for any school** — no school names in the app. Exam boards and
   specifications are shown per subject (Knowledge → Exam boards), study techniques
-  (Knowledge → Study techniques) are school-neutral and evidence-based, and the
-  timetable file can be edited for any school's day.
+  (Knowledge → Study techniques) are school-neutral and evidence-based, and the school
+timetable comes from your own imported school calendar.
 
-- **Subjects that match your timetable** — pick Maths Foundation/Higher, Combined or
+- **Subjects that match your profile** — pick Maths Foundation/Higher, Combined or
   Triple Science and its tier, English Literature, and options from the national GCSE
   and Cambridge National catalogue (including Cambridge National in IT, iMedia,
   Enterprise & Marketing, plus all the usual GCSE options). Every subject gets starter
@@ -348,7 +358,7 @@ contract, error handling and the key-scope guard) and website tests (welcome pag
 `/app/`, `/downloads` listing, APK download and accounts). The web client calls the
 real Rust core through WebAssembly.
 
-**Automated browser tests:** `scripts/e2e-browser.mjs` drives the app on `/app/` in headless Chromium against a running server. It checks onboarding, the focus trap, backups, exam sprint, offline mode with a service-worker reload, streaming AI answers with Cancel (when the server has an AI key), two-device sync and offline reconnect, and the study desk: the 11 default timetable subjects (565 subtopics across 80 topics, with Paper 1 and Paper 2 for the sciences), RAG rating and filters, the RAG-to-practice and RAG-to-organiser links, the 80 default knowledge organisers with search and actions, every default past-paper subject and paper tab (171 questions), a complete self-marked practice set, the Week A / Week B timetable and the Pomodoro timer. It also checks the redesigned flow: the vault subject rail, note creation in a subject folder, live Markdown block rendering and the source toggle, the subject page tabs (with Combined Science science sheets), and a revision task with a subtopic that starts the timer on the subtopic page, writes its note and adds a flashcard to the subject deck. Any failed check, mismatch or uncaught page error makes the script exit with code 1.
+**Automated browser tests:** `scripts/e2e-browser.mjs` drives the app on `/app/` in headless Chromium against a running server. It checks onboarding, the focus trap, backups, exam sprint, offline mode with a service-worker reload, streaming AI answers with Cancel (when the server has an AI key), two-device sync and offline reconnect, and the study desk: the 11 default timetable subjects (565 subtopics across 80 topics, with Paper 1 and Paper 2 for the sciences), RAG rating and filters, the RAG-to-practice and RAG-to-organiser links, the 80 default knowledge organisers with search and actions, every default past-paper subject and paper tab (171 questions), a complete self-marked practice set, the Calendar with a generated school `.ics` import (lessons shown, school weeks, holiday weeks, non-overlapping 20-minute revision blocks, linking a block to a subtopic and the settings switch) and the Pomodoro timer. It also checks the redesigned flow: the vault subject rail, note creation in a subject folder, live Markdown block rendering and the source toggle, the subject page tabs (with Combined Science science sheets), and a revision task with a subtopic that starts the timer on the subtopic page, writes its note and adds a flashcard to the subject deck. Any failed check, mismatch or uncaught page error makes the script exit with code 1.
 
 It needs Playwright, which is not bundled with the app:
 
@@ -489,8 +499,8 @@ installer under `apps/keystone-app/src-tauri/target/release/bundle/`.
    workflow signs with a throwaway key.
 
 **Study content:** RAG sheets, knowledge organisers, past-paper questions, study
-techniques, exam-board details and the timetable are bundled content files under
-`web/src/data/`. Core and timetable subjects live in `rag.ts`, `rag-more.ts`, `ko*.ts`
+techniques and exam-board details are bundled content files under
+`web/src/data/`. Core subjects live in `rag.ts`, `rag-more.ts`, `ko*.ts`
 and `papers*.ts`. Option subjects are built from compact specs in
 `option-languages.ts`, `option-humanities.ts`, `option-enterprise.ts`,
 `option-arts.ts`, `option-performance-tech.ts` and `option-sport-nats.ts` using the

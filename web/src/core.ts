@@ -261,7 +261,7 @@ export function clearDeviceWorkspace(): void {
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i);
       if (!key) continue;
-      if (key.startsWith(BACKUP_PREFIX) || key.startsWith('keystone.papers.') || key.startsWith('keystone.pomodoro.') || key.startsWith('keystone.vault.')) {
+      if (key.startsWith(BACKUP_PREFIX) || key.startsWith('keystone.papers.') || key.startsWith('keystone.pomodoro.') || key.startsWith('keystone.vault.') || key.startsWith('keystone.calendar.') || key.startsWith('keystone.revision.')) {
         drop.add(key);
       }
     }

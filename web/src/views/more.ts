@@ -13,7 +13,7 @@ const ITEMS: MenuItem[] = [
   { route: 'home', label: 'Home', text: 'Today’s focus and plan', icon: 'house', group: 'Study' },
   { route: 'subjects', label: 'Subjects', text: 'Subject pages and curriculum', icon: 'library', group: 'Study' },
   { route: 'study', label: 'Study', text: 'Pomodoro timer and tasks', icon: 'timer', group: 'Study' },
-  { route: 'timetable', label: 'Timetable', text: 'Week A and Week B lessons', icon: 'calendar-days', group: 'Study' },
+  { route: 'timetable', label: 'Calendar', text: 'School calendar and revision blocks', icon: 'calendar-days', group: 'Study' },
   { route: 'notes', label: 'Vault', text: 'Markdown notes and Obsidian sync', icon: 'notebook-pen', group: 'Study' },
   { route: 'tutor', label: 'AI tutor', text: 'Ask questions from your organisers', icon: 'sparkles', group: 'Study' },
   { route: 'rag', label: 'RAG tracker', text: 'All subjects at a glance', icon: 'chart-column', group: 'More revision' },
@@ -56,7 +56,7 @@ export function renderMoreMenu(app: App): string {
           <h3>App</h3>
           <div class="sheet-list">
             <button type="button" class="sheet-item" data-action="open-sync"><span class="sheet-item-icon">${icon('folder-sync')}</span><span class="sheet-item-text"><strong>Sync &amp; devices</strong><small>${app.ui.account ? `Signed in as ${esc(app.ui.account.user.email)}` : 'Connect devices or your account'}</small></span>${icon('chevron-right')}</button>
-            <button type="button" class="sheet-item" data-action="open-settings"><span class="sheet-item-icon">${icon('settings')}</span><span class="sheet-item-text"><strong>Settings</strong><small>Profile, AI, appearance and data</small></span>${icon('chevron-right')}</button>
+            <button type="button" class="sheet-item" data-action="open-settings"><span class="sheet-item-icon">${icon('settings')}</span><span class="sheet-item-text"><strong>Settings</strong><small>Profile, AI, timetable and data</small></span>${icon('chevron-right')}</button>
             <button type="button" class="sheet-item" data-action="open-palette"><span class="sheet-item-icon">${icon('search')}</span><span class="sheet-item-text"><strong>Search everything</strong><small>Jump to a view, subject or action</small></span><kbd>Ctrl K</kbd></button>
           </div>
         </section>

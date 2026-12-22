@@ -1,6 +1,6 @@
 [package]
 name = "keystone-app"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "Keystone desktop and mobile shell (Tauri 2)."
 authors = ["Keystone"]

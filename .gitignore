@@ -31,6 +31,7 @@ shots/
 Broadwater Revision Files/
 Science/
 docs/research/broadwater.md
+.cloud-attachments/
 
 # app packages copied in by local builds (published builds live in GitHub Releases)
 downloads/

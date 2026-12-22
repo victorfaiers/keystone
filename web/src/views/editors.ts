@@ -323,7 +323,7 @@ export function renderSubjectModal(app: App): string {
           <span class="badge badge-soft">${s.qualification === 'Cambridge National' ? 'Cambridge National' : 'GCSE'}</span>
           ${s.is_core ? '<span class="badge badge-core">Core subject</span>' : ''}
           ${tier ? `<span class="badge badge-tier">${esc(tier)}</span>` : ''}
-          ${added ? `<span class="badge badge-added">${icon('check')} On your timetable</span>` : ''}
+          ${added ? `<span class="badge badge-added">${icon('check')} In your subjects</span>` : ''}
         </div>
         <h3>${esc(s.name)}</h3>
         <p>${esc(s.spec)}</p>

@@ -625,23 +625,173 @@ async function main() {
     }));
     check('ending the set returns to the list with all marks saved', backToList.cards === 8 && backToList.saved === 8 && backToList.markedFull === 8 && /8 questions · 8 self-marked/.test(backToList.stat || ''), `${backToList.cards} cards; ${backToList.stat}`);
 
-    // ---- Timetable and Pomodoro ----
+    // ---- Calendar: personal school calendar import + revision timetable ----
     await page.click('.nav-item[data-route="timetable"]');
-    await page.waitForSelector('.timetable-view');
-    const tt = await page.evaluate(() => ({
-      week: document.querySelector('.tt-week-badge')?.textContent.trim(),
-      lessons: document.querySelectorAll('.tt-lesson').length,
-      exam: document.querySelectorAll('.tt-lesson[data-action="tt-open"]').length,
-      summary: document.querySelectorAll('.tt-summary-card').length,
+    await page.waitForSelector('.cal-view');
+    const calDefault = await page.evaluate(() => ({
+      badge: document.querySelector('.tt-week-badge')?.textContent.trim(),
+      setup: Boolean(document.querySelector('.cal-setup')),
+      lessons: document.querySelectorAll('.cal-event[data-kind="lesson"]').length,
+      events: document.querySelectorAll('.cal-event').length,
+      blocks: document.querySelectorAll('.cal-block[data-kind="revision"]').length,
     }));
-    check('timetable renders the two-week grid with examined lessons', /^Week [AB]$/.test(tt.week || '') && tt.lessons >= 30 && tt.exam >= 20 && tt.summary >= 5, `${tt.week}: ${tt.lessons} lessons (${tt.exam} examined), ${tt.summary} subjects`);
+    check('calendar starts with no school timetable and a default revision plan', calDefault.badge === 'Default week' && calDefault.setup && calDefault.lessons === 0 && calDefault.events === 0 && calDefault.blocks > 0, `${calDefault.badge}: ${calDefault.blocks} blocks, ${calDefault.lessons} lessons`);
+
+    // School calendar for this week in local wall-clock time (Mon-Fri lessons); next week is empty (holiday).
+    const now = new Date();
+    const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
+    const ymd = (d) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    const lessonsByDay = [
+      [['Maths', '090000', '095400'], ['Chemistry', '101500', '110900'], ['English Lit and Lang', '111500', '120900'], ['History', '130500', '135900'], ['PM Reg tutor', '145500', '150400'], ['Biology', '150500', '155900']],
+      [['Biology', '090000', '095400'], ['Mathematics', '100000', '105400'], ['Spanish', '111500', '120900'], ['Graphics GCSE', '130500', '135900'], ['PE Core', '140000', '145400'], ['English Lit and Lang', '150500', '155900']],
+      [['Chemistry', '090000', '095400'], ['Mathematics', '100000', '105400'], ['RE (PRE)', '111500', '120900'], ['IT', '130500', '135900'], ['Physics', '140000', '145400']],
+      [['Physics', '090000', '095400'], ['English Lit and Lang', '100000', '105400'], ['History', '111500', '120900'], ['Spanish', '130500', '135900'], ['Mathematics', '140000', '145400']],
+      [['Mathematics', '090000', '095400'], ['Biology', '100000', '105400'], ['Chemistry', '111500', '120900'], ['Graphics GCSE', '130500', '135900'], ['IT', '140000', '145400']],
+    ];
+    const icsLines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Keystone E2E//EN', 'CALSCALE:GREGORIAN'];
+    lessonsByDay.forEach((lessons, dayIndex) => {
+      const day = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + dayIndex);
+      for (const [title, start, end] of lessons) {
+        icsLines.push('BEGIN:VEVENT', `UID:e2e-${dayIndex}-${start}@keystone`, `DTSTAMP:${ymd(day)}T000000Z`, `DTSTART:${ymd(day)}T${start}`, `DTEND:${ymd(day)}T${end}`, `SUMMARY:${title}`, 'END:VEVENT');
+      }
+    });
+    // An all-day event must be ignored (INSET days are not timed lessons).
+    const insetNext = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 1);
+    icsLines.push('BEGIN:VEVENT', 'UID:e2e-inset@keystone', 'DTSTAMP:20260101T000000Z', `DTSTART;VALUE=DATE:${ymd(monday)}`, `DTEND;VALUE=DATE:${ymd(insetNext)}`, 'SUMMARY:INSET day', 'END:VEVENT', 'END:VCALENDAR');
+    const ics = icsLines.join('\r\n');
+
+    // Settings -> Timetable: the switch stays disabled until a calendar is imported.
+    await page.click('[data-action="open-timetable-settings"]');
+    await page.waitForSelector('.settings-layout');
+    const beforeImport = await page.evaluate(() => ({
+      switchDisabled: Boolean(document.querySelector('.tt-switch')?.disabled),
+      tab: document.querySelector('.settings-nav-item.is-active')?.textContent.replace(/\s+/g, ' ').trim(),
+    }));
+    check('Settings has a Timetable tab and cannot enable a timetable before import', beforeImport.tab === 'Timetable' && beforeImport.switchDisabled, JSON.stringify(beforeImport));
+    await page.setInputFiles('#settings-timetable-input', { name: 'school-calendar.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics, 'utf8') });
+    await page.waitForSelector('.tt-switch.is-on');
+    const afterImport = await page.evaluate(() => {
+      let stored = null;
+      try { stored = JSON.parse(localStorage.getItem('keystone.calendar.v1') || 'null'); } catch { /* ignore */ }
+      return {
+        on: Boolean(document.querySelector('.tt-switch.is-on')),
+        text: document.querySelector('.tt-settings-card')?.textContent.replace(/\s+/g, ' ').trim() || '',
+        enabled: stored?.enabled,
+        events: stored?.events?.length || 0,
+        allDayIgnored: !(stored?.events || []).some((e) => e.t === 'INSET day'),
+      };
+    });
+    check('importing a school .ics enables the timetable and saves timed events', afterImport.on && /school-calendar\.ics/.test(afterImport.text) && afterImport.enabled === true && afterImport.events === 27 && afterImport.allDayIgnored, `${afterImport.events} events`);
+    await page.click('.modal-head [data-action="close-modal"]');
+    await page.waitForSelector('.cal-view');
+
+    const school = await page.evaluate(() => {
+      const events = Array.from(document.querySelectorAll('.cal-event[data-kind="lesson"]')).map((el) => ({ date: el.dataset.date, start: el.dataset.start, end: el.dataset.end, subject: el.dataset.subject }));
+      const blocks = Array.from(document.querySelectorAll('.cal-block[data-kind="revision"]')).map((el) => ({ date: el.dataset.date, start: el.dataset.start, end: el.dataset.end }));
+      const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+      const overlap = blocks.some((b) => events.some((e) => e.date === b.date && toMin(b.start) < toMin(e.end) && toMin(b.end) > toMin(e.start)));
+      const schoolDayBlocks = blocks.filter((b) => events.some((e) => e.date === b.date));
+      return {
+        badge: document.querySelector('.tt-week-badge')?.textContent.trim(),
+        events: events.length,
+        subjects: new Set(events.map((e) => e.subject)).size,
+        blocks: blocks.length,
+        overlap,
+        schoolDayBlocks: schoolDayBlocks.length,
+        earliestSchoolBlock: schoolDayBlocks.length ? schoolDayBlocks.map((b) => b.start).sort()[0] : '',
+        afterSchool: schoolDayBlocks.every((b) => toMin(b.start) >= 16 * 60 + 30),
+      };
+    });
+    check('imported lessons appear on the calendar as a school week', school.badge === 'School week' && school.events === 27 && school.subjects >= 8, `${school.badge}: ${school.events} lessons, ${school.subjects} matched subjects`);
+    check('revision blocks never overlap lessons and start after school', !school.overlap && school.blocks > 0 && school.afterSchool && /^1[6-9]:\d\d$/.test(school.earliestSchoolBlock || ''), `${school.blocks} blocks; first after-school block at ${school.earliestSchoolBlock}`);
+
     await page.click('[data-action="tt-week"][data-delta="1"]');
-    await page.waitForTimeout(120);
-    const weekAfter = await page.evaluate(() => document.querySelector('.tt-week-badge')?.textContent.trim());
+    await page.waitForTimeout(140);
+    const holiday = await page.evaluate(() => ({
+      badge: document.querySelector('.tt-week-badge')?.textContent.trim(),
+      events: document.querySelectorAll('.cal-event').length,
+      blocks: document.querySelectorAll('.cal-block[data-kind="revision"]').length,
+      free: document.querySelectorAll('.cal-free').length,
+    }));
+    check('a week without lessons is a holiday week with more revision blocks', holiday.badge === 'Holiday week' && holiday.events === 0 && holiday.blocks > school.blocks && holiday.free === 7, `${holiday.badge}: ${holiday.blocks} blocks vs ${school.blocks}; ${holiday.free} lesson-free days`);
     await page.click('[data-action="tt-today"]');
-    await page.waitForTimeout(120);
-    const weekBack = await page.evaluate(() => document.querySelector('.tt-week-badge')?.textContent.trim());
-    check('timetable week arrows switch Week A and Week B and return to today', /^Week [AB]$/.test(weekAfter || '') && weekAfter !== tt.week && weekBack === tt.week, `${tt.week} -> ${weekAfter} -> ${weekBack}`);
+    await page.waitForTimeout(140);
+
+    // Edit the first revision block: change subject, link a subtopic, add a note and mark it done.
+    await page.click('.cal-block[data-kind="revision"]');
+    await page.waitForSelector('form[data-form="revision-block"]');
+    await page.selectOption('#rev-block-subject', 'chemistry');
+    await page.waitForTimeout(100);
+    const subtopicValue = await page.evaluate(() => {
+      const sel = document.querySelector('#rev-block-subtopic');
+      const opt = Array.from(sel?.options || []).find((o) => o.value);
+      return opt ? { value: opt.value, label: opt.textContent.trim() } : null;
+    });
+    await page.selectOption('#rev-block-subtopic', subtopicValue.value);
+    await page.fill('#rev-block-label', 'Ionic bonding recap');
+    await page.check('form[data-form="revision-block"] input[name="done"]');
+    await page.click('form[data-form="revision-block"] button[type="submit"]');
+    await page.waitForSelector('.cal-view');
+    const edited = await page.evaluate(() => {
+      const el = document.querySelector('.cal-block.is-done');
+      const raw = JSON.parse(localStorage.getItem('keystone.revision.v1') || '{}');
+      return {
+        done: Boolean(el),
+        linked: el?.dataset.linked || '',
+        subject: el?.dataset.subject || '',
+        subtopic: el?.dataset.subtopic || '',
+        label: raw.overrides?.[el?.dataset.id || '']?.label || '',
+        sessionText: document.querySelector('.cal-sessions')?.textContent || '',
+      };
+    });
+    check('editing a block links it to a subtopic, saves a note and marks it done', edited.done && edited.linked === '1' && edited.subject === 'chemistry' && edited.subtopic === subtopicValue.value && edited.label === 'Ionic bonding recap' && /Ionic bonding recap/.test(edited.sessionText), `${edited.subject} · ${edited.subtopic} · ${edited.label}`);
+
+    // Revision plan: choose one subject and separate school/holiday block counts.
+    await page.fill('#rev-school-blocks', '1');
+    await page.fill('#rev-holiday-blocks', '3');
+    const subjectBoxes = await page.$$('form[data-form="revision-plan"] input[name="subjects"]');
+    for (const box of subjectBoxes) {
+      const val = await box.getAttribute('value');
+      if (val === 'chemistry') {
+        if (!(await box.isChecked())) await box.check();
+      } else if (await box.isChecked()) {
+        await box.uncheck();
+      }
+    }
+    await page.click('form[data-form="revision-plan"] button[type="submit"]');
+    await page.waitForTimeout(160);
+    const plan = await page.evaluate(() => {
+      const raw = JSON.parse(localStorage.getItem('keystone.revision.v1') || '{}');
+      const blocks = Array.from(document.querySelectorAll('.cal-block[data-kind="revision"]'));
+      return {
+        cfg: raw.config || {},
+        blocks: blocks.length,
+        subjects: Array.from(new Set(blocks.map((el) => el.dataset.subject))),
+        keptEdit: Boolean(document.querySelector('.cal-block.is-done')),
+      };
+    });
+    check('saving the revision plan keeps separate school-week and holiday-week counts', plan.cfg.schoolBlocks === 1 && plan.cfg.holidayBlocks === 3 && JSON.stringify(plan.cfg.subjects) === JSON.stringify(['chemistry']) && plan.blocks === 7 && plan.subjects.length === 1 && plan.subjects[0] === 'chemistry' && plan.keptEdit, `${plan.blocks} blocks; ${JSON.stringify(plan.cfg)}`);
+
+    await page.click('[data-action="tt-week"][data-delta="1"]');
+    await page.waitForTimeout(140);
+    const holidayPlan = await page.evaluate(() => ({
+      badge: document.querySelector('.tt-week-badge')?.textContent.trim(),
+      blocks: document.querySelectorAll('.cal-block[data-kind="revision"]').length,
+    }));
+    check('holiday weeks use the holiday block count', holidayPlan.badge === 'Holiday week' && holidayPlan.blocks === 21, `${holidayPlan.badge}: ${holidayPlan.blocks} blocks`);
+    await page.click('[data-action="tt-today"]');
+    await page.waitForTimeout(140);
+
+    // Settings switch turns the imported timetable off and on again.
+    await page.click('[data-action="open-timetable-settings"]');
+    await page.waitForSelector('.tt-switch.is-on');
+    await page.click('.tt-switch');
+    await page.waitForTimeout(140);
+    const offSettings = await page.evaluate(() => ({ on: Boolean(document.querySelector('.tt-switch.is-on')), checked: document.querySelector('.tt-switch')?.getAttribute('aria-checked') }));
+    await page.click('.modal-head [data-action="close-modal"]');
+    await page.waitForSelector('.cal-view');
+    const offView = await page.evaluate(() => ({ badge: document.querySelector('.tt-week-badge')?.textContent.trim(), events: document.querySelectorAll('.cal-event').length }));
+    check('Settings can turn the imported timetable off and hide its lessons', offSettings.on === false && offSettings.checked === 'false' && offView.badge === 'Timetable off' && offView.events === 0, `${offView.badge}; events ${offView.events}`);
 
     await page.click('.nav-item[data-route="study"]');
     await page.waitForSelector('.study-hub');
@@ -673,7 +823,7 @@ async function main() {
     await onboard(page, 'Redesign E2E');
 
     const navLabels = await page.$$eval('.nav-item', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
-    check('main navigation is trimmed to Study and Library links', JSON.stringify(navLabels) === JSON.stringify(['Home', 'Subjects', 'Study', 'Timetable', 'Vault', 'Tutor']), navLabels.join(', '));
+    check('main navigation is trimmed to Study and Library links', JSON.stringify(navLabels) === JSON.stringify(['Home', 'Subjects', 'Study', 'Calendar', 'Vault', 'Tutor']), navLabels.join(', '));
 
     // ---- Vault: subject rail, new note, live Markdown blocks, source toggle ----
     await page.click('.nav-item[data-route="notes"]');

@@ -18,7 +18,7 @@ function items(app: App): PaletteItem[] {
     { route: 'home', title: 'Home', sub: 'Today’s focus and plan', icon: 'house' },
     { route: 'subjects', title: 'Subjects', sub: 'Subject pages and curriculum', icon: 'graduation-cap' },
     { route: 'study', title: 'Study', sub: 'Pomodoro timer, tasks and subjects', icon: 'timer' },
-    { route: 'timetable', title: 'Timetable', sub: 'Week A and Week B lessons', icon: 'calendar-days' },
+    { route: 'timetable', title: 'Calendar', sub: 'School calendar, revision blocks and sessions', icon: 'calendar-days' },
     { route: 'notes', title: 'Vault', sub: 'Markdown notes and Obsidian sync', icon: 'notebook-pen' },
     { route: 'tutor', title: 'AI Tutor', sub: 'Ask a question from your organisers', icon: 'sparkles' },
     { route: 'rag', title: 'RAG tracker', sub: 'All subjects', icon: 'chart-column' },
@@ -35,7 +35,7 @@ function items(app: App): PaletteItem[] {
     { action: 'open-ai-cards', title: 'Generate flashcards with AI', sub: 'Turn a topic or notes into cards', icon: 'sparkles' },
     { action: 'open-sync', title: 'Sync & devices', sub: 'Server, peer-to-peer and offline handoff', icon: 'cloud' },
     { action: 'open-vault', title: 'Obsidian vault', sub: 'Connect, import or export Markdown', icon: 'folder-sync' },
-    { action: 'open-settings', title: 'Settings', sub: 'Profile, AI, data and updates', icon: 'settings' },
+    { action: 'open-settings', title: 'Settings', sub: 'Profile, AI, timetable, data and updates', icon: 'settings' },
   ];
   for (const a of actions) out.push({ kind: 'action', id: a.action, title: a.title, sub: a.sub, icon: a.icon, group: 'Actions' });
   const profile = app.ws.profile;

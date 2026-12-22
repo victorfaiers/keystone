@@ -134,7 +134,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         break;
       }
       case 'settings-tab':
-        app.ui.settingsTab = (ds.tab as 'profile' | 'ai' | 'data' | 'about') || 'profile';
+        app.ui.settingsTab = (ds.tab as 'profile' | 'ai' | 'timetable' | 'data' | 'about') || 'profile';
         app.ui.importErrorSettings = '';
         app.render();
         break;
@@ -772,7 +772,7 @@ async function addOption(app: App, id: string): Promise<void> {
   const s = subjectInfo(app.catalog, id);
   if (s.is_core) return;
   if (p.options.includes(id)) {
-    app.toast(`${s.name} is already on your timetable.`, 'info');
+    app.toast(`${s.name} is already in your subjects.`, 'info');
     return;
   }
   if (p.options.length >= 6) {
@@ -2097,6 +2097,9 @@ async function performReset(app: App): Promise<void> {
     localStorage.removeItem(STORAGE.sync);
     localStorage.removeItem(STORAGE.ui);
     localStorage.removeItem(STORAGE.touched);
+    // Calendar import and revision plan are device-local too.
+    localStorage.removeItem('keystone.calendar.v1');
+    localStorage.removeItem('keystone.revision.v1');
   } catch {
     /* ignore */
   }

@@ -2,6 +2,7 @@ import type { App } from '../app';
 import { isAiConfigured, isOnline, listLocalBackups } from '../core';
 import { subjectIds, subjectInfo } from '../derive';
 import { esc, examCountdown, fmtDateKeyLong, fmtRelative, icon, initials, plural, tint } from '../ui';
+import { loadCalendar } from '../revision';
 import { isTauri } from '../vault';
 import { modalHeader } from './sync';
 
@@ -24,7 +25,7 @@ function profilePanel(app: App): string {
       <button type="button" class="btn btn-secondary btn-sm" data-action="edit-subjects">${icon('sliders-horizontal')} Edit subjects &amp; tiers</button>
     </div>
     <div class="settings-block">
-      <div class="settings-block-head"><h3>Subjects on your timetable</h3><span>${plural(ids.length, 'subject')}</span></div>
+      <div class="settings-block-head"><h3>Your subjects</h3><span>${plural(ids.length, 'subject')}</span></div>
       <div class="profile-subjects">
         ${ids.map((id) => {
           const s = subjectInfo(app.catalog, id);
@@ -44,6 +45,49 @@ function profilePanel(app: App): string {
     <div class="settings-shortcuts">
       <button type="button" class="btn btn-secondary" data-action="open-sync">${icon('cloud')} Open Sync &amp; devices</button>
       <button type="button" class="btn btn-secondary" data-action="open-vault">${icon('folder-sync')} Open Obsidian vault</button>
+    </div>
+  </div>`;
+}
+
+function timetablePanel(app: App): string {
+  const cal = loadCalendar();
+  const enabled = Boolean(cal && cal.enabled);
+  const mapped = cal ? cal.events.filter((e) => e.k).length : 0;
+  const notice = app.ui.timetableNotice;
+  return `<div class="settings-section">
+    <div class="settings-intro">
+      <h3>${icon('calendar-days')} School timetable</h3>
+      <p>Every school timetable is different, so Keystone does not include one. Turn the school timetable on by importing your own school calendar as an <code>.ics</code> file. Your lessons then appear on the Calendar next to your revision blocks.</p>
+    </div>
+    ${notice.message ? `<div class="ai-test-result ${notice.ok === true ? 'is-ok' : notice.ok === false ? 'is-error' : ''}">${icon(notice.ok === true ? 'circle-check' : notice.ok === false ? 'circle-alert' : 'info')} <span>${esc(notice.message)}</span></div>` : ''}
+    <div class="settings-block tt-settings-card ${cal ? (enabled ? 'is-on' : '') : ''}">
+      <div class="settings-block-head">
+        <h3>${icon('calendar')} Imported school calendar</h3>
+        <span>${cal ? (enabled ? 'On' : 'Off') : 'Not imported'}</span>
+      </div>
+      <div class="tt-toggle-row">
+        <button type="button" class="tt-switch ${enabled ? 'is-on' : ''}" data-action="tt-toggle-calendar" role="switch" aria-checked="${enabled}" ${!cal ? 'disabled aria-disabled="true"' : ''} aria-label="Use school timetable">
+          <span class="tt-switch-knob"></span>
+        </button>
+        <div class="tt-toggle-copy">
+          <strong>${cal ? (enabled ? 'School timetable is on' : 'School timetable is off') : 'Import a calendar to enable the timetable'}</strong>
+          <small>${cal
+            ? `${esc(cal.fileName)} · ${plural(cal.events.length, 'timed event')} · ${mapped} matched to subjects${cal.importedAt ? ` · imported ${esc(fmtRelative(cal.importedAt))}` : ''}`
+            : 'The switch turns on automatically after you import your school calendar.'}</small>
+        </div>
+      </div>
+      <div class="tt-settings-actions">
+        <input type="file" id="settings-timetable-input" accept=".ics,.ical,text/calendar" hidden />
+        <button type="button" class="btn ${cal ? 'btn-secondary' : 'btn-primary'}" data-action="tt-pick-calendar">${icon('upload')} ${cal ? 'Replace calendar (.ics)' : 'Import school calendar (.ics)'}</button>
+        ${cal ? `<button type="button" class="btn btn-secondary" data-action="tt-remove-calendar">${icon('trash-2')} Remove calendar</button>` : ''}
+        <button type="button" class="btn btn-ghost" data-action="go" data-route="timetable">${icon('calendar-days')} Open Calendar</button>
+      </div>
+    </div>
+    <div class="settings-note">${icon('info')} <span><strong>Where to get the file:</strong> in Google Calendar open Settings → Import &amp; export → Export, or in Outlook use File → Save calendar. Pick your school calendar's <code>.ics</code> file. Timed events become lessons; all-day events are ignored. Lesson names such as “Maths” or “Chemistry” link to your Keystone subjects.</span></div>
+    <div class="settings-block">
+      <div class="settings-block-head"><h3>${icon('timer')} Revision timetable</h3><span>20-minute blocks</span></div>
+      <p class="field-help">Build and edit your revision plan on the Calendar: choose subjects, blocks per day for school weeks and holiday weeks, then link any block to a task or RAG subtopic. School-week blocks start after your last lesson; holiday-week blocks start earlier and there are more of them. The calendar and revision plan are stored on this device only.</p>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="timetable">${icon('arrow-right')} Open Calendar</button>
     </div>
   </div>`;
 }
@@ -214,6 +258,7 @@ export function renderSettingsModal(app: App): string {
   const tab = app.ui.settingsTab;
   const tabs: { id: typeof tab; label: string; icon: string }[] = [
     { id: 'profile', label: 'Profile & subjects', icon: 'user-round' },
+    { id: 'timetable', label: 'Timetable', icon: 'calendar-days' },
     { id: 'ai', label: 'AI & Omniroute', icon: 'sparkles' },
     { id: 'data', label: 'Data & updates', icon: 'database' },
     { id: 'about', label: 'About & shortcuts', icon: 'info' },
@@ -227,7 +272,7 @@ export function renderSettingsModal(app: App): string {
           <div class="settings-nav-foot">${icon('shield-check')}<span>Your data stays on your device unless you choose to sync.</span></div>
         </nav>
         <div class="settings-content">
-          ${tab === 'profile' ? profilePanel(app) : tab === 'ai' ? aiPanel(app) : tab === 'data' ? dataPanel(app) : aboutPanel(app)}
+          ${tab === 'profile' ? profilePanel(app) : tab === 'timetable' ? timetablePanel(app) : tab === 'ai' ? aiPanel(app) : tab === 'data' ? dataPanel(app) : aboutPanel(app)}
         </div>
       </div>
     </div>

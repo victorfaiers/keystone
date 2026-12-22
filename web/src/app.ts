@@ -41,7 +41,7 @@ import { activeRagMarks, ragSubjects, renderRag } from './views/rag';
 import { renderKnowledge } from './views/knowledge';
 import { renderPapers } from './views/papers';
 import { pomoTargetText } from './views/pomodoro';
-import { renderTimetable } from './views/timetable';
+import { renderRevisionBlockModal, renderTimetable } from './views/timetable';
 import { renderMoreMenu } from './views/more';
 import {
   completeFocusBlock, handleStudyAction, handleStudyChange, handleStudyForm, handleStudyInput, handleStudyKeydown,
@@ -59,7 +59,7 @@ const NAV_GROUPS: { label: string; items: { route: Route; label: string; icon: s
       { route: 'home', label: 'Home', icon: 'house' },
       { route: 'subjects', label: 'Subjects', icon: 'library' },
       { route: 'study', label: 'Study', icon: 'timer' },
-      { route: 'timetable', label: 'Timetable', icon: 'calendar-days' },
+      { route: 'timetable', label: 'Calendar', icon: 'calendar-days' },
     ],
   },
   {
@@ -83,7 +83,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.5';
+  version = '0.1.6';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -270,6 +270,9 @@ export class App {
         revealed: {}, results: loadPaperResults(), attempt: null, answer: '',
       },
       timetable: { weekOffset: 0 },
+      revBlockId: null,
+      revBlockSubject: '',
+      timetableNotice: { message: '', ok: null },
       account: null,
       vaultResult: null,
       toasts: [],
@@ -475,6 +478,8 @@ export class App {
         return renderTaskModal(this);
       case 'subject':
         return renderSubjectModal(this);
+      case 'revision-block':
+        return renderRevisionBlockModal(this);
       case 'menu':
         return renderMoreMenu(this);
       case 'confirm-reset':
@@ -694,6 +699,8 @@ export class App {
     this.ui.cardDraft = null;
     this.ui.deckDraft = null;
     this.ui.taskDraft = null;
+    this.ui.revBlockId = null;
+    this.ui.revBlockSubject = '';
     this.ui.aiCards = null;
     this.ui.importError = '';
     this.ui.importErrorSettings = '';
