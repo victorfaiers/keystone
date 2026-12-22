@@ -1,0 +1,257 @@
+import type { App } from '../app';
+import { KNOWLEDGE } from '../data/ko';
+import { STUDY_TECHNIQUES } from '../data/school';
+import type { KnowledgeEntry } from '../data/schema';
+import { esc, icon, plural, tint } from '../ui';
+import { visibleRagSubjects } from './rag';
+
+interface KoSubjectMeta {
+  id: string;
+  label: string;
+  icon: string;
+  color: string;
+}
+
+// Stable order for the core and timetable subjects; option subjects follow in
+// the order they first appear in KNOWLEDGE.
+const CORE_ORDER = [
+  'chemistry', 'biology', 'physics', 'mathematics', 'english-language', 'english-literature',
+  'history', 'spanish', 'cambridge-national-it', 'art-graphic-communication', 'religious-studies',
+];
+
+/** Subjects shown in the organiser library: timetable subjects plus the student's own option subjects. */
+function koSubjects(app: App): KoSubjectMeta[] {
+  const order = new Map<string, number>();
+  KNOWLEDGE.forEach((entry, index) => {
+    if (!order.has(entry.subjectId)) order.set(entry.subjectId, index + CORE_ORDER.length);
+  });
+  CORE_ORDER.forEach((id, index) => order.set(id, index));
+  return visibleRagSubjects(app)
+    .map((sheet) => {
+      const info = app.catalog.find((s) => s.id === sheet.subjectId);
+      return {
+        id: sheet.subjectId,
+        label: sheet.label,
+        icon: info?.icon || 'book-open',
+        color: info?.color || '#2743e3',
+      };
+    })
+    .sort((a, b) => (order.get(a.id) ?? 9999) - (order.get(b.id) ?? 9999));
+}
+
+const STOP_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'in', 'into', 'is', 'it', 'its',
+  'of', 'on', 'or', 'that', 'the', 'their', 'this', 'to', 'with',
+]);
+
+function topicWords(text: string): string[] {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length > 1 && !STOP_WORDS.has(w));
+}
+
+/** Search terms with filler words removed, so a long topic title does not match every organiser. */
+function queryTerms(query: string): string[] {
+  const all = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (all.length === 0) return [];
+  const meaningful = topicWords(query);
+  return meaningful.length > 0 ? meaningful : all;
+}
+
+/** Best knowledge organiser for a RAG topic, so "Open knowledge organiser" lands on the right card. */
+export function findKnowledgeForTopic(subjectId: string, topic: string): KnowledgeEntry | null {
+  const candidates = KNOWLEDGE.filter((e) => subjectId === 'all' || e.subjectId === subjectId);
+  const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const wanted = norm(topic);
+  if (!wanted) return null;
+  const exact = candidates.find((e) => norm(e.topic) === wanted || norm(e.title) === wanted);
+  if (exact) return exact;
+  const targetWords = topicWords(topic);
+  if (targetWords.length === 0) return null;
+  let best: { entry: KnowledgeEntry; score: number } | null = null;
+  for (const entry of candidates) {
+    const titleWords = new Set(topicWords(`${entry.title} ${entry.topic} ${entry.subtopic || ''}`));
+    const keywordWords = new Set(topicWords((entry.keywords || []).join(' ')));
+    let points = 0;
+    for (const w of targetWords) {
+      if (titleWords.has(w)) points += 3;
+      else if (keywordWords.has(w)) points += 1;
+    }
+    const score = points / (targetWords.length * 3);
+    if (score > (best?.score ?? 0)) best = { entry, score };
+  }
+  return best && best.score >= 0.34 ? best.entry : null;
+}
+
+function haystack(entry: KnowledgeEntry): string {
+  return [entry.title, entry.topic, entry.subtopic || '', entry.examTip || '', (entry.keywords || []).join(' '), entry.keyPoints.join(' '), (entry.formulas || []).join(' ')].join(' ').toLowerCase();
+}
+
+function matchesAll(entry: KnowledgeEntry, terms: string[]): boolean {
+  const hay = haystack(entry);
+  return terms.every((t) => hay.includes(t));
+}
+
+function matchesAny(entry: KnowledgeEntry, terms: string[]): boolean {
+  if (terms.length === 0) return true;
+  const hay = haystack(entry);
+  return terms.some((t) => hay.includes(t));
+}
+
+function subjectMetaFor(app: App, entry: KnowledgeEntry): KoSubjectMeta {
+  const listed = koSubjects(app).find((s) => s.id === entry.subjectId);
+  if (listed) return listed;
+  const info = app.catalog.find((s) => s.id === entry.subjectId);
+  return {
+    id: entry.subjectId,
+    label: info?.name || entry.subjectId,
+    icon: info?.icon || 'book-open',
+    color: info?.color || '#2743e3',
+  };
+}
+
+export function koCard(app: App, entry: KnowledgeEntry, forceOpen: boolean): string {
+  const open = forceOpen || app.ui.knowledge.openId === entry.id;
+  const meta = subjectMetaFor(app, entry);
+  return `<article class="ko-card ${open ? 'is-open' : ''}" id="${esc(entry.id)}" tabindex="-1" style="--subj:${meta.color};--subj-tint:${tint(meta.color, 0.09)}" data-ko-id="${esc(entry.id)}">
+    <button type="button" class="ko-card-head" data-action="ko-open" data-id="${esc(entry.id)}" aria-expanded="${open}">
+      <span class="ko-card-icon">${icon(meta.icon)}</span>
+      <span class="ko-card-heading">
+        <span class="ko-card-meta">${esc(meta.label)} · ${esc(entry.topic)}${entry.subtopic ? ` · ${esc(entry.subtopic)}` : ''}</span>
+        <strong>${esc(entry.title)}</strong>
+        ${open ? '' : `<span class="ko-preview">${esc(entry.keyPoints[0] || '')}</span>`}
+      </span>
+      <span class="ko-card-side"><span class="ko-count">${plural(entry.keyPoints.length, 'fact')}</span><span class="ko-chevron">${icon('chevron-down')}</span></span>
+    </button>
+    ${open ? `<div class="ko-card-body">
+      <ul class="ko-points">${entry.keyPoints.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
+      ${entry.formulas && entry.formulas.length ? `<div class="ko-formulas"><h4>${icon('calculator')} Equations to learn</h4><ul>${entry.formulas.map((f) => `<li><code>${esc(f)}</code></li>`).join('')}</ul></div>` : ''}
+      ${entry.examTip ? `<div class="ko-tip">${icon('lightbulb')}<div><strong>Exam tip</strong><p>${esc(entry.examTip)}</p></div></div>` : ''}
+      ${entry.keywords && entry.keywords.length ? `<div class="ko-keywords">${entry.keywords.map((k) => `<span class="ko-keyword">${esc(k)}</span>`).join('')}</div>` : ''}
+      <div class="ko-card-actions">
+        <button type="button" class="btn btn-primary btn-sm" data-action="ko-ask" data-id="${esc(entry.id)}">${icon('sparkles')} Quiz me on this</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="ko-to-rag" data-id="${esc(entry.id)}">${icon('chart-column')} Rate it in RAG</button>
+      </div>
+    </div>` : ''}
+  </article>`;
+}
+
+function koTab(app: App): string {
+  const state = app.ui.knowledge;
+  const subjects = koSubjects(app);
+  const visibleIds = new Set(subjects.map((s) => s.id));
+  const available = KNOWLEDGE.filter((e) => visibleIds.has(e.subjectId));
+  const terms = queryTerms(state.query);
+  const searching = state.query.trim().length > 0;
+  const forceOpen = searching && !state.openId;
+  const inSubject = state.subjectId === 'all' ? available : available.filter((e) => e.subjectId === state.subjectId);
+  // Multi-word searches prefer organisers that contain every word; only widen to any word if none do.
+  const strict = searching && terms.length > 1 ? inSubject.filter((e) => matchesAll(e, terms)) : [];
+  const list = strict.length > 0 ? strict : inSubject.filter((e) => matchesAny(e, terms));
+  const grouped = subjects.map((s) => ({ ...s, entries: list.filter((e) => e.subjectId === s.id) })).filter((g) => g.entries.length > 0);
+  const totalFor = (id: string) => available.filter((e) => id === 'all' || e.subjectId === id).length;
+  const visibleTotal = available.length;
+
+  return `<div class="ko-querybar">
+      <label class="ko-search">
+        <span class="ko-search-icon">${icon('search')}</span>
+        <input type="search" id="ko-query" data-input="ko-query" value="${esc(state.query)}" placeholder="Search ${visibleTotal} organisers — try “chlorophyll”, “Macbeth”, “quadratic”, “identity”…" aria-label="Search knowledge organisers" autocomplete="off" />
+        ${state.query ? `<button type="button" class="ko-search-clear" data-action="ko-clear-query" aria-label="Clear search">${icon('x')}</button>` : ''}
+      </label>
+      <div class="ko-subjects" role="tablist" aria-label="Filter knowledge organisers by subject">
+        <button type="button" class="chip ${state.subjectId === 'all' ? 'is-active' : ''}" data-action="ko-subject" data-id="all" aria-pressed="${state.subjectId === 'all'}">All <b>${totalFor('all')}</b></button>
+        ${subjects.map((s) => `<button type="button" class="chip ${state.subjectId === s.id ? 'is-active' : ''}" data-action="ko-subject" data-id="${s.id}" aria-pressed="${state.subjectId === s.id}">${esc(s.label)} <b>${totalFor(s.id)}</b></button>`).join('')}
+      </div>
+    </div>
+    <p class="ko-result-count" aria-live="polite">${searching ? `${plural(list.length, 'organiser')} match “${esc(state.query.trim())}”` : `${plural(list.length, 'knowledge organiser')} · AQA, Edexcel, OCR and Eduqas GCSE and Cambridge National topics`}</p>
+    ${grouped.length === 0 ? `<div class="empty-state compact">${icon('search')}<h3>No organiser matches “${esc(state.query.trim())}”</h3><p>Try a key word from your class notes, or ask the AI tutor — it can search your notes too.</p><div class="empty-actions"><button type="button" class="btn btn-secondary btn-sm" data-action="ko-clear-query">Clear search</button><button type="button" class="btn btn-primary btn-sm" data-action="ko-ask-query">${icon('sparkles')} Ask the tutor anyway</button></div></div>` : ''}
+    ${grouped.map((g) => `<section class="ko-group" style="--subj:${g.color};--subj-tint:${tint(g.color, 0.09)}">
+      <header class="ko-group-head"><h2>${esc(g.label)}</h2><span>${plural(g.entries.length, 'organiser')}</span></header>
+      <div class="ko-grid">${g.entries.map((e) => koCard(app, e, forceOpen)).join('')}</div>
+    </section>`).join('')}`;
+}
+
+function techniquesTab(): string {
+  return `<div class="tech-intro">
+      <h2>How to revise so it actually sticks</h2>
+      <p>Self-quizzing — look, cover, write, check — is retrieval practice in action. These techniques are the ones research rates highest, and every one has a matching tool inside Keystone.</p>
+    </div>
+    <div class="tech-grid">
+      ${STUDY_TECHNIQUES.map((t, i) => `<article class="tech-card">
+        <span class="tech-index">${String(i + 1).padStart(2, '0')}</span>
+        <h3>${esc(t.name)}</h3>
+        <p class="tech-summary">${esc(t.summary)}</p>
+        <ol class="tech-steps">${t.steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
+        <div class="tech-best">${t.bestFor.map((b) => `<span class="tech-chip">${esc(b)}</span>`).join('')}</div>
+        ${t.evidence ? `<p class="tech-evidence">${icon('book-open')}<span>${esc(t.evidence)}</span></p>` : ''}
+      </article>`).join('')}
+    </div>`;
+}
+
+/** Exam boards and specifications for the student's own subjects and the timetable subjects. */
+function boardsTab(app: App): string {
+  const sheets = visibleRagSubjects(app);
+  const rows = sheets.map((sheet) => {
+    const info = app.catalog.find((x) => x.id === sheet.subjectId);
+    return `<tr>
+      <td><span class="school-subj">${icon(info?.icon || 'book-open')} ${esc(sheet.label)}</span></td>
+      <td><strong>${esc(sheet.examBoard || 'GCSE')}</strong></td>
+      <td>${esc(sheet.spec || 'Check your specification')}</td>
+      <td><span class="badge badge-soft">Check your exam entry</span></td>
+    </tr>`;
+  }).join('');
+  return `<div class="school-grid">
+      <section class="school-hero panel">
+        <div>
+          <p class="eyebrow">Exam boards</p>
+          <h2>Know your board and specification.</h2>
+          <p class="school-summary">Every RAG sheet, knowledge organiser and practice question in Keystone is matched to the exam board and specification named below. Boards and tiers can differ between schools and year groups: always check your exam entry statement or ask your teacher before you rely on one.</p>
+          <div class="school-principles">
+            <span class="principle">AQA</span>
+            <span class="principle">Pearson Edexcel</span>
+            <span class="principle">OCR</span>
+            <span class="principle">WJEC Eduqas</span>
+          </div>
+        </div>
+        <dl class="school-facts">
+          <div><dt>Practice questions</dt><dd>Original exam-style questions with mark schemes</dd></div>
+          <div><dt>Official papers</dt><dd>Linked from each subject's exam practice tab</dd></div>
+          <div><dt>Tiers</dt><dd>Maths and Science tiers come from your profile</dd></div>
+        </dl>
+      </section>
+
+      <section class="panel school-panel school-panel-wide">
+        <h3>${icon('graduation-cap')} Boards for your subjects</h3>
+        <div class="table-wrap"><table class="school-table">
+          <thead><tr><th>Subject</th><th>Board</th><th>Specification</th><th>Source</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+        <p class="school-note">Keystone's practice questions are original exam-style questions, not official exam-board questions. Each subject's exam practice tab links to the official past papers, mark schemes and examiner reports for its board.</p>
+      </section>
+    </div>`;
+}
+
+export function renderKnowledge(app: App): string {
+  const state = app.ui.knowledge;
+  if (state.tab !== 'organisers' && state.tab !== 'techniques' && state.tab !== 'boards') state.tab = 'organisers';
+  const tabs: { key: typeof state.tab; label: string; icon: string }[] = [
+    { key: 'organisers', label: 'Knowledge organisers', icon: 'book-open' },
+    { key: 'techniques', label: 'Study techniques', icon: 'lightbulb' },
+    { key: 'boards', label: 'Exam boards', icon: 'graduation-cap' },
+  ];
+  const content = state.tab === 'techniques' ? techniquesTab() : state.tab === 'boards' ? boardsTab(app) : koTab(app);
+  return `<div class="view knowledge-view">
+    <header class="view-head">
+      <div>
+        <p class="eyebrow">Knowledge organisers</p>
+        <h1 class="view-title">Revise the <em>key facts.</em></h1>
+        <p class="view-sub">Search every organiser offline. The AI tutor uses them too.</p>
+      </div>
+      <div class="head-actions">
+        <button type="button" class="btn btn-primary" data-action="go" data-route="tutor">${icon('sparkles')} Ask the tutor</button>
+      </div>
+    </header>
+    <div class="seg-tabs" role="tablist" aria-label="Knowledge sections">
+      ${tabs.map((t) => `<button type="button" class="seg-tab ${state.tab === t.key ? 'is-active' : ''}" role="tab" aria-selected="${state.tab === t.key}" data-action="ko-tab" data-tab="${t.key}">${icon(t.icon)} ${esc(t.label)}</button>`).join('')}
+    </div>
+    <div class="knowledge-body">${content}</div>
+  </div>`;
+}

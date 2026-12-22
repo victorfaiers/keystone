@@ -1,0 +1,2578 @@
+import type { App } from './app';
+import {
+  P2PClient, STORAGE, aiChat, buildMessages, command, createLocalBackup, fetchServerInfo, getCloudMeta, isAiConfigured,
+  isOnline, isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards, replaceEngineFromJson,
+  replaceWorkspaceFromRecords, restoreLocalBackup, saveAiSettings, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
+} from './core';
+import { activeCards, activeDecks, activeNotes, subjectIds, subjectInfo } from './derive';
+import { mountIcons } from './icons';
+import type {
+  Analytics, Card, ChatMsg, Deck, GeneratedCard, MergeSummary, Note, OnboardingInput, Priority, Route,
+  SyncRecord, Task, Workspace,
+} from './types';
+import type { AiCardsDraft, OnboardingDraft, SyncDraft } from './uistate';
+import { profileToDraft } from './uistate';
+import {
+  clozePreview, copyText, downloadFile, esc, generateSyncCode, hasCloze, icon, parseTags, plural, todayKey,
+} from './ui';
+import {
+  connectBrowserVault, connectNativeVault, exportVaultZip, forgetVault, importVaultFiles, isMobileShell, isTauri,
+  previewBrowserVault, previewNativeVault, readPickedMarkdown, syncBrowserVault, syncNativeVault, vaultResultMessage,
+} from './vault';
+import type { VaultSyncResult } from './vault';
+import { readTaskLinksFromForm, subtopicSelectHtml } from './taskLinks';
+import {
+  clearLiveCache, noteBelongsToSubject, renderNoteBlockHtml, splitMarkdownBlocks, startLiveBlock, updateLiveBlock,
+} from './views/notes';
+import { renderPaletteResultsHtml } from './views/palette';
+
+function errMsg(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error ?? 'Something went wrong.');
+}
+
+function field(form: HTMLFormElement, selector: string): string {
+  const el = form.querySelector(selector) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
+  return el ? el.value : '';
+}
+
+/** Value of the checked radio in a group (querySelector alone returns the first radio, checked or not). */
+function checkedValue(form: HTMLFormElement, name: string): string {
+  const el = form.querySelector(`input[name="${name}"]:checked`) as HTMLInputElement | null;
+  return el ? el.value : '';
+}
+
+function showFormError(id: string, message: string): void {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.hidden = false;
+  el.innerHTML = `${icon('circle-alert')} ${esc(message)}`;
+  mountIcons();
+  el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function setHash(route: string): void {
+  try {
+    if (window.location.hash !== `#/${route}`) history.replaceState(null, '', `#/${route}`);
+  } catch {
+    /* ignore */
+  }
+}
+
+function profileInput(app: App, options: string[], dailyGoal?: number): OnboardingInput {
+  const p = app.ws.profile!;
+  return {
+    name: p.name,
+    year_group: p.year_group,
+    exam_date: p.exam_date,
+    maths_tier: p.maths_tier,
+    science_route: p.science_route,
+    science_tier: p.science_tier,
+    english_lit: p.english_lit,
+    options,
+    daily_goal: dailyGoal ?? p.daily_goal,
+  };
+}
+
+// ============================================================================
+// Click actions
+// ============================================================================
+
+export async function handleAction(app: App, action: string, target: HTMLElement, event?: Event): Promise<void> {
+  const ds = target.dataset;
+  const id = ds.id || '';
+  try {
+    switch (action) {
+      // ---------- shell & modals ----------
+      case 'go': {
+        const route = ds.route as Route;
+        if (route) app.go(route);
+        break;
+      }
+      case 'open-palette':
+        app.openPalette();
+        break;
+      case 'palette-backdrop':
+        app.closePalette();
+        break;
+      case 'modal-backdrop':
+      case 'close-modal':
+        app.closeModal();
+        break;
+      case 'toast-dismiss':
+        if (id) app.dismissToast(id);
+        break;
+      case 'open-sync':
+        openSync(app);
+        break;
+      case 'open-settings':
+        app.ui.modal = 'settings';
+        app.ui.settingsTab = 'profile';
+        app.render();
+        break;
+      case 'open-ai-settings':
+        app.ui.modal = 'settings';
+        app.ui.settingsTab = 'ai';
+        app.render();
+        break;
+      case 'open-vault':
+        app.ui.modal = 'vault';
+        app.render();
+        break;
+      case 'open-subject-modal':
+        if (id) {
+          app.ui.subjectModalId = id;
+          app.ui.modal = 'subject';
+          app.render();
+        }
+        break;
+      case 'sync-tab': {
+        const tab = ds.tab as 'server' | 'p2p' | 'offline';
+        if (tab !== 'p2p' && app.ui.p2p.active) app.stopP2P();
+        app.ui.syncTab = tab;
+        app.render();
+        break;
+      }
+      case 'settings-tab':
+        app.ui.settingsTab = (ds.tab as 'profile' | 'ai' | 'data' | 'about') || 'profile';
+        app.ui.importErrorSettings = '';
+        app.render();
+        break;
+
+      // ---------- onboarding ----------
+      case 'ob-year': {
+        const d = app.ui.onboarding;
+        if (!d) break;
+        d.year_group = ds.value || 'Year 11';
+        app.render();
+        break;
+      }
+      case 'ob-category': {
+        const d = app.ui.onboarding;
+        if (!d) break;
+        d.category = ds.value || 'all';
+        app.render();
+        break;
+      }
+      case 'ob-toggle-option': {
+        const d = app.ui.onboarding;
+        if (!d || !id) break;
+        if (d.options.includes(id)) d.options = d.options.filter((o) => o !== id);
+        else if (d.options.length >= 6) {
+          d.error = 'You can choose up to 6 options. Remove one first.';
+          app.render();
+          break;
+        } else d.options = [...d.options, id];
+        d.error = '';
+        app.render();
+        break;
+      }
+      case 'ob-back': {
+        const d = app.ui.onboarding;
+        if (!d) break;
+        d.step = Math.max(1, d.step - 1) as 1 | 2 | 3;
+        d.error = '';
+        if (d.step === 1) app.focusAfter = null;
+        app.render();
+        break;
+      }
+      case 'ob-skip':
+      case 'ob-next': {
+        const d = app.ui.onboarding;
+        if (!d) break;
+        d.error = '';
+        if (action === 'ob-skip') {
+          d.step = 2;
+        } else if (d.step === 1) {
+          if (!d.name.trim()) {
+            d.error = 'Tell us what to call you, or press “Skip for now”.';
+            app.render();
+            break;
+          }
+          d.step = 2;
+        } else {
+          d.step = 3;
+        }
+        app.render();
+        break;
+      }
+      case 'ob-cancel':
+        app.ui.onboarding = null;
+        app.render();
+        break;
+      case 'ob-sync':
+        openSync(app);
+        break;
+
+      // ---------- subjects & profile ----------
+      case 'edit-subjects':
+        app.ui.onboarding = profileToDraft(app.ws.profile, true);
+        app.ui.modal = null;
+        app.render();
+        break;
+      case 'subject-category':
+        app.ui.subjectCategory = ds.value || 'all';
+        app.render();
+        break;
+      case 'add-option':
+        await addOption(app, id);
+        break;
+      case 'start-subject': {
+        const s = subjectInfo(app.catalog, id);
+        app.startStudy({ subjectId: id, limit: 30, modeLabel: s.short_name });
+        break;
+      }
+      case 'start-deck':
+        startDeck(app, id);
+        break;
+      case 'open-subject-recall':
+        openSubjectTab(app, id, 'flashcards');
+        break;
+      case 'open-subject-notes':
+        openSubjectNotes(app, id);
+        break;
+
+      // ---------- home / focus / tasks ----------
+      case 'start-smart-mix':
+        app.startSmartMix();
+        break;
+      case 'go-recall':
+        app.go('recall');
+        break;
+      case 'toggle-task':
+        toggleTask(app, id);
+        break;
+      case 'open-task-modal':
+        app.ui.taskDraft = {
+          title: '', subject_id: app.ui.tasks.subject !== 'all' ? app.ui.tasks.subject : '',
+          due_date: todayKey(), priority: 'medium', estimate_minutes: 25,
+          paper_id: '', topic_id: '', subtopic_id: '',
+        };
+        app.ui.modal = 'task';
+        app.render();
+        break;
+      case 'edit-task': {
+        const task = app.ws.tasks.find((t) => t.id === id && !t.deleted);
+        if (!task) break;
+        app.ui.taskDraft = {
+          id: task.id, title: task.title, subject_id: task.subject_id || '', due_date: task.due_date || '',
+          priority: task.priority, estimate_minutes: task.estimate_minutes,
+          paper_id: task.paper_id || '', topic_id: task.topic_id || '', subtopic_id: task.subtopic_id || '',
+        };
+        app.ui.modal = 'task';
+        app.render();
+        break;
+      }
+      case 'delete-task':
+        deleteTask(app, id);
+        break;
+      case 'task-filter':
+        app.ui.tasks.filter = (ds.filter as 'today' | 'upcoming' | 'open' | 'done') || 'today';
+        app.render();
+        break;
+
+      // ---------- recall ----------
+      case 'new-deck':
+        app.ui.deckDraft = {
+          title: '', subject_id: app.ui.recallSubject !== 'all' && app.ui.recallSubject ? app.ui.recallSubject : '',
+          description: '',
+        };
+        app.ui.modal = 'deck';
+        app.render();
+        break;
+      case 'edit-deck': {
+        const deck = activeDecks(app.ws).find((d) => d.id === id);
+        if (!deck) break;
+        app.ui.deckDraft = { id: deck.id, title: deck.title, subject_id: deck.subject_id || '', description: deck.description };
+        app.ui.modal = 'deck';
+        app.render();
+        break;
+      }
+      case 'delete-deck':
+        deleteDeck(app, id);
+        break;
+      case 'new-card':
+        openNewCard(app, null);
+        break;
+      case 'add-card-to-deck':
+        openNewCard(app, id);
+        break;
+      case 'edit-card': {
+        const card = activeCards(app.ws).find((c) => c.id === id);
+        if (!card) break;
+        app.ui.cardDraft = {
+          id: card.id, deck_id: card.deck_id, card_type: card.card_type, front: card.front, back: card.back,
+          explanation: card.explanation, tags: card.tags.join(', '),
+        };
+        app.ui.modal = 'card';
+        app.render();
+        break;
+      }
+      case 'delete-card':
+        deleteCard(app, id);
+        break;
+      case 'recall-load-more':
+        app.ui.recallLimit += 30;
+        app.render();
+        break;
+      case 'export-tsv':
+        exportTsv(app);
+        break;
+      case 'open-import-tsv': {
+        const decks = activeDecks(app.ws);
+        const match = decks.find((d) => d.subject_id === app.ui.recallSubject) || decks[0];
+        app.ui.importDeckId = match?.id || '';
+        app.ui.importText = '';
+        app.ui.importError = '';
+        app.ui.modal = 'import-tsv';
+        app.render();
+        break;
+      }
+      case 'import-tsv-pick': {
+        const input = document.getElementById('import-tsv-file') as HTMLInputElement | null;
+        input?.click();
+        break;
+      }
+      case 'open-ai-cards':
+        openAiCards(app);
+        break;
+      case 'ai-card-remove': {
+        const d = app.ui.aiCards;
+        if (!d) break;
+        const idx = Number(ds.index);
+        if (Number.isInteger(idx)) d.cards = d.cards.filter((_, i) => i !== idx);
+        app.render();
+        break;
+      }
+      case 'ai-cards-add':
+        addAiCards(app);
+        break;
+      case 'ai-cards-from-chat':
+        aiCardsFromChat(app);
+        break;
+
+      // ---------- study overlay ----------
+      case 'study-reveal':
+        revealStudy(app);
+        break;
+      case 'study-rate':
+        rateStudy(app, Number(ds.rating));
+        break;
+      case 'study-undo':
+        undoStudy(app);
+        break;
+      case 'study-close':
+        app.ui.study = null;
+        app.render();
+        break;
+      case 'study-again': {
+        const s = app.ui.study;
+        app.ui.study = null;
+        if (s?.deckId) startDeck(app, s.deckId);
+        else if (s?.subjectId) app.startStudy({ subjectId: s.subjectId, limit: 30, modeLabel: s.modeLabel });
+        else app.startSmartMix();
+        break;
+      }
+      case 'study-explain':
+        explainStudy(app);
+        break;
+
+      // ---------- tutor ----------
+      case 'tutor-suggest':
+        if (app.ui.tutor.loading) break;
+        await sendTutorMessage(app, ds.prompt || '');
+        break;
+      case 'tutor-cancel':
+        app.cancelTutor();
+        break;
+      case 'tutor-clear':
+        if (app.ui.tutor.loading) app.cancelTutor();
+        app.ui.tutor.messages = [];
+        app.ui.tutor.loading = false;
+        app.ui.tutor.error = '';
+        app.render();
+        break;
+      case 'tutor-retry': {
+        const idx = Number(ds.index);
+        const tutor = app.ui.tutor;
+        if (Number.isInteger(idx) && tutor.messages[idx]?.error) {
+          tutor.messages = tutor.messages.filter((_, i) => i !== idx);
+          await app.runTutorCompletion();
+        }
+        break;
+      }
+
+      // ---------- notes ----------
+      case 'new-note':
+        newNote(app);
+        break;
+      case 'vault-subject': {
+        const subjectId = id || 'all';
+        app.flushNoteSave();
+        app.ui.notes.subjectFilter = subjectId;
+        app.ui.notes.tagFilter = '';
+        app.ui.notes.search = '';
+        app.ui.notes.editingBlock = null;
+        clearLiveCache();
+        const scoped = activeNotes(app.ws).filter((n) => subjectId === 'all' || noteBelongsToSubject(app, n, subjectId));
+        if (scoped.length > 0) {
+          app.loadNoteDraft(scoped[0]);
+        } else {
+          app.ui.notes.draft = null;
+          app.ui.notes.selectedId = null;
+          app.ui.noteLinks = null;
+        }
+        app.render();
+        break;
+      }
+      case 'select-note':
+        selectNote(app, id);
+        break;
+      case 'delete-note':
+        deleteNote(app, id);
+        break;
+      case 'note-mode': {
+        app.ui.notes.mode = ds.mode === 'source' ? 'source' : 'live';
+        app.ui.notes.editingBlock = null;
+        clearLiveCache();
+        app.render();
+        break;
+      }
+      case 'note-format':
+        applyNoteFormat(app, ds.tool || '');
+        break;
+      case 'note-edit-block': {
+        const index = Number(ds.index);
+        if (!Number.isFinite(index)) break;
+        startLiveBlock(app, index);
+        app.focusAfter = `#note-block-${index}`;
+        app.render();
+        break;
+      }
+      case 'note-add-block': {
+        const draft = app.ui.notes.draft;
+        if (!draft) break;
+        const index = splitMarkdownBlocks(draft.body).length;
+        startLiveBlock(app, index);
+        app.focusAfter = `#note-block-${index}`;
+        app.render();
+        break;
+      }
+      case 'note-tag-click': {
+        app.flushNoteSave();
+        const tag = (ds.tag || '').toLowerCase();
+        app.ui.notes.tagFilter = tag;
+        app.ui.notes.search = '';
+        const match = activeNotes(app.ws).find((n) => n.tags.some((t) => t.toLowerCase() === tag) || n.body.toLowerCase().includes(`#${tag}`));
+        if (match) app.loadNoteDraft(match);
+        app.render();
+        break;
+      }
+      case 'note-clear-tag':
+        app.ui.notes.tagFilter = '';
+        app.refreshNoteListDom();
+        app.render();
+        break;
+      case 'open-wikilink':
+        openWikilink(app, ds.title || '');
+        break;
+      case 'note-insert-wikilink':
+        insertWikilink(app, ds.title || '');
+        break;
+
+      // ---------- sync center ----------
+      case 'sync-generate':
+        app.ui.syncDraft.code = generateSyncCode();
+        app.render();
+        break;
+      case 'sync-copy':
+        await copyWithToast(app, app.ui.syncDraft.code, 'Share code copied.');
+        break;
+      case 'cloud-disconnect': {
+        const meta = getCloudMeta();
+        if (!window.confirm('Disconnect this device from server sync? Your work stays saved here.')) break;
+        saveCloudMeta({ ...meta, connected: false, cursor: 0, lastSyncAt: null });
+        app.ui.cloudStatus = 'offline';
+        app.ui.cloudMessage = '';
+        app.toast('Disconnected. Everything is still saved on this device.', 'info');
+        app.render();
+        break;
+      }
+      case 'p2p-generate':
+        app.ui.syncDraft.p2pCode = generateSyncCode();
+        app.render();
+        break;
+      case 'p2p-copy':
+        await copyWithToast(app, app.ui.syncDraft.p2pCode, 'Share code copied.');
+        break;
+      case 'p2p-stop':
+        app.stopP2P(false);
+        app.render();
+        break;
+      case 'handoff-export':
+        handoffExport(app);
+        break;
+      case 'handoff-import': {
+        const input = document.getElementById('handoff-file-input') as HTMLInputElement | null;
+        input?.click();
+        break;
+      }
+
+      // ---------- vault ----------
+      case 'vault-connect':
+        await vaultConnect(app);
+        break;
+      case 'vault-change':
+        await vaultChange(app);
+        break;
+      case 'vault-disconnect':
+        await vaultDisconnect(app);
+        break;
+      case 'vault-open-tab':
+        vaultOpenOwnTab();
+        break;
+      case 'vault-import-files': {
+        const input = document.getElementById('vault-import-input') as HTMLInputElement | null;
+        input?.click();
+        break;
+      }
+      case 'vault-import-folder': {
+        const input = document.getElementById('vault-folder-input') as HTMLInputElement | null;
+        input?.click();
+        break;
+      }
+      case 'vault-export':
+        vaultExport(app);
+        break;
+      case 'vault-preview':
+        await vaultPreview(app);
+        break;
+
+      // ---------- settings / data ----------
+      case 'ai-toggle-key':
+        app.ui.showAiKey = !app.ui.showAiKey;
+        app.render();
+        break;
+      case 'ai-clear': {
+        const defaults = { baseUrl: 'http://localhost:20128/v1', apiKey: '', model: 'auto' };
+        saveAiSettings(defaults);
+        app.ui.aiSettings = defaults;
+        app.ui.aiTest = { loading: false, ok: null, message: app.serverInfo?.ai_configured ? 'Local AI settings cleared. The server still has its own Omniroute key.' : 'Local AI settings cleared.' };
+        app.render();
+        app.toast('Local AI settings cleared.', 'info');
+        break;
+      }
+      case 'check-updates':
+        await checkUpdates(app);
+        break;
+      case 'export-workspace':
+        downloadFile(`keystone-workspace-${todayKey()}.json`, stateJson(), 'application/json');
+        app.toast('Workspace backup downloaded.', 'success');
+        break;
+      case 'import-workspace': {
+        const input = document.getElementById('import-workspace-input') as HTMLInputElement | null;
+        input?.click();
+        break;
+      }
+      case 'ask-reset':
+        app.ui.modal = 'confirm-reset';
+        app.render();
+        break;
+      case 'confirm-reset':
+        await performReset(app);
+        break;
+      case 'local-backup-now': {
+        const entry = createLocalBackup('Manual backup');
+        if (entry) {
+          app.toast('Backup saved on this device.', 'success');
+          if (app.ui.modal === 'settings') app.render();
+        } else {
+          app.toast('Could not save a backup — device storage may be full.', 'error');
+        }
+        break;
+      }
+      case 'restore-local-backup': {
+        if (!id) break;
+        if (!window.confirm('Restore this backup? This device\'s current workspace is replaced. Other devices are not changed until you sync.')) break;
+        try {
+          const ws = restoreLocalBackup(id);
+          app.ws = ws;
+          app.ui.notes.draft = null;
+          app.ui.notes.selectedId = null;
+          app.ensureNoteDraft(null, true);
+          app.refreshAnalytics();
+          app.ui.modal = null;
+          app.ui.route = 'home';
+          setHash('home');
+          app.persistUi();
+          app.scheduleCloudSync();
+          app.toast('Backup restored on this device.', 'success');
+          app.render();
+        } catch (error) {
+          app.toast(errMsg(error), 'error');
+        }
+        break;
+      }
+      case 'refresh-offline-cache':
+        await refreshOfflineCache(app);
+        break;
+
+      // ---------- command palette ----------
+      case 'palette-go':
+        await runPaletteItem(app, ds.kind || '', ds.id || '');
+        break;
+
+      default:
+        console.warn('Unhandled action', action, event?.type);
+    }
+  } catch (error) {
+    console.error(error);
+    app.toast(errMsg(error), 'error');
+  }
+}
+
+// ============================================================================
+// Palette helpers
+// ============================================================================
+
+async function runPaletteItem(app: App, kind: string, id: string): Promise<void> {
+  app.ui.modal = null;
+  app.ui.paletteQuery = '';
+  if (kind === 'route') {
+    app.go(id as Route);
+    return;
+  }
+  if (kind === 'action') {
+    await runNamedAction(app, id);
+    return;
+  }
+  if (kind === 'subject') {
+    openSubjectTab(app, id, 'rag');
+    return;
+  }
+  if (kind === 'deck') {
+    startDeck(app, id);
+    return;
+  }
+  if (kind === 'note') {
+    app.flushNoteSave();
+    const note = activeNotes(app.ws).find((n) => n.id === id);
+    if (!note) {
+      app.render();
+      return;
+    }
+    app.ui.notes.tagFilter = '';
+    app.ui.notes.search = '';
+    app.ui.notes.subjectFilter = 'all';
+    app.loadNoteDraft(note);
+    app.ui.route = 'notes';
+    app.persistUi();
+    setHash('notes');
+    app.render();
+  }
+}
+
+async function runNamedAction(app: App, name: string): Promise<void> {
+  switch (name) {
+    case 'start-smart-mix': app.startSmartMix(); break;
+    case 'new-note': newNote(app); break;
+    case 'new-card': openNewCard(app, null); app.render(); break;
+    case 'open-task-modal':
+      app.ui.taskDraft = { title: '', subject_id: '', due_date: todayKey(), priority: 'medium', estimate_minutes: 25, paper_id: '', topic_id: '', subtopic_id: '' };
+      app.ui.modal = 'task';
+      app.render();
+      break;
+    case 'open-ai-cards': openAiCards(app); break;
+    case 'open-sync': openSync(app); break;
+    case 'open-vault': app.ui.modal = 'vault'; app.render(); break;
+    case 'open-settings': app.ui.modal = 'settings'; app.ui.settingsTab = 'profile'; app.render(); break;
+    default: app.render();
+  }
+}
+
+// ============================================================================
+// Onboarding / profile
+// ============================================================================
+
+async function submitOnboarding(app: App, form: HTMLFormElement): Promise<void> {
+  const d = app.ui.onboarding;
+  if (!d) return;
+  // Capture raw fields in case autofill bypassed input events.
+  const nameEl = form.querySelector('[data-ob="name"]') as HTMLInputElement | null;
+  const examEl = form.querySelector('[data-ob="exam_date"]') as HTMLInputElement | null;
+  if (nameEl) d.name = nameEl.value;
+  if (examEl) d.exam_date = examEl.value;
+  if (d.step === 1) {
+    if (!d.name.trim()) {
+      d.error = 'Tell us what to call you, or press “Skip for now”.';
+      app.render();
+      return;
+    }
+    d.error = '';
+    d.step = 2;
+    app.focusAfter = null;
+    app.render();
+    return;
+  }
+  if (d.step === 2) {
+    d.error = '';
+    d.step = 3;
+    app.focusAfter = null;
+    app.render();
+    return;
+  }
+  const input: OnboardingInput = {
+    name: d.name.trim() || 'Student',
+    year_group: d.year_group.trim() || 'Year 11',
+    exam_date: d.exam_date,
+    maths_tier: d.maths_tier,
+    science_route: d.science_route,
+    science_tier: d.science_tier,
+    english_lit: d.english_lit,
+    options: d.options,
+    daily_goal: d.daily_goal,
+  };
+  const wasEditing = d.editing;
+  d.saving = true;
+  d.error = '';
+  app.render();
+  try {
+    const res = command<{ profile: unknown }>('complete_onboarding', { input });
+    app.applyState(res.state);
+    // A brand-new setup only holds starter content, so another device can offer a clean join.
+    if (wasEditing) markWorkspaceTouched();
+    else markWorkspaceFresh();
+    app.refreshAnalytics();
+    app.ui.onboarding = null;
+    app.ensureNoteDraft(null, true);
+    app.scheduleCloudSync();
+    // A signed-in website account links here now that a profile exists, so the first sync runs at once.
+    void app.loadAccount();
+    if (wasEditing) {
+      app.toast('Subjects and tiers updated. New starters appear automatically.', 'success');
+      app.persistUi();
+      app.render();
+    } else {
+      app.ui.route = 'home';
+      setHash('home');
+      app.toast('Your study desk is ready. Starter decks and unit maps are waiting.', 'success');
+      app.persistUi();
+      app.render();
+    }
+  } catch (error) {
+    d.saving = false;
+    d.error = errMsg(error);
+    app.render();
+  }
+}
+
+async function addOption(app: App, id: string): Promise<void> {
+  const p = app.ws.profile;
+  if (!p || !id) return;
+  const s = subjectInfo(app.catalog, id);
+  if (s.is_core) return;
+  if (p.options.includes(id)) {
+    app.toast(`${s.name} is already on your timetable.`, 'info');
+    return;
+  }
+  if (p.options.length >= 6) {
+    app.toast('You already have 6 option subjects. Remove one in Edit subjects first.', 'error');
+    return;
+  }
+  const res = command('complete_onboarding', { input: profileInput(app, [...p.options, id]) });
+  app.applyState(res.state);
+  markWorkspaceTouched();
+  app.refreshAnalytics();
+  app.ui.modal = null;
+  app.ui.subjectModalId = null;
+  app.scheduleCloudSync();
+  app.toast(`${s.name} added — starter deck, cards and unit map ready.`, 'success');
+  app.render();
+}
+
+function openSubjectTab(app: App, id: string, tab: 'rag' | 'flashcards' | 'notes'): void {
+  if (!id) return;
+  app.flushNoteSave();
+  app.ui.subjectPage = { id, tab, openTopicId: null, focusTopicId: null, focusSubtopicId: null };
+  app.ui.knowledge.openId = null;
+  if (tab === 'flashcards') app.ui.recallSubject = id;
+  if (tab === 'notes') {
+    app.ui.notes.subjectFilter = id;
+    app.ui.notes.tagFilter = '';
+    app.ui.notes.search = '';
+    const match = activeNotes(app.ws).find((n) => noteBelongsToSubject(app, n, id));
+    if (match) app.loadNoteDraft(match);
+    else {
+      app.ui.notes.draft = null;
+      app.ui.notes.selectedId = null;
+      app.ui.noteLinks = null;
+    }
+  }
+  app.ui.modal = null;
+  app.go('subject');
+}
+
+function openSubjectNotes(app: App, id: string): void {
+  openSubjectTab(app, id, 'notes');
+}
+
+// ============================================================================
+// Tasks
+// ============================================================================
+
+async function toggleTask(app: App, id: string): Promise<void> {
+  const task = app.ws.tasks.find((t) => t.id === id && !t.deleted);
+  if (!task) return;
+  const res = command('set_task_done', { task_id: id, done: !task.done });
+  app.applyState(res.state);
+  app.refreshAnalytics();
+  app.scheduleCloudSync();
+  if (!task.done) app.toast('Task ticked off.', 'success');
+  app.render();
+}
+
+async function deleteTask(app: App, id: string): Promise<void> {
+  if (!id || !window.confirm('Delete this task? It will be removed on your synced devices too.')) return;
+  const res = command('delete_task', { task_id: id });
+  app.applyState(res.state);
+  if (app.ui.taskDraft?.id === id) {
+    app.ui.taskDraft = null;
+    if (app.ui.modal === 'task') app.ui.modal = null;
+  }
+  app.refreshAnalytics();
+  app.scheduleCloudSync();
+  app.toast('Task deleted.', 'info');
+  app.render();
+}
+
+function priorityValue(raw: string): Priority {
+  return raw === 'high' || raw === 'low' ? raw : 'medium';
+}
+
+async function submitQuickTask(app: App, form: HTMLFormElement): Promise<void> {
+  const title = field(form, '[name="title"]').trim();
+  if (!title) return;
+  const res = command('upsert_task', { input: { title, due_date: todayKey(), priority: 'medium', estimate_minutes: 25 } });
+  app.applyState(res.state);
+  app.refreshAnalytics();
+  app.scheduleCloudSync();
+  app.toast('Task added to today.', 'success');
+  app.render();
+}
+
+function taskFormInput(form: HTMLFormElement, quick: boolean): Record<string, unknown> {
+  const subjectId = field(form, '[name="subject_id"]') || null;
+  const hasDue = Boolean(form.querySelector('[name="due_date"]'));
+  const due = hasDue ? field(form, '[name="due_date"]') || null : todayKey();
+  const links = readTaskLinksFromForm(form);
+  return {
+    title: field(form, '[name="title"]').trim(),
+    subject_id: subjectId,
+    due_date: due,
+    priority: priorityValue(checkedValue(form, 'priority') || field(form, '[name="priority"]')),
+    estimate_minutes: Math.max(5, Math.min(480, Number(field(form, '[name="estimate"]')) || 25)),
+    paper_id: subjectId ? links.paper_id : null,
+    topic_id: subjectId ? links.topic_id : null,
+    subtopic_id: subjectId ? links.subtopic_id : null,
+  };
+}
+
+async function submitQuickTaskFull(app: App, form: HTMLFormElement): Promise<void> {
+  const input = taskFormInput(form, true);
+  if (!input.title) return;
+  const res = command('upsert_task', { input });
+  app.applyState(res.state);
+  app.ui.studyHub.quickTitle = '';
+  app.ui.studyHub.quickSubject = '';
+  app.ui.studyHub.quickSubtopic = '';
+  app.refreshAnalytics();
+  app.scheduleCloudSync();
+  app.toast(input.subtopic_id ? 'Revision task added.' : 'Task added.', 'success');
+  app.render();
+}
+
+async function submitTaskEditor(app: App, form: HTMLFormElement): Promise<void> {
+  const d = app.ui.taskDraft;
+  if (!d) return;
+  const input = taskFormInput(form, false);
+  if (!input.title) {
+    app.toast('Give the task a title first.', 'error');
+    return;
+  }
+  const res = command('upsert_task', { input: { ...input, id: d.id || null } });
+  app.applyState(res.state);
+  app.ui.modal = null;
+  app.ui.taskDraft = null;
+  app.refreshAnalytics();
+  app.scheduleCloudSync();
+  app.toast(d.id ? 'Task saved.' : 'Task added.', 'success');
+  app.render();
+}
+
+// ============================================================================
+// Recall: decks, cards, TSV, AI
+// ============================================================================
+
+function startDeck(app: App, deckId: string): void {
+  const deck = activeDecks(app.ws).find((d) => d.id === deckId);
+  if (!deck) {
+    app.toast('That deck no longer exists.', 'error');
+    return;
+  }
+  app.startStudy({ deckId, limit: 40, modeLabel: deck.title.replace(' · Starter deck', '') });
+}
+
+function openNewCard(app: App, deckId: string | null): void {
+  const decks = activeDecks(app.ws);
+  if (decks.length === 0) {
+    app.toast('Create a deck first — cards live inside decks.', 'info');
+    app.ui.deckDraft = { title: '', subject_id: app.ui.recallSubject !== 'all' ? app.ui.recallSubject : '', description: '' };
+    app.ui.modal = 'deck';
+    app.render();
+    return;
+  }
+  const chosen = (deckId && decks.find((d) => d.id === deckId))
+    || (app.ui.recallSubject !== 'all' && decks.find((d) => d.subject_id === app.ui.recallSubject))
+    || decks[0];
+  app.ui.cardDraft = {
+    deck_id: chosen.id, card_type: 'basic', front: '', back: '', explanation: '', tags: '',
+  };
+  app.ui.modal = 'card';
+  app.focusAfter = '#card-front';
+  app.render();
+}
+
+async function deleteDeck(app: App, id: string): Promise<void> {
+  const deck = activeDecks(app.ws).find((d) => d.id === id);
+  if (!deck) return;
+  const count = activeCards(app.ws).filter((c) => c.deck_id === id).length;
+  if (!window.confirm(`Delete the deck “${deck.title}” and its ${plural(count, 'card')}? This also removes them on synced devices.`)) return;
+  const res = command('delete_deck', { deck_id: id });
+  app.applyState(res.state);
+  if (app.ui.deckDraft?.id === id || app.ui.modal === 'deck') {
+    app.ui.deckDraft = null;
+    if (app.ui.modal === 'deck') app.ui.modal = null;
+  }
+  app.refreshAnalytics();
+  app.scheduleCloudSync();
+  app.toast('Deck deleted.', 'info');
+  app.render();
+}
+
+async function deleteCard(app: App, id: string): Promise<void> {
+  if (!id || !window.confirm('Delete this card? It will be removed on synced devices too.')) return;
+  const res = command('delete_card', { card_id: id });
+  app.applyState(res.state);
+  if (app.ui.cardDraft?.id === id) {
+    app.ui.cardDraft = null;
+    if (app.ui.modal === 'card') app.ui.modal = null;
+  }
+  app.refreshAnalytics();
+  app.scheduleCloudSync();
+  app.toast('Card deleted.', 'info');
+  app.render();
+}
+
+function exportTsv(app: App): void {
+  const subjectId = app.ui.recallSubject !== 'all' ? app.ui.recallSubject : null;
+  const cards = activeCards(app.ws).filter((c) => !subjectId || c.subject_id === subjectId);
+  if (cards.length === 0) {
+    app.toast('There are no cards to export in this view.', 'info');
+    return;
+  }
+  const res = command<{ tsv: string }>('export_anki_tsv', { deck_id: null, subject_id: subjectId });
+  downloadFile(`keystone-cards-${subjectId || 'all'}-${todayKey()}.tsv`, res.data.tsv, 'text/tab-separated-values');
+  app.toast(`Exported ${plural(cards.length, 'card')} as Anki-friendly TSV.`, 'success');
+}
+
+async function submitCardEditor(app: App, form: HTMLFormElement): Promise<void> {
+  const d = app.ui.cardDraft;
+  if (!d) return;
+  const deckId = field(form, '[name="deck_id"]');
+  const cardType = checkedValue(form, 'card_type') === 'cloze' ? 'cloze' : 'basic';
+  const front = field(form, '[name="front"]').trim();
+  const back = field(form, '[name="back"]').trim();
+  const explanation = field(form, '[name="explanation"]').trim();
+  const tags = parseTags(field(form, '[name="tags"]'));
+  if (!deckId) {
+    showFormError('card-form-error', 'Choose a deck for this card.');
+    return;
+  }
+  if (!front) {
+    showFormError('card-form-error', 'Write a prompt or cloze sentence for the front of the card.');
+    return;
+  }
+  if (cardType === 'basic' && !back) {
+    showFormError('card-form-error', 'Add the answer for the back of the card.');
+    return;
+  }
+  if (cardType === 'cloze' && !hasCloze(front)) {
+    showFormError('card-form-error', 'Cloze cards need at least one deletion, like {{c1::answer}}.');
+    return;
+  }
+  try {
+    const res = command('upsert_card', {
+      input: { id: d.id || null, deck_id: deckId, card_type: cardType, front, back, explanation, tags },
+    });
+    app.applyState(res.state);
+    app.ui.modal = null;
+    app.ui.cardDraft = null;
+    if (app.ui.route === 'subject') app.ui.subjectPage.tab = 'flashcards';
+    app.refreshAnalytics();
+    app.scheduleCloudSync();
+    app.toast(d.id ? 'Card updated.' : 'Card added.', 'success');
+    app.render();
+  } catch (error) {
+    showFormError('card-form-error', errMsg(error));
+  }
+}
+
+async function submitDeckEditor(app: App, form: HTMLFormElement): Promise<void> {
+  const d = app.ui.deckDraft;
+  if (!d) return;
+  const title = field(form, '[name="title"]').trim();
+  if (!title) {
+    showFormError('deck-form-error', 'Give your deck a title.');
+    return;
+  }
+  try {
+    const res = command('upsert_deck', {
+      input: { id: d.id || null, title, subject_id: field(form, '[name="subject_id"]') || null, description: field(form, '[name="description"]').trim() },
+    });
+    app.applyState(res.state);
+    app.ui.modal = null;
+    app.ui.deckDraft = null;
+    app.scheduleCloudSync();
+    app.toast(d.id ? 'Deck saved.' : 'Deck created.', 'success');
+    app.render();
+  } catch (error) {
+    showFormError('deck-form-error', errMsg(error));
+  }
+}
+
+async function submitImportTsv(app: App, form: HTMLFormElement): Promise<void> {
+  const deckId = field(form, '#import-deck');
+  const text = field(form, '#import-tsv-text');
+  if (!deckId) {
+    app.ui.importError = 'Choose a deck first.';
+    app.render();
+    return;
+  }
+  if (!text.trim()) {
+    app.ui.importError = 'Paste some rows or choose a TSV file first.';
+    app.render();
+    return;
+  }
+  try {
+    const res = command<{ count: number }>('import_anki_tsv', { deck_id: deckId, text });
+    app.applyState(res.state);
+    app.ui.modal = null;
+    app.ui.importText = '';
+    app.ui.importError = '';
+    app.refreshAnalytics();
+    app.scheduleCloudSync();
+    app.toast(`Imported ${plural(res.data.count, 'card')}.`, 'success');
+    app.render();
+  } catch (error) {
+    app.ui.importText = text;
+    app.ui.importError = errMsg(error);
+    app.render();
+  }
+}
+
+export function openAiCards(app: App, seed?: Partial<AiCardsDraft>): void {
+  const profile = app.ws.profile;
+  if (!profile) return;
+  const decks = activeDecks(app.ws);
+  const ids = subjectIds(profile);
+  const tutorSubject = app.ui.tutor.subjectId;
+  const preferred = app.ui.recallSubject !== 'all' && ids.includes(app.ui.recallSubject)
+    ? app.ui.recallSubject
+    : tutorSubject || ids[0];
+  const subjectId = seed?.subjectId || preferred;
+  const deck = decks.find((d) => d.id === seed?.deckId) || decks.find((d) => d.subject_id === subjectId) || decks[0];
+  app.ui.aiCards = {
+    subjectId,
+    deckId: deck?.id || '',
+    topic: '',
+    notes: '',
+    count: 8,
+    style: 'mixed',
+    loading: false,
+    error: '',
+    cards: [],
+    ...seed,
+  };
+  if (!app.ui.aiCards.deckId && deck) app.ui.aiCards.deckId = deck.id;
+  app.ui.modal = 'ai-cards';
+  app.render();
+}
+
+function aiCardsFromChat(app: App): void {
+  const last = [...app.ui.tutor.messages].reverse().find((m) => m.role === 'assistant' && !m.error && m.content.trim());
+  if (!last) {
+    app.toast('Ask the tutor something first, then turn the answer into cards.', 'info');
+    return;
+  }
+  if (activeDecks(app.ws).length === 0) {
+    app.toast('Create a deck first, then generate cards from the chat.', 'info');
+    return;
+  }
+  const subject = app.ui.tutor.subjectId ? subjectInfo(app.catalog, app.ui.tutor.subjectId) : subjectInfo(app.catalog, subjectIds(app.ws.profile)[0]);
+  openAiCards(app, {
+    subjectId: app.ui.tutor.subjectId || subject.id,
+    topic: `${subject.name} — from tutor chat`,
+    notes: last.content.slice(0, 6000),
+  });
+}
+
+async function submitAiCards(app: App, form: HTMLFormElement): Promise<void> {
+  const d = app.ui.aiCards;
+  if (!d) return;
+  d.subjectId = field(form, '[name="subject_id"]');
+  d.deckId = field(form, '[name="deck_id"]');
+  d.topic = field(form, '[name="topic"]').trim();
+  d.notes = field(form, '[name="notes"]').trim();
+  d.count = Math.max(1, Math.min(12, Number(field(form, '[name="count"]')) || 8));
+  const style = field(form, '[name="style"]');
+  d.style = style === 'basic' || style === 'cloze' ? style : 'mixed';
+  if (!d.topic && !d.notes) {
+    d.error = 'Add a topic, some notes, or both so the tutor knows what to write about.';
+    app.render();
+    return;
+  }
+  if (!isAiConfigured(app.ui.aiSettings, app.serverInfo)) {
+    d.error = 'Connect Omniroute in Settings → AI & Omniroute first.';
+    app.render();
+    return;
+  }
+  d.loading = true;
+  d.error = '';
+  d.cards = [];
+  app.render();
+  const subject = subjectInfo(app.catalog, d.subjectId);
+  try {
+    const messages = buildMessages('cards', {
+      profile_summary: app.profileSummary(),
+      subject_name: subject.name,
+      subject_spec: subject.spec,
+      topic: d.topic,
+      notes: d.notes,
+      count: d.count,
+      card_style: d.style,
+    });
+    const raw = await aiChat(messages);
+    const cards = parseCards(raw).slice(0, d.count);
+    if (app.ui.aiCards !== d) return;
+    d.loading = false;
+    d.cards = cards;
+    if (cards.length === 0) d.error = 'The tutor did not return any usable cards. Try again or add more detail to your notes.';
+    app.render();
+  } catch (error) {
+    if (app.ui.aiCards !== d) return;
+    d.loading = false;
+    d.error = errMsg(error);
+    app.render();
+  }
+}
+
+async function addAiCards(app: App): Promise<void> {
+  const d = app.ui.aiCards;
+  if (!d || d.cards.length === 0) return;
+  if (!d.deckId || !activeDecks(app.ws).some((deck) => deck.id === d.deckId)) {
+    d.error = 'Choose the deck that should receive these cards.';
+    app.render();
+    return;
+  }
+  const count = d.cards.length;
+  const batch = [...d.cards];
+  try {
+    for (const c of batch) {
+      const res = command('upsert_card', {
+        input: {
+          deck_id: d.deckId,
+          card_type: c.card_type === 'cloze' ? 'cloze' : 'basic',
+          front: c.front,
+          back: c.back || '',
+          explanation: c.explanation || '',
+          tags: ['ai-generated'],
+        },
+      });
+      app.applyState(res.state);
+    }
+    app.ui.modal = null;
+    app.ui.aiCards = null;
+    app.refreshAnalytics();
+    app.scheduleCloudSync();
+    app.toast(`Added ${plural(count, 'card')} to your deck.`, 'success');
+    app.render();
+  } catch (error) {
+    app.syncWsFromEngine();
+    app.refreshAnalytics();
+    d.error = `Some cards may have been added before a problem occurred: ${errMsg(error)}`;
+    d.cards = [];
+    app.toast(errMsg(error), 'error');
+    app.render();
+  }
+}
+
+// ============================================================================
+// Study
+// ============================================================================
+
+function revealStudy(app: App): void {
+  const s = app.ui.study;
+  if (!s || s.revealed || s.done) return;
+  s.revealed = true;
+  s.ai = null;
+  app.render();
+}
+
+async function rateStudy(app: App, rating: number): Promise<void> {
+  const s = app.ui.study;
+  if (!s || s.done || !s.revealed || ![1, 2, 3, 4].includes(rating)) return;
+  const card = s.queue[s.index];
+  if (!card) return;
+  try {
+    const res = command<{ log: { id: string } }>('review_card', { card_id: card.id, rating });
+    app.applyState(res.state);
+    s.logIds.push({ logId: res.data.log.id, cardId: card.id });
+    s.ratings.push(rating);
+    s.index += 1;
+    s.revealed = false;
+    s.ai = null;
+    s.previews = [];
+    if (s.index >= s.queue.length) s.done = true;
+    else app.loadStudyPreviews();
+    app.refreshAnalytics();
+    app.scheduleCloudSync();
+    app.render();
+  } catch (error) {
+    app.toast(errMsg(error), 'error');
+  }
+}
+
+async function undoStudy(app: App): Promise<void> {
+  const s = app.ui.study;
+  if (!s || s.logIds.length === 0) return;
+  const last = s.logIds[s.logIds.length - 1];
+  try {
+    const res = command('undo_review', { card_id: last.cardId });
+    app.applyState(res.state);
+    s.logIds.pop();
+    s.ratings.pop();
+    s.index = Math.max(0, s.index - 1);
+    s.done = false;
+    s.revealed = false;
+    s.ai = null;
+    s.previews = [];
+    app.loadStudyPreviews();
+    app.refreshAnalytics();
+    app.scheduleCloudSync();
+    app.toast('Last review undone — the card is back.', 'info');
+    app.render();
+  } catch (error) {
+    app.toast(errMsg(error), 'error');
+  }
+}
+
+async function explainStudy(app: App): Promise<void> {
+  const s = app.ui.study;
+  if (!s || s.done) return;
+  const card = s.queue[s.index];
+  if (!card) return;
+  if (!isAiConfigured(app.ui.aiSettings, app.serverInfo)) {
+    s.ai = { loading: false, text: '', error: 'AI is not connected yet. Open Settings → AI & Omniroute to add your Omniroute key, then try again.' };
+    app.render();
+    return;
+  }
+  s.ai = { loading: true, text: '', error: '' };
+  app.render();
+  try {
+    const subject = subjectInfo(app.catalog, card.subject_id);
+    const front = card.card_type === 'cloze' ? clozePreview(card.front) : card.front;
+    const messages = buildMessages('explain', {
+      profile_summary: app.profileSummary(),
+      subject_name: subject.name,
+      subject_spec: subject.spec,
+      front,
+      back: card.back,
+      explanation: card.explanation,
+    });
+    const text = await aiChat(messages);
+    if (app.ui.study !== s || s.queue[s.index] !== card) return;
+    s.ai = { loading: false, text, error: '' };
+    app.render();
+  } catch (error) {
+    if (app.ui.study !== s || s.queue[s.index] !== card) return;
+    s.ai = { loading: false, text: '', error: errMsg(error) };
+    app.render();
+  }
+}
+
+// ============================================================================
+// Tutor
+// ============================================================================
+
+export async function sendTutorMessage(app: App, text: string): Promise<void> {
+  const tutor = app.ui.tutor;
+  const clean = text.trim();
+  if (!clean || tutor.loading) return;
+  if (!isOnline()) {
+    app.toast('You are offline. The AI tutor needs a connection — notes, cards, Smart Mix and tasks still work.', 'info');
+    return;
+  }
+  if (!isAiConfigured(app.ui.aiSettings, app.serverInfo)) {
+    app.toast('Connect Omniroute first — it takes about a minute.', 'info');
+    app.ui.modal = 'settings';
+    app.ui.settingsTab = 'ai';
+    app.render();
+    return;
+  }
+  tutor.messages = [...tutor.messages.filter((m) => !m.error), { role: 'user', content: clean }];
+  tutor.input = '';
+  tutor.error = '';
+  await app.runTutorCompletion();
+}
+
+// ============================================================================
+// Notes
+// ============================================================================
+
+function updateNoteListCount(app: App): void {
+  const el = document.querySelector('.note-count');
+  if (el) {
+    const notes = activeNotes(app.ws);
+    const total = notes.filter((n) => noteBelongsToSubject(app, n, app.ui.notes.subjectFilter)).length;
+    const shown = document.querySelectorAll('#note-list-items .note-item').length;
+    el.textContent = shown === total ? `${total} note${total === 1 ? '' : 's'}` : `${shown} of ${total} notes`;
+  }
+}
+
+function newNote(app: App): void {
+  app.flushNoteSave();
+  const subjectId = app.ui.route === 'subject' && app.ui.subjectPage.tab === 'notes' && app.ui.subjectPage.id
+    ? app.ui.subjectPage.id
+    : app.ui.route === 'notes' && app.ui.notes.subjectFilter !== 'all'
+      ? app.ui.notes.subjectFilter
+      : '';
+  const folder = subjectId || app.ui.notes.draft?.folder || '';
+  const tags = subjectId ? [subjectId] : [];
+  try {
+    const res = command<{ note: Note }>('upsert_note', { input: { title: 'Untitled note', body: '', folder, tags } });
+    app.applyState(res.state);
+    app.ui.notes.tagFilter = '';
+    app.ui.notes.search = '';
+    app.ui.notes.editingBlock = null;
+    clearLiveCache();
+    app.loadNoteDraft(res.data.note);
+    app.ui.modal = null;
+    if (app.ui.route !== 'subject') {
+      app.ui.route = 'notes';
+      app.persistUi();
+      setHash('notes');
+    }
+    app.focusAfter = '#note-title-input';
+    app.refreshAnalytics();
+    app.scheduleCloudSync();
+    app.render();
+  } catch (error) {
+    app.toast(errMsg(error), 'error');
+  }
+}
+
+function selectNote(app: App, id: string): void {
+  if (!id) return;
+  app.flushNoteSave();
+  const note = activeNotes(app.ws).find((n) => n.id === id);
+  if (!note) {
+    app.toast('That note no longer exists.', 'info');
+    app.render();
+    return;
+  }
+  clearLiveCache();
+  app.ui.notes.editingBlock = null;
+  if (app.ui.notes.draft?.id !== note.id) app.loadNoteDraft(note);
+  app.render();
+}
+
+function deleteNote(app: App, id: string): void {
+  const note = activeNotes(app.ws).find((n) => n.id === id);
+  if (!note) return;
+  if (!window.confirm(`Delete the note “${note.title}”? Synced devices will remove it too, and a connected Obsidian vault will lose the file on the next sync.`)) return;
+  try {
+    if (app.noteTimer) {
+      window.clearTimeout(app.noteTimer);
+      app.noteTimer = null;
+    }
+    const res = command('delete_note', { note_id: id });
+    app.applyState(res.state);
+    app.ui.notes.draft = null;
+    app.ui.notes.selectedId = null;
+    app.ui.notes.editingBlock = null;
+    clearLiveCache();
+    app.ui.noteLinks = null;
+    const remaining = activeNotes(app.ws);
+    const scope = app.ui.route === 'subject' ? app.ui.subjectPage.id || 'all' : app.ui.notes.subjectFilter;
+    const next = remaining.find((n) => noteBelongsToSubject(app, n, scope));
+    if (next) app.loadNoteDraft(next);
+    app.refreshAnalytics();
+    app.scheduleCloudSync();
+    app.toast('Note deleted.', 'info');
+    app.render();
+  } catch (error) {
+    app.toast(errMsg(error), 'error');
+  }
+}
+
+function openWikilink(app: App, rawTitle: string): void {
+  const title = rawTitle.trim();
+  if (!title) return;
+  app.flushNoteSave();
+  const existing = activeNotes(app.ws).find((n) => n.title.trim().toLowerCase() === title.toLowerCase());
+  if (existing) {
+    app.ui.notes.tagFilter = '';
+    app.ui.notes.search = '';
+    app.ui.notes.subjectFilter = 'all';
+    app.ui.notes.editingBlock = null;
+    clearLiveCache();
+    app.loadNoteDraft(existing);
+    app.ui.modal = null;
+    app.ui.route = 'notes';
+    app.persistUi();
+    setHash('notes');
+    app.render();
+    return;
+  }
+  try {
+    const folder = app.ui.notes.draft?.folder || '';
+    const res = command<{ note: Note }>('upsert_note', { input: { title, body: '', folder, tags: [] } });
+    app.applyState(res.state);
+    app.ui.notes.tagFilter = '';
+    app.ui.notes.search = '';
+    app.ui.notes.subjectFilter = 'all';
+    app.ui.notes.mode = 'live';
+    app.loadNoteDraft(res.data.note);
+    startLiveBlock(app, 0);
+    app.ui.route = 'notes';
+    app.persistUi();
+    setHash('notes');
+    app.refreshAnalytics();
+    app.scheduleCloudSync();
+    app.toast(`Created “${title}”.`, 'info');
+    app.focusAfter = '#note-block-0';
+    app.render();
+  } catch (error) {
+    app.toast(errMsg(error), 'error');
+  }
+}
+
+function autosizeTextarea(el: HTMLTextAreaElement): void {
+  el.style.height = 'auto';
+  el.style.height = `${Math.max(34, el.scrollHeight)}px`;
+}
+
+function activeNoteTextarea(app: App): HTMLTextAreaElement | null {
+  if (app.ui.notes.mode === 'source') return document.getElementById('note-body-input') as HTMLTextAreaElement | null;
+  const active = document.activeElement as HTMLTextAreaElement | null;
+  if (active && active.dataset && active.dataset.noteBlock !== undefined) return active;
+  return document.querySelector('.md-block-input') as HTMLTextAreaElement | null;
+}
+
+function markNoteEdited(app: App): void {
+  const d = app.ui.notes.draft;
+  if (!d) return;
+  d.dirty = true;
+  d.saveState = 'unsaved';
+  app.updateNoteSaveDom();
+  app.scheduleNoteSave();
+}
+
+function insertWikilink(app: App, title: string): void {
+  if (!title) return;
+  const d = app.ui.notes.draft;
+  if (!d) return;
+  const snippet = `[[${title}]]`;
+  if (app.ui.notes.mode === 'live') {
+    const ta = activeNoteTextarea(app);
+    if (!ta) {
+      const index = splitMarkdownBlocks(d.body).length;
+      startLiveBlock(app, index);
+      updateLiveBlock(app, index, snippet);
+      clearLiveCache();
+      app.focusAfter = `#note-block-${index}`;
+      app.render();
+      return;
+    }
+    const idx = Number(ta.dataset.noteBlock);
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? start;
+    const next = `${ta.value.slice(0, start)}${snippet}${ta.value.slice(end)}`;
+    ta.value = next;
+    autosizeTextarea(ta);
+    updateLiveBlock(app, idx, next);
+    ta.focus();
+    ta.setSelectionRange(start + snippet.length, start + snippet.length);
+    return;
+  }
+  const ta = document.getElementById('note-body-input') as HTMLTextAreaElement | null;
+  const start = ta ? ta.selectionStart : d.body.length;
+  const end = ta ? ta.selectionEnd : d.body.length;
+  d.body = `${d.body.slice(0, start)}${snippet}${d.body.slice(end)}`;
+  const caret = start + snippet.length;
+  if (ta) {
+    ta.value = d.body;
+    ta.focus();
+    ta.setSelectionRange(caret, caret);
+  }
+  markNoteEdited(app);
+}
+
+function transformMarkdown(text: string, start: number, end: number, tool: string): { text: string; start: number; end: number } {
+  const sel = text.slice(start, end);
+  const apply = (next: string, s: number, e = s) => ({ text: next, start: s, end: e });
+  const wrap = (before: string, after: string, placeholder: string) => {
+    const inner = sel || placeholder;
+    const next = `${text.slice(0, start)}${before}${inner}${after}${text.slice(end)}`;
+    const innerStart = start + before.length;
+    return apply(next, innerStart, innerStart + inner.length);
+  };
+  const linePrefix = (prefix: string, toggle: RegExp, placeholder: string) => {
+    const lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+    const lineEndIdx = text.indexOf('\n', end);
+    const lineEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
+    const block = text.slice(lineStart, lineEnd) || placeholder;
+    const lines = block.split('\n');
+    const all = lines.every((l) => toggle.test(l));
+    const nextBlock = lines.map((l) => (all ? l.replace(toggle, '') : `${prefix}${l}`)).join('\n');
+    return apply(`${text.slice(0, lineStart)}${nextBlock}${text.slice(lineEnd)}`, lineStart + nextBlock.length);
+  };
+  switch (tool) {
+    case 'bold': return wrap('**', '**', 'bold text');
+    case 'italic': return wrap('*', '*', 'italic text');
+    case 'code': return wrap('`', '`', 'code');
+    case 'h2': return linePrefix('## ', /^#{1,6}\s+/, 'Heading');
+    case 'bullet': return linePrefix('- ', /^[-*+]\s+(?!\[[ xX]\]\s+)/, 'List item');
+    case 'check': return linePrefix('- [ ] ', /^[-*+]\s+\[[ xX]\]\s+/, 'Revision task');
+    case 'quote': return linePrefix('> ', /^>\s?/, 'Key quote or idea');
+    case 'wikilink': return wrap('[[', ']]', 'Note title');
+    case 'link': {
+      const label = sel || 'link text';
+      const snippet = `[${label}](https://)`;
+      return apply(`${text.slice(0, start)}${snippet}${text.slice(end)}`, start + label.length + 3, start + snippet.length - 1);
+    }
+    case 'tag': {
+      const raw = (sel || 'tag').toLowerCase().replace(/[^a-z0-9_/-]+/g, '-').replace(/^-+|-+$/g, '') || 'tag';
+      const snippet = `#${raw}`;
+      return apply(`${text.slice(0, start)}${snippet}${text.slice(end)}`, start + snippet.length);
+    }
+    default: return apply(text, end);
+  }
+}
+
+function applyNoteFormat(app: App, tool: string): void {
+  const d = app.ui.notes.draft;
+  if (!d) return;
+  const live = app.ui.notes.mode === 'live';
+  let ta: HTMLTextAreaElement | null = null;
+  let blockIndex: number | null = null;
+  if (live) {
+    ta = activeNoteTextarea(app);
+    if (!ta) {
+      blockIndex = splitMarkdownBlocks(d.body).length;
+      startLiveBlock(app, blockIndex);
+      app.render();
+      ta = document.getElementById(`note-block-${blockIndex}`) as HTMLTextAreaElement | null;
+      if (!ta) return;
+    } else {
+      blockIndex = Number(ta.dataset.noteBlock);
+    }
+  } else {
+    ta = document.getElementById('note-body-input') as HTMLTextAreaElement | null;
+  }
+  const text = live ? (ta as HTMLTextAreaElement).value : d.body;
+  const start = ta && ta.selectionStart !== null ? ta.selectionStart : text.length;
+  const end = ta && ta.selectionEnd !== null ? ta.selectionEnd : start;
+  const out = transformMarkdown(text, start, end, tool);
+  if (live && blockIndex !== null && ta) {
+    ta.value = out.text;
+    autosizeTextarea(ta);
+    updateLiveBlock(app, blockIndex, out.text);
+  } else {
+    d.body = out.text;
+    if (ta) ta.value = out.text;
+    markNoteEdited(app);
+  }
+  if (ta) {
+    ta.focus();
+    ta.setSelectionRange(out.start, out.end);
+  }
+}
+
+function onNoteFieldInput(app: App, fieldName: string, value: string): void {
+  const d = app.ui.notes.draft;
+  if (!d) return;
+  if (fieldName === 'title') d.title = value;
+  else if (fieldName === 'folder') d.folder = value;
+  else if (fieldName === 'tags') d.tags = value;
+  else if (fieldName === 'body') {
+    d.body = value;
+    clearLiveCache();
+  } else return;
+  d.dirty = true;
+  d.saveState = 'unsaved';
+  app.updateNoteSaveDom();
+  app.scheduleNoteSave();
+}
+
+// ============================================================================
+// Sync center
+// ============================================================================
+
+function openSync(app: App): void {
+  const meta = getCloudMeta();
+  app.ui.syncDraft = {
+    serverUrl: app.ui.syncDraft.serverUrl || meta.serverUrl,
+    code: app.ui.syncDraft.code || meta.code,
+    autoSync: meta.autoSync,
+    p2pServerUrl: app.ui.syncDraft.p2pServerUrl || meta.serverUrl,
+    p2pCode: app.ui.syncDraft.p2pCode || meta.code,
+    joinMode: !meta.connected ? (isWorkspaceUntouched() ? 'replace' : 'merge') : app.ui.syncDraft.joinMode,
+  };
+  app.ui.modal = 'sync';
+  app.ui.syncTab = 'server';
+  app.render();
+}
+
+async function copyWithToast(app: App, value: string, okMessage: string): Promise<void> {
+  if (!value.trim()) {
+    app.toast('Generate a code first.', 'info');
+    return;
+  }
+  const ok = await copyText(value);
+  app.toast(ok ? okMessage : 'Could not copy automatically — select the code and copy it.', ok ? 'success' : 'error');
+}
+
+async function submitCloudConnect(app: App, form: HTMLFormElement): Promise<void> {
+  const serverUrl = field(form, '#sync-server-url').trim().replace(/\/+$/, '');
+  const code = field(form, '#sync-code').trim().toUpperCase();
+  if (!code) {
+    app.toast('Generate or enter a share code first.', 'error');
+    return;
+  }
+  const old = getCloudMeta();
+  const same = old.code === code && (old.serverUrl || '') === serverUrl;
+  const checkedJoin = form.querySelector('input[name="joinMode"]:checked') as HTMLInputElement | null;
+  const joinMode = checkedJoin?.value === 'merge' ? 'merge' : checkedJoin?.value === 'replace' ? 'replace' : app.ui.syncDraft.joinMode;
+  app.ui.syncDraft.joinMode = joinMode;
+  // Clean join: a new device adopts the server's workspace instead of merging the starter notes and cards.
+  if (!old.connected && joinMode === 'replace') {
+    if (!isOnline()) {
+      app.toast('You are offline. Connect to the internet once to join a synced workspace.', 'info');
+      return;
+    }
+    try {
+      createLocalBackup('Before joining a synced workspace');
+      const remote = await syncTransport(serverUrl, workspaceIdFor(code), 0, []);
+      if (remote.records.length > 0) {
+        const ws = replaceWorkspaceFromRecords(remote.records);
+        app.ws = ws;
+        app.ui.notes.draft = null;
+        app.ui.notes.selectedId = null;
+        app.ensureNoteDraft(null, true);
+        app.refreshAnalytics();
+        saveCloudMeta({
+          serverUrl,
+          code,
+          autoSync: app.ui.syncDraft.autoSync,
+          connected: true,
+          cursor: remote.cursor,
+          lastSyncAt: Date.now(),
+        });
+        app.ui.syncDraft.serverUrl = serverUrl;
+        app.ui.syncDraft.code = code;
+        app.ui.syncDraft.p2pServerUrl = app.ui.syncDraft.p2pServerUrl || serverUrl;
+        app.ui.syncDraft.p2pCode = app.ui.syncDraft.p2pCode || code;
+        app.ui.cloudStatus = 'synced';
+        app.ui.cloudMessage = '';
+        app.ui.modal = null;
+        app.ui.onboarding = null;
+        app.ui.route = 'home';
+        setHash('home');
+        app.persistUi();
+        app.toast('Joined cleanly — your synced workspace is on this device.', 'success');
+        app.render();
+        return;
+      }
+      // Nothing stored on the server yet: fall through and push this device's workspace.
+    } catch (error) {
+      app.toast(`Could not join the workspace: ${errMsg(error)}`, 'error');
+      return;
+    }
+  }
+  saveCloudMeta({
+    serverUrl,
+    code,
+    autoSync: app.ui.syncDraft.autoSync,
+    connected: true,
+    cursor: same ? old.cursor : 0,
+    lastSyncAt: same ? old.lastSyncAt : null,
+  });
+  app.ui.syncDraft.serverUrl = serverUrl;
+  app.ui.syncDraft.code = code;
+  app.ui.syncDraft.p2pServerUrl = app.ui.syncDraft.p2pServerUrl || serverUrl;
+  app.ui.syncDraft.p2pCode = app.ui.syncDraft.p2pCode || code;
+  app.ui.cloudStatus = 'offline';
+  app.ui.cloudMessage = '';
+  app.render();
+  await app.syncCloud(true);
+}
+
+async function submitP2PStart(app: App, form: HTMLFormElement): Promise<void> {
+  const d = app.ui.syncDraft;
+  d.p2pServerUrl = field(form, '#p2p-server-url').trim().replace(/\/+$/, '');
+  const code = field(form, '#p2p-code').trim().toUpperCase();
+  if (app.ui.p2p.active) {
+    const client = app.p2pClient;
+    if (!client) {
+      app.stopP2P();
+      app.render();
+      return;
+    }
+    if (client.syncNow()) app.toast('Sending sealed changes to peers…', 'info');
+    else app.render();
+    return;
+  }
+  if (!code) {
+    app.toast('Generate or enter a share code first.', 'error');
+    return;
+  }
+  d.p2pCode = code;
+  const client = new P2PClient(
+    d.p2pServerUrl,
+    code,
+    () => command<{ records: SyncRecord[] }>('sync_records').data.records,
+    {
+      onStatus: (status, message, peers) => {
+        if (app.p2pClient !== client) return;
+        const active = status === 'connecting' || status === 'waiting' || status === 'peer-found' || status === 'synced';
+        app.ui.p2p = { status, message, peers, active };
+        if (status === 'error' || status === 'closed') app.p2pClient = null;
+        if (app.ui.modal === 'sync' && app.ui.syncTab === 'p2p') app.render();
+        else app.refreshSyncPillDom();
+      },
+      onRecords: (records) => {
+        const hadProfile = Boolean(app.ws.profile);
+        const res = command<{ summary: MergeSummary }>('merge_records', { records });
+        app.applyState(res.state);
+        app.refreshAnalytics();
+        if (!hadProfile && app.ws.profile) {
+          // A fresh device received a full workspace from a peer: leave onboarding and open the desk.
+          app.ui.onboarding = null;
+          app.ui.modal = null;
+          app.ensureNoteDraft(null, true);
+          app.ui.route = 'home';
+          try { history.replaceState(null, '', '#/home'); } catch { /* ignore */ }
+          app.persistUi();
+          app.toast('Workspace restored peer-to-peer. Welcome back!', 'success');
+          app.render();
+        } else {
+          if (app.ui.notes.draft && !app.ui.notes.draft.dirty) app.ensureNoteDraft(app.ui.notes.draft.id, true);
+          if (app.ui.modal === 'sync' && app.ui.syncTab === 'p2p') app.render();
+        }
+        return res.data.summary;
+      },
+    },
+  );
+  app.p2pClient = client;
+  app.ui.p2p = { status: 'connecting', message: 'Connecting to the relay…', peers: 0, active: true };
+  app.render();
+  client.start();
+}
+
+function handoffExport(app: App): void {
+  try {
+    const res = command<{ content: string; count: number; filename: string }>('bundle_export');
+    downloadFile(res.data.filename, res.data.content, 'application/json');
+    const message = `Handoff file “${res.data.filename}” created with ${plural(res.data.count, 'record')}. Move it to your other device, then choose Receive changes there.`;
+    app.ui.handoffMessage = message;
+    app.toast('Handoff file created.', 'success');
+    if (app.ui.modal === 'sync') app.render();
+  } catch (error) {
+    app.toast(errMsg(error), 'error');
+  }
+}
+
+async function processHandoffFile(app: App, file: File): Promise<void> {
+  try {
+    const content = await file.text();
+    const hadProfile = Boolean(app.ws.profile);
+    const res = command<{ summary: MergeSummary }>('bundle_import', { content });
+    app.applyState(res.state);
+    app.refreshAnalytics();
+    const s = res.data.summary;
+    const restored = !hadProfile && Boolean(app.ws.profile);
+    const summary = `${plural(s.applied, 'change')} applied from ${plural(s.received, 'record')}${s.ignored ? `, ${s.ignored} already newer here` : ''}.`;
+    const message = restored ? `Workspace restored from “${file.name}”: ${summary}` : `Handoff merged: ${summary}`;
+    if (restored) {
+      // A fresh device received a whole workspace offline: skip onboarding and open the desk.
+      app.ui.onboarding = null;
+      app.ui.modal = null;
+      app.ensureNoteDraft(null, true);
+      app.ui.route = 'home';
+      try { history.replaceState(null, '', '#/home'); } catch { /* ignore */ }
+      app.persistUi();
+    } else if (app.ui.notes.draft && !app.ui.notes.draft.dirty) {
+      app.ensureNoteDraft(app.ui.notes.draft.id, true);
+    }
+    app.ui.handoffMessage = message;
+    app.scheduleCloudSync();
+    app.toast(message, 'success');
+    app.render();
+  } catch (error) {
+    const message = `Could not open that handoff file: ${errMsg(error)}`;
+    app.ui.handoffMessage = message;
+    app.toast(message, 'error');
+    app.render();
+  }
+}
+
+// ============================================================================
+// Obsidian vault
+// ============================================================================
+
+async function vaultApplyResult(app: App, res: VaultSyncResult, native: boolean): Promise<void> {
+  app.syncWsFromEngine();
+  app.refreshAnalytics();
+  if (app.ui.notes.draft && !app.ui.notes.draft.dirty) app.ensureNoteDraft(app.ui.notes.draft.id, true);
+  else if (!app.ui.notes.draft) app.ensureNoteDraft();
+  const message = vaultResultMessage(res.plan, res.name);
+  app.ui.vaultResult = { mode: native ? 'native' : 'folder', name: res.name, plan: res.plan, message };
+  app.scheduleCloudSync();
+  app.toast(message, 'success');
+  app.render();
+}
+
+function vaultFailure(app: App, error: unknown, native: boolean): void {
+  const message = errMsg(error);
+  app.ui.vaultResult = { mode: native ? 'native' : 'folder', message: `Vault sync failed: ${message}`, error: true };
+  app.toast(message, 'error');
+  app.render();
+}
+
+async function vaultConnect(app: App): Promise<void> {
+  app.flushNoteSave();
+  const native = isTauri() && !isMobileShell();
+  try {
+    // Use the remembered folder first. Only ask for a folder when there is none yet.
+    const res = native ? await syncNativeVault() : (await syncBrowserVault()) ?? (await connectBrowserVault());
+    if (!res) return;
+    await vaultApplyResult(app, res, native);
+  } catch (error) {
+    vaultFailure(app, error, native);
+  }
+}
+
+async function vaultChange(app: App): Promise<void> {
+  app.flushNoteSave();
+  const native = isTauri() && !isMobileShell();
+  try {
+    const res = native ? await connectNativeVault() : await connectBrowserVault();
+    if (!res) return;
+    await vaultApplyResult(app, res, native);
+  } catch (error) {
+    vaultFailure(app, error, native);
+  }
+}
+
+async function vaultPreview(app: App): Promise<void> {
+  const native = isTauri() && !isMobileShell();
+  try {
+    const res = native ? await previewNativeVault() : await previewBrowserVault();
+    if (!res) return;
+    const message = `Preview only — nothing has changed yet. ${vaultResultMessage(res.plan, res.name)}`;
+    app.ui.vaultResult = { mode: native ? 'native' : 'folder', name: res.name, plan: res.plan, message };
+    app.render();
+  } catch (error) {
+    vaultFailure(app, error, native);
+  }
+}
+
+async function refreshOfflineCache(app: App): Promise<void> {
+  if (isTauri()) {
+    app.toast('The desktop and mobile apps keep every file on your device, so offline mode is always ready.', 'success');
+    return;
+  }
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (!reg) {
+      app.toast('Offline files are not active in this copy. Open the installed app or reload on HTTPS to switch them on.', 'info');
+      return;
+    }
+    await reg.update();
+    app.toast(reg.waiting ? 'A new offline copy is ready — reload Keystone to use it.' : 'Offline files are up to date. Keystone opens without a connection.', 'success');
+  } catch {
+    app.toast('Could not check the offline files. Reload the page and try again.', 'error');
+  }
+}
+
+async function vaultDisconnect(app: App): Promise<void> {
+  try {
+    await forgetVault();
+    app.ui.vaultResult = null;
+    app.toast('Vault folder disconnected. Your vault files stay where they are.', 'info');
+    app.render();
+  } catch (error) {
+    app.toast(errMsg(error), 'error');
+  }
+}
+
+function vaultOpenOwnTab(): void {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set('open', 'vault');
+    url.hash = '#/notes';
+    window.open(url.toString(), '_blank', 'noopener');
+  } catch {
+    window.open(window.location.href, '_blank', 'noopener');
+  }
+}
+
+async function processVaultPicked(app: App, files: FileList | File[] | null): Promise<void> {
+  if (!files || files.length === 0) return;
+  app.flushNoteSave();
+  try {
+    const picked = await readPickedMarkdown(files);
+    if (picked.length === 0) {
+      app.toast('No Markdown (.md) files were found in that selection.', 'info');
+      return;
+    }
+    const plan = importVaultFiles(picked);
+    app.syncWsFromEngine();
+    app.refreshAnalytics();
+    app.ensureNoteDraft(app.ui.notes.draft?.id || undefined, true);
+    const message = `Read ${plural(picked.length, 'Markdown file')}: ${plural(plan.imported.length, 'note')} imported or updated${plan.unchanged ? `, ${plan.unchanged} already in sync` : ''}. Picked files are read-only here — they were not changed.`;
+    // A read-only picked import cannot write to or delete files, so don't show vault-write stats for it.
+    const displayPlan = { ...plan, exported: [], remove_paths: [] };
+    app.ui.vaultResult = { mode: 'import', name: `${plural(picked.length, 'file')} picked`, plan: displayPlan, message };
+    app.scheduleCloudSync();
+    app.toast(`Imported ${plural(plan.imported.length, 'note')} from Markdown.`, 'success');
+    app.render();
+  } catch (error) {
+    const message = errMsg(error);
+    app.ui.vaultResult = { mode: 'import', message: `Import failed: ${message}`, error: true };
+    app.toast(message, 'error');
+    app.render();
+  }
+}
+
+function vaultExport(app: App): void {
+  app.flushNoteSave();
+  try {
+    const count = exportVaultZip();
+    const message = `Exported ${plural(count, 'note')} as an Obsidian-ready .zip. Unzip it into your Obsidian vault — folders, frontmatter, tags and wikilinks are ready.`;
+    app.ui.vaultResult = { mode: 'export', message };
+    app.toast(`Exported ${plural(count, 'note')} as Markdown.`, 'success');
+    app.render();
+  } catch (error) {
+    const message = `Export failed: ${errMsg(error)}`;
+    app.ui.vaultResult = { mode: 'export', message, error: true };
+    app.toast(message, 'error');
+    app.render();
+  }
+}
+
+// ============================================================================
+// Settings / data
+// ============================================================================
+
+async function submitDailyGoal(app: App, form: HTMLFormElement): Promise<void> {
+  const goal = Number(field(form, '[name="goal"]'));
+  try {
+    const res = command<{ goal: number }>('set_daily_goal', { goal });
+    app.applyState(res.state);
+    app.refreshAnalytics();
+    app.scheduleCloudSync();
+    app.toast(`Daily goal set to ${plural(res.data.goal, 'card')}.`, 'success');
+    app.render();
+  } catch (error) {
+    app.toast(errMsg(error), 'error');
+  }
+}
+
+async function submitAiSettings(app: App, form: HTMLFormElement): Promise<void> {
+  const baseUrl = field(form, '[name="base_url"]').trim() || 'http://localhost:20128/v1';
+  const model = field(form, '[name="model"]').trim() || 'auto';
+  const apiKey = field(form, '[name="api_key"]').trim();
+  if (!/^https?:\/\//i.test(baseUrl)) {
+    app.ui.aiTest = { loading: false, ok: false, message: 'The base URL must start with http:// or https://' };
+    app.render();
+    return;
+  }
+  const settings = { baseUrl, apiKey, model };
+  saveAiSettings(settings);
+  app.ui.aiSettings = settings;
+  app.ui.aiTest = { loading: true, ok: null, message: 'Testing the connection through the Keystone server…' };
+  app.render();
+  try {
+    const reply = await aiChat([{ role: 'user', content: 'Reply with exactly one word: ready' }], settings);
+    const first = reply.trim().split(/\s+/).slice(0, 6).join(' ').slice(0, 50);
+    app.ui.aiTest = { loading: false, ok: true, message: `Connected — Omniroute (${model}) replied${first ? `: “${first}”` : ''}. Your tutor, card generator and explanations are ready.` };
+    app.toast('AI connection works.', 'success');
+  } catch (error) {
+    app.ui.aiTest = { loading: false, ok: false, message: errMsg(error) };
+    app.toast('AI connection test failed.', 'error');
+  }
+  app.render();
+}
+
+async function checkUpdates(app: App): Promise<void> {
+  app.ui.updateCheck = { loading: true, message: 'Checking the Keystone server…', ok: null };
+  app.render();
+  const info = await fetchServerInfo();
+  app.serverInfo = info;
+  if (info) {
+    const aligned = info.version === app.version;
+    app.ui.updateCheck = {
+      loading: false,
+      ok: true,
+      message: aligned
+        ? `You are running Keystone v${app.version} and the server is healthy. You are up to date.`
+        : `The app is running v${app.version} but the server reports v${info.version}. Reload the page after updating; if they still differ, run the update script on the server.`,
+    };
+  } else {
+    app.ui.updateCheck = {
+      loading: false,
+      ok: false,
+      message: 'Could not reach /api/health. The server may be stopped, or this is a static build. Pull the latest code and restart keystone serve.',
+    };
+  }
+  app.render();
+}
+
+async function processWorkspaceImport(app: App, file: File): Promise<void> {
+  try {
+    const text = await file.text();
+    if (app.ws.profile) createLocalBackup('Before restoring a workspace file');
+    const ws: Workspace = replaceEngineFromJson(text);
+    app.ws = ws;
+    app.ui.importErrorSettings = '';
+    app.ui.notes.draft = null;
+    app.ui.notes.selectedId = null;
+    app.ui.notes.tagFilter = '';
+    app.ui.notes.search = '';
+    app.refreshAnalytics();
+    if (ws.profile) {
+      app.ensureNoteDraft(null, true);
+      app.ui.modal = null;
+      app.ui.route = 'home';
+      setHash('home');
+      app.persistUi();
+      app.toast('Workspace restored from backup.', 'success');
+      app.scheduleCloudSync();
+    } else {
+      app.ui.onboarding = profileToDraft(null, false);
+      app.focusAfter = '#ob-name';
+      app.toast('Backup loaded — finish setup to use this workspace.', 'info');
+    }
+    app.render();
+  } catch (error) {
+    const message = errMsg(error);
+    app.ui.importErrorSettings = message;
+    app.toast(`Restore failed: ${message}`, 'error');
+    app.render();
+  }
+}
+
+async function performReset(app: App): Promise<void> {
+  if (app.ui.p2p.active) app.stopP2P();
+  if (app.ws.profile) createLocalBackup('Before resetting this device');
+  try {
+    await forgetVault();
+  } catch {
+    /* the folder connection is best-effort; workspace data is still cleared below */
+  }
+  try {
+    localStorage.removeItem(STORAGE.state);
+    localStorage.removeItem(STORAGE.sync);
+    localStorage.removeItem(STORAGE.ui);
+    localStorage.removeItem(STORAGE.touched);
+  } catch {
+    /* ignore */
+  }
+  try {
+    history.replaceState(null, '', window.location.pathname);
+  } catch {
+    /* ignore */
+  }
+  window.location.reload();
+}
+
+// ============================================================================
+// Form submission dispatcher
+// ============================================================================
+
+export async function handleForm(app: App, form: HTMLFormElement): Promise<void> {
+  const name = form.dataset.form || '';
+  try {
+    switch (name) {
+      case 'onboarding': await submitOnboarding(app, form); break;
+      case 'quick-task': await submitQuickTask(app, form); break;
+      case 'quick-task-full': await submitQuickTaskFull(app, form); break;
+      case 'task-editor': await submitTaskEditor(app, form); break;
+      case 'card-editor': await submitCardEditor(app, form); break;
+      case 'deck-editor': await submitDeckEditor(app, form); break;
+      case 'import-tsv': await submitImportTsv(app, form); break;
+      case 'ai-cards-generate': await submitAiCards(app, form); break;
+      case 'tutor': {
+        const text = field(form, '#tutor-input') || app.ui.tutor.input;
+        await sendTutorMessage(app, text);
+        break;
+      }
+      case 'cloud-connect': await submitCloudConnect(app, form); break;
+      case 'p2p-start': await submitP2PStart(app, form); break;
+      case 'daily-goal': await submitDailyGoal(app, form); break;
+      case 'ai-settings': await submitAiSettings(app, form); break;
+      default:
+        console.warn('Unhandled form', name);
+    }
+  } catch (error) {
+    console.error(error);
+    app.toast(errMsg(error), 'error');
+  }
+}
+
+// ============================================================================
+// Input handling
+// ============================================================================
+
+export function handleInput(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): void {
+  const target = el as HTMLInputElement;
+  const ob = target.dataset.ob;
+  if (ob !== undefined && target.type !== 'checkbox') {
+    const d = app.ui.onboarding;
+    if (!d) return;
+    if (ob === 'name') d.name = target.value;
+    else if (ob === 'year_group') {
+      d.year_group = target.value.trim() || 'Year 11';
+      // Keep the selected state of year chips in sync when clearing the custom field.
+      if (target.value.trim()) document.querySelectorAll('.chip-row .choice-chip').forEach((c) => c.classList.remove('is-selected'));
+    } else if (ob === 'exam_date') d.exam_date = target.value;
+    else if (ob === 'search') {
+      d.search = target.value;
+      app.focusAfter = '#ob-option-search';
+      app.render();
+    }
+    return;
+  }
+
+  const noteField = target.dataset.noteField;
+  if (noteField) {
+    onNoteFieldInput(app, noteField, target.value);
+    return;
+  }
+
+  const syncField = target.dataset.syncField as keyof SyncDraft | undefined;
+  if (syncField) {
+    (app.ui.syncDraft as unknown as Record<string, string | boolean>)[syncField] = target.value;
+    return;
+  }
+
+  const inputKind = target.dataset.input;
+  if (inputKind) {
+    switch (inputKind) {
+      case 'subject-search':
+        app.ui.subjectSearch = target.value;
+        app.focusAfter = '#subject-search';
+        app.render();
+        break;
+      case 'recall-search':
+        app.ui.recallSearch = target.value;
+        app.ui.recallLimit = 20;
+        app.focusAfter = '#recall-search';
+        app.render();
+        break;
+      case 'note-search':
+        app.ui.notes.search = target.value;
+        app.refreshNoteListDom();
+        updateNoteListCount(app);
+        break;
+      case 'study-quick-title':
+        app.ui.studyHub.quickTitle = target.value;
+        break;
+      case 'tutor-input': {
+        app.ui.tutor.input = target.value;
+        target.style.height = 'auto';
+        target.style.height = `${Math.min(target.scrollHeight, 170)}px`;
+        break;
+      }
+      case 'palette-query': {
+        app.ui.paletteQuery = target.value;
+        const results = document.getElementById('palette-results');
+        if (results) {
+          results.innerHTML = renderPaletteResultsHtml(app);
+          results.scrollTop = 0;
+          mountIcons();
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    return;
+  }
+
+  if (target.id === 'ai-base-url' || target.id === 'ai-model' || target.id === 'ai-key') {
+    app.ui.aiSettings = {
+      ...app.ui.aiSettings,
+      baseUrl: (document.getElementById('ai-base-url') as HTMLInputElement | null)?.value ?? app.ui.aiSettings.baseUrl,
+      model: (document.getElementById('ai-model') as HTMLInputElement | null)?.value ?? app.ui.aiSettings.model,
+      apiKey: (document.getElementById('ai-key') as HTMLInputElement | null)?.value ?? app.ui.aiSettings.apiKey,
+    };
+    return;
+  }
+  if (target.id === 'import-tsv-text') {
+    app.ui.importText = target.value;
+    return;
+  }
+}
+
+// ============================================================================
+// Change handling
+// ============================================================================
+
+export async function handleChange(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): Promise<void> {
+  const target = el as HTMLInputElement;
+  try {
+    // File pickers first (hidden inputs).
+    if (target.id === 'handoff-file-input') {
+      const file = target.files?.[0];
+      target.value = '';
+      if (file) await processHandoffFile(app, file);
+      return;
+    }
+    if (target.id === 'vault-import-input' || target.id === 'vault-folder-input') {
+      // Copy the live FileList before clearing the input, otherwise it empties before we read it.
+      const files = target.files ? Array.from(target.files) : [];
+      target.value = '';
+      await processVaultPicked(app, files);
+      return;
+    }
+    if (target.id === 'import-workspace-input') {
+      const file = target.files?.[0];
+      target.value = '';
+      if (file) await processWorkspaceImport(app, file);
+      return;
+    }
+    if (target.id === 'import-tsv-file') {
+      const file = target.files?.[0];
+      target.value = '';
+      if (file) {
+        const text = await file.text();
+        app.ui.importText = text;
+        app.ui.importDeckId = field(target.form as HTMLFormElement, '#import-deck');
+        app.ui.importError = '';
+        app.render();
+      }
+      return;
+    }
+
+    const ob = target.dataset.ob;
+    if (ob === 'english_lit' && target.type === 'checkbox') {
+      const d = app.ui.onboarding;
+      if (!d) return;
+      d.english_lit = target.checked;
+      const card = target.closest('.switch-card');
+      card?.classList.toggle('is-selected', target.checked);
+      card?.querySelector('.toggle')?.classList.toggle('is-on', target.checked);
+      return;
+    }
+
+    const obRadio = target.dataset.obRadio;
+    if (obRadio) {
+      const d = app.ui.onboarding;
+      if (!d) return;
+      (d as unknown as Record<string, string>)[obRadio] = target.value;
+      document.querySelectorAll(`input[name="${obRadio}"]`).forEach((radio) => {
+        const input = radio as HTMLInputElement;
+        input.closest('.choice-card')?.classList.toggle('is-selected', input.checked);
+      });
+      return;
+    }
+
+    if (target.dataset.cardType !== undefined) {
+      const d = app.ui.cardDraft;
+      if (!d) return;
+      d.card_type = target.value === 'cloze' ? 'cloze' : 'basic';
+      document.querySelectorAll('input[name="card_type"]').forEach((radio) => {
+        const input = radio as HTMLInputElement;
+        input.closest('.type-option')?.classList.toggle('is-selected', input.checked);
+      });
+      const cardErr = document.getElementById('card-form-error');
+      if (cardErr) cardErr.hidden = true;
+      const cloze = d.card_type === 'cloze';
+      const frontLabel = document.getElementById('card-front-label');
+      const backLabel = document.getElementById('card-back-label');
+      const help = document.getElementById('card-type-help');
+      const front = document.getElementById('card-front') as HTMLTextAreaElement | null;
+      const back = document.getElementById('card-back') as HTMLTextAreaElement | null;
+      if (frontLabel) frontLabel.textContent = cloze ? 'Front · sentence with a deletion' : 'Front · question or prompt';
+      if (backLabel) backLabel.textContent = cloze ? 'Back · extra hint (optional)' : 'Back · answer';
+      if (help) help.textContent = cloze ? 'Wrap each answer as {{c1::answer}}. Use c2, c3… for more deletions. The back becomes an optional hint.' : 'Ask one clear question. Short, specific prompts make recall easier.';
+      if (front) front.placeholder = cloze ? 'e.g. The gas released in photosynthesis is {{c1::oxygen}}.' : 'e.g. What is the function of the mitochondria?';
+      if (back) {
+        back.placeholder = cloze ? 'Optional hint shown with the answer.' : 'A concise model answer — 1 to 3 sentences.';
+        back.required = !cloze;
+      }
+      return;
+    }
+
+    if (target.dataset.priorityRadio !== undefined) {
+      const d = app.ui.taskDraft;
+      if (!d) return;
+      d.priority = priorityValue(target.value);
+      document.querySelectorAll('input[name="priority"]').forEach((radio) => {
+        const input = radio as HTMLInputElement;
+        input.closest('.priority-option')?.classList.toggle('is-selected', input.checked);
+      });
+      return;
+    }
+
+    const changeKind = target.dataset.change;
+    switch (changeKind) {
+      case 'sync-autosync':
+        app.ui.syncDraft.autoSync = target.checked;
+        break;
+      case 'sync-join-mode':
+        if (target instanceof HTMLInputElement && target.checked) {
+          app.ui.syncDraft.joinMode = target.value === 'merge' ? 'merge' : 'replace';
+        }
+        break;
+      case 'recall-subject-filter':
+        app.ui.recallSubject = target.value;
+        app.ui.recallLimit = 20;
+        app.render();
+        break;
+      case 'task-form-subject': {
+        const form = target.closest('form[data-task-form]') as HTMLFormElement | null;
+        const isQuick = form?.dataset.form === 'quick-task-full';
+        const subSelect = form?.querySelector('select[name="subtopic_id"]') as HTMLSelectElement | null;
+        if (subSelect) subSelect.innerHTML = subtopicSelectHtml(app, target.value, '');
+        if (isQuick) {
+          app.ui.studyHub.quickSubject = target.value;
+          app.ui.studyHub.quickSubtopic = '';
+        }
+        if (app.ui.taskDraft) app.ui.taskDraft.subject_id = target.value;
+        break;
+      }
+      case 'task-form-subtopic': {
+        const form = target.closest('form[data-task-form]') as HTMLFormElement | null;
+        if (form?.dataset.form === 'quick-task-full') app.ui.studyHub.quickSubtopic = target.value;
+        break;
+      }
+      case 'task-subject-filter':
+        app.ui.tasks.subject = target.value;
+        app.render();
+        break;
+      case 'tutor-subject':
+        app.ui.tutor.subjectId = target.value;
+        app.render();
+        break;
+      default:
+        break;
+    }
+  } catch (error) {
+    console.error(error);
+    app.toast(errMsg(error), 'error');
+  }
+}
+
+// ============================================================================
+// Keyboard handling
+// ============================================================================
+
+let gPressedAt = 0;
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = (el as HTMLInputElement).type;
+    return !['checkbox', 'radio', 'button', 'submit', 'range', 'color'].includes(type);
+  }
+  return false;
+}
+
+export function handleKeydown(app: App, event: KeyboardEvent): void {
+  const key = event.key;
+  const lower = key.toLowerCase();
+  const mod = event.ctrlKey || event.metaKey;
+  const target = event.target as HTMLElement | null;
+
+  // Keep keyboard focus inside an open dialog, overlay or the onboarding wizard.
+  if (key === 'Tab') {
+    const container = document.querySelector('.study-overlay, .modal, .palette, .onboarding') as HTMLElement | null;
+    if (container) {
+      const focusables = (Array.from(container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')) as HTMLElement[])
+        .filter((el) => !el.hidden && !el.closest('[hidden]') && el.getAttribute('aria-hidden') !== 'true');
+      if (focusables.length === 0) {
+        event.preventDefault();
+      } else {
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        const idx = active ? focusables.indexOf(active) : -1;
+        if (idx < 0) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && idx === 0) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && idx === focusables.length - 1) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    }
+    return;
+  }
+
+  // Command palette toggle works everywhere outside onboarding.
+  if (mod && lower === 'k') {
+    if (app.ui.onboarding) return;
+    event.preventDefault();
+    if (app.ui.study) return;
+    if (app.ui.modal === 'palette') app.closePalette();
+    else app.openPalette();
+    return;
+  }
+  if (mod || event.altKey) return;
+
+  // Enter or Space on a rendered Markdown block opens it for editing.
+  const blockEl = target?.closest?.('.md-block[data-index]') as HTMLElement | null;
+  if (blockEl && (key === 'Enter' || key === ' ')) {
+    event.preventDefault();
+    const index = Number(blockEl.getAttribute('data-index'));
+    if (Number.isFinite(index)) {
+      startLiveBlock(app, index);
+      app.focusAfter = `#note-block-${index}`;
+      app.render();
+    }
+    return;
+  }
+
+  if (app.ui.onboarding) {
+    if (key === 'Escape' && app.ui.onboarding.editing) {
+      event.preventDefault();
+      app.ui.onboarding = null;
+      app.render();
+    }
+    return;
+  }
+
+  // Study overlay keyboard controls.
+  if (app.ui.study) {
+    const s = app.ui.study;
+    if (key === 'Escape') {
+      event.preventDefault();
+      app.ui.study = null;
+      app.render();
+      return;
+    }
+    if (!s.done) {
+      const interactive = target && (target.tagName === 'BUTTON' || target.tagName === 'A' || isTypingTarget(target));
+      if (!s.revealed && (key === ' ' || key === 'Enter') && !interactive && !s.done) {
+        event.preventDefault();
+        revealStudy(app);
+        return;
+      }
+      if (s.revealed && ['1', '2', '3', '4'].includes(key)) {
+        event.preventDefault();
+        void rateStudy(app, Number(key));
+        return;
+      }
+      if (lower === 'u' && s.logIds.length > 0) {
+        event.preventDefault();
+        void undoStudy(app);
+        return;
+      }
+    }
+    return;
+  }
+
+  // Palette navigation.
+  if (app.ui.modal === 'palette') {
+    if (key === 'Escape') {
+      event.preventDefault();
+      app.closePalette();
+      return;
+    }
+    const items = Array.from(document.querySelectorAll('#palette-results .palette-item')) as HTMLElement[];
+    if (key === 'ArrowDown' || key === 'ArrowUp') {
+      if (items.length === 0) return;
+      event.preventDefault();
+      const current = items.indexOf(document.activeElement as HTMLElement);
+      let next: number;
+      if (key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % items.length;
+      else next = current <= 0 ? items.length - 1 : current - 1;
+      items[next].focus();
+      items[next].scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (key === 'Enter') {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active.classList.contains('palette-item')) {
+        // Native button activation handles the click.
+        return;
+      }
+      if (items[0]) {
+        event.preventDefault();
+        items[0].click();
+      }
+      return;
+    }
+    return;
+  }
+
+  if (key === 'Escape') {
+    if (app.ui.modal) {
+      event.preventDefault();
+      app.closeModal();
+    }
+    return;
+  }
+
+  if (isTypingTarget(target)) {
+    // Enter sends in the tutor composer; Shift+Enter inserts a newline.
+    if (app.ui.route === 'tutor' && target?.id === 'tutor-input' && key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      void sendTutorMessage(app, (target as HTMLTextAreaElement).value);
+    }
+    return;
+  }
+  if (!app.ws.profile) return;
+
+  if (key === '?') {
+    event.preventDefault();
+    app.ui.modal = 'settings';
+    app.ui.settingsTab = 'about';
+    app.render();
+    return;
+  }
+
+  const routeMap: Record<string, Route> = { h: 'home', s: 'subjects', r: 'recall', a: 'tutor', n: 'notes', t: 'tasks' };
+  if (gPressedAt && Date.now() - gPressedAt < 900 && routeMap[lower]) {
+    gPressedAt = 0;
+    if (app.ui.modal) {
+      if (app.ui.p2p.active) app.stopP2P();
+      app.ui.modal = null;
+    }
+    event.preventDefault();
+    app.go(routeMap[lower]);
+    return;
+  }
+  gPressedAt = lower === 'g' ? Date.now() : 0;
+}

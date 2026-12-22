@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1b2b" />
+    <meta
+      name="description"
+      content="Keystone is a GCSE and Cambridge National study desk for any school: RAG subtopic tracking, knowledge organisers, flashcards, past-paper practice, a Pomodoro timer and an AI tutor grounded in your notes. Use it on Android, Windows or any school computer."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-title" content="Keystone" />
+    <title>Keystone — the GCSE study desk for any school</title>
+  </head>
+  <body class="landing">
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-head" id="top">
+      <div class="site-head-inner">
+        <a class="site-brand" href="#top" aria-label="Keystone home">
+          <span class="site-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none"><path d="M6 27V15a10 10 0 0 1 20 0v12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M11 27V16a5 5 0 0 1 10 0v11" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M13 9.5 16 6l3 3.5-3 3.2-3-3.2Z" fill="currentColor"/></svg>
+          </span>
+          <span class="site-wordmark">Keystone</span>
+        </a>
+        <nav class="site-nav" aria-label="Website">
+          <a href="#why">Why Keystone</a>
+          <a href="#features">Features</a>
+          <a href="#subjects">Subjects</a>
+          <a href="#download">Download</a>
+        </nav>
+        <div class="site-head-actions">
+          <a class="site-signin" href="#account">Sign in</a>
+          <a class="btn-landing btn-apricot btn-small" href="/app/">Open web app</a>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- ============================== HERO ============================== -->
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-blueprint" aria-hidden="true"></div>
+        <div class="wrap hero-grid">
+          <div class="hero-copy">
+            <p class="hero-kicker"><span class="kicker-dot"></span> GCSE &amp; Cambridge National · Any school</p>
+            <h1 id="hero-title">Walk into every exam knowing <em>what you know.</em></h1>
+            <p class="hero-lede">
+              Keystone is your whole revision desk in one place: traffic-light RAG sheets for every subject,
+              knowledge organisers, flashcards, past-paper practice, a Pomodoro timer and an AI tutor that actually
+              reads your organisers and notes. On your phone, your laptop and any school computer, synced with one account.
+            </p>
+            <div class="hero-cta">
+              <a class="btn-landing btn-apricot btn-big" href="/app/">Open the web app <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+              <a class="btn-landing btn-ghost-light btn-big" href="#download">Download for Android &amp; Windows</a>
+            </div>
+            <ul class="hero-points" aria-label="Highlights">
+              <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Works offline</li>
+              <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Syncs between devices</li>
+              <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Free to use in any browser</li>
+            </ul>
+          </div>
+
+          <figure class="hero-stage" aria-labelledby="stage-caption">
+            <div class="stage-arch" aria-hidden="true">
+              <span class="stage-key"></span>
+            </div>
+            <div class="sheet sheet-main">
+              <header class="sheet-top">
+                <span class="sheet-tag">Week A · Tuesday</span>
+                <span class="sheet-next">Next: Maths · P2 · 10:00</span>
+              </header>
+              <div class="sheet-rag-head">
+                <div>
+                  <p class="sheet-kicker">RAG tracker · Chemistry</p>
+                  <h2>Atomic structure and the Periodic Table</h2>
+                </div>
+                <div class="sheet-dial" aria-label="62 percent confident">
+                  <span>62%</span>
+                </div>
+              </div>
+              <ul class="sheet-rows">
+                <li class="row-red"><span class="row-dot"></span><span class="row-title">Isotopes and relative atomic mass</span><span class="rag-pill pill-r">R</span></li>
+                <li class="row-amber"><span class="row-dot"></span><span class="row-title">Electronic structure</span><span class="rag-pill pill-a">A</span></li>
+                <li class="row-green"><span class="row-dot"></span><span class="row-title">Separation techniques</span><span class="rag-pill pill-g">G</span></li>
+                <li class="row-red"><span class="row-dot"></span><span class="row-title">History of the atom</span><span class="rag-pill pill-r">R</span></li>
+                <li class="row-green"><span class="row-dot"></span><span class="row-title">Group 1, 7 and 0 trends</span><span class="rag-pill pill-g">G</span></li>
+              </ul>
+              <footer class="sheet-foot">
+                <span>4 red · 6 amber · 14 green</span>
+                <span class="sheet-link">Revise weakest <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></span>
+              </footer>
+            </div>
+
+            <div class="sheet sheet-float sheet-timer">
+              <span class="sheet-kicker">Pomodoro · Focus</span>
+              <strong>25:00</strong>
+              <div class="sheet-rounds" aria-hidden="true"><i class="on"></i><i class="on"></i><i></i><i></i></div>
+              <span class="sheet-small">Round 3 of 4 · then a 15 min break</span>
+            </div>
+
+            <div class="sheet sheet-float sheet-tutor">
+              <span class="sheet-kicker">AI tutor · grounded</span>
+              <p>“Chlorine has two isotopes, <sup>35</sup>Cl and <sup>37</sup>Cl. Its relative atomic mass is a weighted mean…”</p>
+              <span class="sheet-cite">[KO: Atomic structure and the Periodic Table]</span>
+            </div>
+            <figcaption id="stage-caption" class="sr-only">
+              Preview of Keystone: a RAG subtopic sheet for Chemistry with red, amber and green rows, a Pomodoro focus timer and an AI tutor answer citing a knowledge organiser.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- ============================== WHY ============================== -->
+      <section class="section why" id="why" aria-labelledby="why-title">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow">Made for real revision</p>
+            <h2 id="why-title">Built around how revision <em>actually works.</em></h2>
+            <p class="section-lede">
+              Not a generic revision timetable. Keystone follows evidence-based study methods, your own timetable
+              and the RAG sheet your teachers gave you — for any school and any exam board.
+            </p>
+          </div>
+
+          <div class="why-grid">
+            <article class="why-item">
+              <span class="why-mark" aria-hidden="true"></span>
+              <h3>Look, Cover, Write, Check — rebuilt for a screen</h3>
+              <p>
+                Self-quizzing from Knowledge Organisers is the heart of good revision. Keystone turns that into flashcards,
+                Smart Mix recall sessions and a searchable organiser library, so the same method carries into every
+                revision session — and logs what you got right.
+              </p>
+            </article>
+            <article class="why-item">
+              <span class="why-mark" aria-hidden="true"></span>
+              <h3>Your real timetable, not a generic planner</h3>
+              <p>
+                Keystone follows a two-week school timetable: Week A and Week B, period by period. Home shows what is
+                happening now and the next lesson. Tap a lesson to open that subject's tools. Edit the timetable file
+                to match your own school's day.
+              </p>
+            </article>
+            <article class="why-item">
+              <span class="why-mark" aria-hidden="true"></span>
+              <h3>Traffic lights for every subject</h3>
+              <p>
+                Rate every subtopic Red, Amber or Green, by paper and topic. Choose your GCSE and Cambridge National
+                options and their RAG sheets, knowledge organisers and exam practice appear automatically — over 70
+                subjects, from Sciences and History to Photography, Latin, Astronomy and Health &amp; Social Care.
+              </p>
+            </article>
+            <article class="why-item">
+              <span class="why-mark" aria-hidden="true"></span>
+              <h3>The right boards, the right tiers</h3>
+              <p>
+                Content is matched to the current AQA, Edexcel, OCR and Eduqas specifications, with the exam board and
+                specification shown on each subject's page. Your Maths and Science tiers come from your profile.
+            </p>
+            </article>
+          </div>
+
+          <aside class="school-strip" aria-label="Keystone facts">
+            <div>
+              <p class="strip-label">Exam boards</p>
+              <strong>AQA · Edexcel · OCR · Eduqas</strong>
+              <span>Board and specification shown on every subject page</span>
+            </div>
+            <div>
+              <p class="strip-label">Study method</p>
+              <strong>Retrieval practice, spaced and mixed</strong>
+              <span>Look, Cover, Write, Check plus smart flashcards</span>
+            </div>
+            <div>
+              <p class="strip-label">For any school</p>
+              <strong>Your timetable · your options</strong>
+              <span>Pick your subjects and the right content appears</span>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ============================== FEATURES ============================== -->
+      <section class="section features" id="features" aria-labelledby="features-title">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow">Inside Keystone</p>
+            <h2 id="features-title">Everything you need to revise, <em>in one desk.</em></h2>
+            <p class="section-lede">
+              Each tool feeds the next: your RAG ratings decide what the tutor and past-paper practice put first.
+            </p>
+          </div>
+
+          <div class="feature-grid">
+            <article class="feature feature-wide feature-rag">
+              <div class="feature-copy">
+                <p class="feature-kicker">RAG tracker</p>
+                <h3>Know exactly what to revise next.</h3>
+                <p>
+                  Rate every subtopic Red, Amber or Green — tap R, A or G. Red rows lead your revision queue,
+                  colour counts roll up by topic, paper and subject, and one tap starts a focus block or opens the
+                  matching knowledge organiser.
+                </p>
+                <ul class="feature-list">
+                  <li>260 rows from your RAG All Subjects spreadsheet across 4 subjects</li>
+                  <li>Starter sheets for the other 7 timetable subjects</li>
+                  <li>Synced with your account, so school PCs see the same colours as your phone</li>
+                </ul>
+                <a class="feature-link" href="/app/#/rag">Open the RAG tracker <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+              </div>
+              <div class="demo demo-rag" aria-hidden="true">
+                <div class="demo-rag-head">
+                  <div class="demo-dial"><span>62%</span></div>
+                  <div>
+                    <span class="demo-label">Chemistry · Atomic Structure</span>
+                    <strong>18 subtopics · 14 rated</strong>
+                  </div>
+                </div>
+                <div class="demo-rows">
+                  <div class="demo-row row-red"><span class="row-dot"></span><span class="row-title">Isotopes and relative atomic mass</span><span class="rag-pill pill-r">R</span><span class="rag-pill pill-a">A</span><span class="rag-pill pill-g">G</span></div>
+                  <div class="demo-row row-amber"><span class="row-dot"></span><span class="row-title">Electronic structure</span><span class="rag-pill pill-r">R</span><span class="rag-pill pill-a is-on">A</span><span class="rag-pill pill-g">G</span></div>
+                  <div class="demo-row row-green"><span class="row-dot"></span><span class="row-title">Separation techniques</span><span class="rag-pill pill-r">R</span><span class="rag-pill pill-a">A</span><span class="rag-pill pill-g is-on">G</span></div>
+                  <div class="demo-row row-untested"><span class="row-dot"></span><span class="row-title">Transition metals</span><span class="rag-pill pill-r">R</span><span class="rag-pill pill-a">A</span><span class="rag-pill pill-g">G</span></div>
+                </div>
+                <div class="demo-bar"><span style="width:18%"></span><span style="width:28%"></span><span style="width:36%"></span><span style="width:18%"></span></div>
+              </div>
+            </article>
+
+            <article class="feature feature-tutor">
+              <div class="feature-copy">
+                <p class="feature-kicker">AI tutor with retrieval</p>
+                <h3>Answers that cite your organisers.</h3>
+                <p>
+                  Before the tutor answers, Keystone searches your knowledge organisers, your own notes and your Red and
+                  Amber subtopics, then gives it the best extracts. Every answer shows the sources it used.
+                </p>
+                <div class="demo demo-chat" aria-hidden="true">
+                  <div class="demo-bubble">Explain why chlorine's relative atomic mass is 35.5, not 35 or 37.</div>
+                  <div class="demo-reply">
+                    <span class="demo-label">Grounded in your organisers</span>
+                    <p>Chlorine is 75% <sup>35</sup>Cl and 25% <sup>37</sup>Cl, so Ar = (35×75 + 37×25) ÷ 100 = 35.5…</p>
+                    <div class="demo-cites"><span>[KO: Atomic structure and the Periodic Table]</span></div>
+                  </div>
+                </div>
+              </div>
+            </article>
+
+            <article class="feature feature-papers">
+              <div class="feature-copy">
+                <p class="feature-kicker">Past-paper practice</p>
+                <h3>Write it. Reveal the marks. Mark it honestly.</h3>
+                <p>
+                  104 original exam-style questions for Chemistry, Biology, Physics and History, each with mark points and
+                  exam technique. Start a timed set — your weakest RAG topics come first — then self-mark and see your score.
+                </p>
+                <div class="demo demo-paper" aria-hidden="true">
+                  <div class="demo-paper-badges"><span>4 marks</span><span>Explain</span><span>Higher</span></div>
+                  <p class="demo-paper-q">Explain, in terms of structure and bonding, why diamond has a very high melting point.</p>
+                  <div class="demo-paper-scheme">
+                    <div><b>1</b><span>Giant covalent structure</span></div>
+                    <div><b>1</b><span>Many strong covalent bonds</span></div>
+                    <div><b>1</b><span>Lots of energy needed to break them</span></div>
+                    <div><b>1</b><span>Bonds must be broken, not intermolecular forces</span></div>
+                  </div>
+                </div>
+                <p class="feature-fine">Official AQA and Edexcel past papers and mark schemes are one tap away.</p>
+                <a class="feature-link" href="/app/#/papers">Open past-paper practice <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+              </div>
+            </article>
+
+            <article class="feature feature-ko">
+              <div class="feature-copy">
+                <p class="feature-kicker">Knowledge organisers</p>
+                <h3>Search every must-know fact. Offline.</h3>
+                <p>
+                  Written for AQA Triple Science and Edexcel History, with equations, keywords and exam tips. Search
+                  “isotopes” or “League of Nations” and get the organiser instantly. The same library powers the tutor's
+                  retrieval.
+                </p>
+                <div class="demo demo-search" aria-hidden="true">
+                  <div class="demo-searchbar"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>resistance</span></div>
+                  <div class="demo-result"><strong>Electrical circuits: resistance</strong><span>V = I × R · resistance = potential difference ÷ current …</span></div>
+                  <div class="demo-result"><strong>Required practical: resistance</strong><span>Measure length of wire, ammeter in series, voltmeter in parallel …</span></div>
+                </div>
+              </div>
+            </article>
+
+            <article class="feature feature-pomo">
+              <div class="feature-copy">
+                <p class="feature-kicker">Pomodoro timer</p>
+                <h3>Focus that fits the task.</h3>
+                <p>Set focus, short and long breaks, choose rounds, and let Keystone log your minutes. It keeps running while you move between views.</p>
+              </div>
+              <div class="demo demo-pomo" aria-hidden="true">
+                <div class="demo-ring"><span>25:00</span><small>Focus</small></div>
+                <div class="demo-pomo-side"><span>25 / 5 / 15 min</span><span>4 rounds</span><span>Auto breaks</span></div>
+              </div>
+            </article>
+
+            <article class="feature feature-tt">
+              <div class="feature-copy">
+                <p class="feature-kicker">Two-week timetable</p>
+                <h3>Week A and Week B, at a glance.</h3>
+                <p>Read from your school Google Calendar. See now, next lesson and what to bring — then tap through to that subject.</p>
+              </div>
+              <div class="demo demo-tt" aria-hidden="true">
+                <div class="tt-strip"><span class="tt-p">Tue</span><b class="tt-bio">Bio</b><b class="tt-mat">Maths</b><b class="tt-span">Span</b><b class="tt-his">Hist</b></div>
+                <div class="tt-strip"><span class="tt-p">Wed</span><b class="tt-mat">Maths</b><b class="tt-art">Graph</b><b class="tt-eng">Eng</b><b class="tt-re">RE</b></div>
+                <div class="tt-strip"><span class="tt-p">Thu</span><b class="tt-it">IT</b><b class="tt-art">Graph</b><b class="tt-phy">Phys</b><b class="tt-eng">Eng</b></div>
+              </div>
+            </article>
+
+            <article class="feature feature-sync">
+              <div class="feature-copy">
+                <p class="feature-kicker">Everywhere you study</p>
+                <h3>Phone, PC and school computers.</h3>
+                <p>
+                  Sign in on a school PC and your decks, notes, RAG colours and tasks sync through your own Keystone
+                  server. No signal? Everything still works offline and catches up when you reconnect.
+                </p>
+                <div class="demo demo-sync" aria-hidden="true">
+                  <span><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></svg> Android</span>
+                  <span><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg> Windows</span>
+                  <span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18"/></svg> Any browser</span>
+                </div>
+                <a class="feature-link" href="#download">Get the apps <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================== SUBJECTS ============================== -->
+      <section class="section subjects" id="subjects" aria-labelledby="subjects-title">
+        <div class="wrap subjects-inner">
+          <div class="section-head">
+            <p class="eyebrow">Your subjects</p>
+            <h2 id="subjects-title">Every lesson on your timetable has a place here.</h2>
+            <p class="section-lede">
+              Detailed RAG sheets come from your spreadsheet for the four subjects below. The rest get a starter sheet
+              built from the Keystone curriculum topics and exam skills — ready for your school's own sheet when you have it.
+            </p>
+          </div>
+          <ul class="subject-pills" aria-label="Subjects with detailed RAG sheets">
+            <li class="pill-detail"><span class="pill-dot" style="--c:#0f8a7e"></span><strong>Chemistry</strong><small>AQA 8462 · 54 rows</small></li>
+            <li class="pill-detail"><span class="pill-dot" style="--c:#2f8f4e"></span><strong>Biology</strong><small>AQA 8461 · 55 rows</small></li>
+            <li class="pill-detail"><span class="pill-dot" style="--c:#2743e3"></span><strong>Physics</strong><small>AQA 8463 · 65 rows</small></li>
+            <li class="pill-detail"><span class="pill-dot" style="--c:#a2542b"></span><strong>History</strong><small>Edexcel 1HI0 · 86 rows</small></li>
+          </ul>
+          <ul class="subject-pills subject-pills-starter" aria-label="Subjects with starter RAG sheets">
+            <li><span class="pill-dot" style="--c:#64748b"></span><strong>Maths</strong></li>
+            <li><span class="pill-dot" style="--c:#64748b"></span><strong>English Language</strong></li>
+            <li><span class="pill-dot" style="--c:#64748b"></span><strong>English Literature</strong></li>
+            <li><span class="pill-dot" style="--c:#64748b"></span><strong>Spanish</strong></li>
+            <li><span class="pill-dot" style="--c:#64748b"></span><strong>IT (Cambridge National)</strong></li>
+            <li><span class="pill-dot" style="--c:#64748b"></span><strong>Graphics GCSE</strong></li>
+            <li><span class="pill-dot" style="--c:#64748b"></span><strong>RE</strong></li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- ============================== DOWNLOAD ============================== -->
+      <section class="section download" id="download" aria-labelledby="download-title">
+        <div class="wrap">
+          <div class="section-head">
+            <p class="eyebrow">Download</p>
+            <h2 id="download-title">Take Keystone <em>with you.</em></h2>
+            <p class="section-lede">
+              Install the app on your phone or PC, or use the web app on any school computer. All three connect to the
+              same account and sync your work.
+            </p>
+          </div>
+          <div class="download-grid" id="download-grid" aria-live="polite">
+            <article class="dl-card">
+              <div class="dl-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.4"/><path d="M10.5 18.5h3"/></svg></div>
+              <div class="dl-head"><h3>Android</h3><span class="dl-badge">APK</span></div>
+              <p class="dl-file">Loading the latest build…</p>
+            </article>
+            <article class="dl-card">
+              <div class="dl-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
+              <div class="dl-head"><h3>Windows</h3><span class="dl-badge">Desktop</span></div>
+              <p class="dl-file">Loading the latest build…</p>
+            </article>
+            <article class="dl-card">
+              <div class="dl-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18"/></svg></div>
+              <div class="dl-head"><h3>Web app</h3><span class="dl-badge">No install</span></div>
+              <p class="dl-file">Works in any modern browser on Windows, ChromeOS, Mac, iPad and Android.</p>
+              <a class="dl-btn" href="/app/">Open the web app <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+            </article>
+          </div>
+          <p class="download-note" id="download-note">
+            Android builds are signed and install directly (allow “install unknown apps” for your browser when asked).
+            Windows builds come from the GitHub release workflow. <span id="releases-wrap" hidden></span>
+          </p>
+        </div>
+      </section>
+
+      <!-- ============================== ACCOUNT ============================== -->
+      <section class="section account" id="account" aria-labelledby="account-title">
+        <div class="wrap account-grid">
+          <div class="account-copy">
+            <p class="eyebrow">Sign in</p>
+            <h2 id="account-title">One account. <em>Every device.</em></h2>
+            <p class="account-lede">
+              Your account carries a private sync code. Sign in here on a school PC, on your phone, or in the app, and
+              everything follows you: RAG colours, flashcards and progress, notes, tasks and focus minutes.
+            </p>
+            <ul class="account-points">
+              <li><span class="check-dot" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span><div><strong>Nothing to install at school</strong><span>Open the website on any school computer and carry on where you left off.</span></div></li>
+              <li><span class="check-dot" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span><div><strong>Private by default</strong><span>Your account and work stay on this Keystone server. Use any email you can access.</span></div></li>
+              <li><span class="check-dot" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span><div><strong>Works without an account too</strong><span>The apps keep everything on your device; sign in only when you want sync.</span></div></li>
+            </ul>
+          </div>
+
+          <div class="auth-card" id="auth-card">
+            <div class="auth-tabs" role="tablist" aria-label="Account">
+              <button type="button" class="auth-tab is-active" role="tab" id="auth-tab-login" aria-selected="true" data-auth-tab="login">Sign in</button>
+              <button type="button" class="auth-tab" role="tab" id="auth-tab-register" aria-selected="false" data-auth-tab="register">Create account</button>
+            </div>
+            <form id="auth-form" novalidate>
+              <label class="auth-field" data-register-only hidden>
+                <span>Name</span>
+                <input type="text" name="name" autocomplete="name" maxlength="60" placeholder="Alex" />
+              </label>
+              <label class="auth-field">
+                <span>Email</span>
+                <input type="email" name="email" autocomplete="email" inputmode="email" required placeholder="you@example.com" maxlength="120" />
+              </label>
+              <label class="auth-field">
+                <span>Password</span>
+                <span class="auth-pass-wrap">
+                  <input type="password" name="password" autocomplete="current-password" minlength="8" required placeholder="At least 8 characters" maxlength="200" />
+                  <button type="button" class="auth-eye" id="auth-eye" aria-label="Show password">Show</button>
+                </span>
+              </label>
+              <p class="auth-hint" data-register-only hidden>Use at least 8 characters. A school email or any email you check works.</p>
+              <p class="auth-error" id="auth-error" role="alert" hidden></p>
+              <button type="submit" class="btn-landing btn-apricot auth-submit" id="auth-submit">Sign in and open Keystone</button>
+            </form>
+            <p class="auth-switch" id="auth-switch">New to Keystone? <button type="button" class="auth-link" data-auth-switch="register">Create an account</button></p>
+            <div class="auth-signed" id="auth-signed" hidden>
+              <div class="auth-signed-who">
+                <span class="auth-avatar" id="auth-avatar">A</span>
+                <div><strong id="auth-name">Signed in</strong><span id="auth-email"></span></div>
+              </div>
+              <a class="btn-landing btn-apricot auth-submit" href="/app/">Continue to Keystone <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+              <button type="button" class="auth-link auth-signout" id="auth-signout">Sign out on this browser</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-foot">
+      <div class="wrap foot-grid">
+        <div class="foot-brand">
+          <a class="site-brand site-brand-light" href="#top" aria-label="Back to top">
+            <span class="site-mark" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none"><path d="M6 27V15a10 10 0 0 1 20 0v12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M11 27V16a5 5 0 0 1 10 0v11" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M13 9.5 16 6l3 3.5-3 3.2-3-3.2Z" fill="currentColor"/></svg>
+            </span>
+            <span class="site-wordmark">Keystone</span>
+          </a>
+          <p>The GCSE study desk for any school. By increments conquer.</p>
+        </div>
+        <nav class="foot-links" aria-label="Footer">
+          <a href="/app/">Open the web app</a>
+          <a href="#download">Download</a>
+          <a href="#features">Features</a>
+          <a href="#account">Sign in</a>
+        </nav>
+        <p class="foot-fine">
+          <span id="site-version">Keystone</span> · Content matched to current AQA, Edexcel, OCR and Eduqas specifications.
+          Always check exam boards and tiers with your teacher. Past-paper questions in the app are original exam-style questions;
+          official papers are linked from the exam boards.
+        </p>
+      </div>
+    </footer>
+
+    <script type="module" src="/src/landing.ts"></script>
+  </body>
+</html>

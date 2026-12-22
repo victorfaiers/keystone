@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Keystone main window: core APIs and the folder picker used for Obsidian vault sync.",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default"]
+}

@@ -1,0 +1,917 @@
+#!/usr/bin/env node
+// Automated browser checks for Keystone's offline-first features and study desk.
+//
+// Needs Playwright (not a bunded project dependency):
+//   npm install --no-save --no-package-lock playwright
+//   npx playwright install --with-deps chromium
+//   node scripts/e2e-browser.mjs
+//
+// `npm test` runs this script automatically when Playwright is installed, and the
+// Release Keystone workflow runs it for every build. Set KEYSTONE_URL to test
+// another address (default http://127.0.0.1:3000).
+// Every run uses brand-new random workspaces, so a test server's data is safe.
+// Clean-join against your own synced workspace is opt-in:
+//   E2E_JOIN_CODE=XXXX-XXXX-XXXX-XXXX node scripts/e2e-browser.mjs
+//
+// The AI tutor streaming checks run when the server reports an AI key
+// (OMNIROUTE_API_KEY); otherwise they are skipped with a clear message.
+import { chromium } from 'playwright';
+
+const BASE = (process.env.KEYSTONE_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+// The study desk lives at /app/; / is the public welcome page.
+const APP_URL = `${BASE}/app/`;
+const results = [];
+const pageErrors = [];
+let failed = 0;
+
+function check(name, ok, detail = '') {
+  results.push({ name, ok, detail });
+  if (!ok) failed += 1;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
+}
+
+function exactText(text) {
+  return new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+}
+
+async function onboard(page, name) {
+  await page.waitForSelector('#ob-name');
+  await page.fill('#ob-name', name);
+  for (let i = 0; i < 2; i += 1) {
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForSelector('.ob-actions button[type="submit"]');
+  }
+  await page.click('.ob-actions button[type="submit"]');
+  await page.waitForSelector('.home-view');
+}
+
+async function addTask(page, title) {
+  await page.fill('form[data-form="quick-task"] input[name="title"]', title);
+  await page.press('form[data-form="quick-task"] input[name="title"]', 'Enter');
+  await page.waitForFunction((t) => {
+    try {
+      return JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').tasks.some((x) => !x.deleted && x.title === t);
+    } catch {
+      return false;
+    }
+  }, title);
+}
+
+async function newPage(browser) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  page.setDefaultTimeout(15000);
+  page.on('pageerror', (error) => {
+    pageErrors.push(String(error).slice(0, 220));
+  });
+  return { context, page };
+}
+
+/** Click a subject tab or chip by the exact label in its <strong> child. */
+async function clickLabelled(page, itemSelector, label) {
+  await page.locator(itemSelector).filter({ has: page.locator('strong', { hasText: exactText(label) }) }).first().click();
+  await page.waitForTimeout(80);
+}
+
+/** Jump to a route that has no sidebar link (RAG tracker, organisers, exam practice). */
+async function gotoRoute(page, route, selector) {
+  await page.evaluate((r) => { window.location.hash = `#/${r}`; }, route);
+  await page.waitForSelector(selector);
+  await page.waitForTimeout(140);
+}
+
+async function main() {
+  const health = await fetch(`${BASE}/api/health`).then((r) => r.json()).catch(() => null);
+  if (!health?.status) throw new Error(`Keystone is not answering at ${BASE}. Start it with npm start first.`);
+  const browser = await chromium.launch();
+
+  // 1. Onboarding, focus trap + restore, backups, exam sprint.
+  {
+    const { context, page } = await newPage(browser);
+    await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await onboard(page, 'E2E Learner');
+    check('onboarding opens the home desk', await page.$('.home-view') !== null);
+    check('aria-current marks the active nav item', (await page.getAttribute('.nav-item[data-route="home"]', 'aria-current')) === 'page');
+
+    await page.click('.topbar-avatar');
+    await page.waitForSelector('.modal');
+    check('focus moves inside an opened dialog', await page.evaluate(() => Boolean(document.activeElement.closest('.modal'))));
+    let trapped = true;
+    for (let i = 0; i < 20; i += 1) {
+      await page.keyboard.press('Tab');
+      if (!(await page.evaluate(() => Boolean(document.activeElement.closest('.modal'))))) trapped = false;
+    }
+    check('Tab stays inside the dialog', trapped);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    check('focus returns to the settings button after closing', await page.evaluate(() => document.activeElement?.classList.contains('profile-mini') || document.activeElement?.classList.contains('topbar-avatar')));
+
+    await page.click('.topbar-avatar');
+    await page.click('.settings-nav-item[data-tab="data"]');
+    await page.waitForSelector('[data-action="local-backup-now"]');
+    await page.click('[data-action="local-backup-now"]');
+    await page.waitForSelector('.backup-row');
+    check('manual on-device backup appears in Settings', (await page.$$('.backup-row')).length >= 1);
+    await page.click('[data-action="close-modal"]');
+
+    await addTask(page, 'Backup restore check');
+    await page.click('.topbar-avatar');
+    await page.click('.settings-nav-item[data-tab="data"]');
+    await page.waitForSelector('.backup-row');
+    page.once('dialog', (dialog) => dialog.accept());
+    await page.click('.backup-row button[data-action="restore-local-backup"]');
+    await page.waitForFunction(() => !JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').tasks.some((t) => !t.deleted && t.title === 'Backup restore check'));
+    const taskGone = await page.evaluate(() => !JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').tasks.some((t) => !t.deleted && t.title === 'Backup restore check'));
+    check('restoring a local backup removes the newer task', taskGone);
+
+    await page.evaluate(() => {
+      const state = JSON.parse(localStorage.getItem('keystone.state.v1'));
+      state.profile.exam_date = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+      state.profile.daily_goal = 20;
+      localStorage.setItem('keystone.state.v1', JSON.stringify(state));
+    });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.home-view');
+    const focusSub = await page.textContent('.focus-sub');
+    check('exam within 14 days shows the exam sprint note', /Exam sprint/i.test(focusSub) && /40 cards/.test(focusSub), focusSub.trim().slice(0, 90));
+    await page.click('[data-action="start-smart-mix"]');
+    await page.waitForSelector('.study-overlay');
+    check('Smart Mix starts in exam sprint mode', /Smart Mix · exam sprint/i.test(await page.textContent('.study-overlay')));
+    await page.keyboard.press('Escape');
+
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await page.waitForTimeout(200);
+    check('offline event switches the sync pill to offline mode', /Offline mode/i.test(await page.textContent('.sync-pill')));
+    await page.click('.nav-item[data-route="tutor"]');
+    await page.waitForSelector('.tutor-view');
+    check('tutor shows the offline banner and disables sending', Boolean(await page.$('.offline-banner')) && (await page.isDisabled('.chat-composer .send-btn')));
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await context.close();
+  }
+
+  // 2. Offline web app + service worker reload + AI streaming/cancel when configured.
+  {
+    const { context, page } = await newPage(browser);
+    await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await onboard(page, 'Offline E2E');
+    await page.waitForFunction(() => navigator.serviceWorker.ready.then(() => true), null, { timeout: 10000 }).catch(() => {});
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), null, { timeout: 10000 }).catch(() => {});
+    const sw = await page.evaluate(async () => {
+      if (!('serviceWorker' in navigator)) return false;
+      const reg = await navigator.serviceWorker.getRegistration();
+      return Boolean(reg && reg.active);
+    }).catch(() => false);
+    check('offline service worker is registered and active', sw);
+    if (health.ai_configured) {
+      await page.click('.nav-item[data-route="tutor"]');
+      await page.waitForSelector('.tutor-view');
+      const prompt = await page.getAttribute('.quick-prompt:last-child', 'data-prompt');
+      check('revise-next prompt includes real study data', /Subject progress:/.test(prompt || '') && /My weakest subject/.test(prompt || ''));
+      await page.fill('#tutor-input', 'Explain natural selection briefly');
+      await page.press('#tutor-input', 'Enter');
+      await page.waitForSelector('.msg-streaming', { timeout: 8000 }).catch(() => {});
+      const streamingSeen = Boolean(await page.$('.msg-streaming'));
+      await page.waitForSelector('.msg-streaming', { state: 'detached', timeout: 30000 });
+      const reply = await page.$$eval('.msg-assistant .msg-content', (els) => els.map((e) => e.textContent.trim()));
+      check('tutor answer arrives', reply.length > 0 && reply[0].length > 10, streamingSeen ? 'streamed' : 'returned as one reply');
+      if (health.ai_base_url) {
+        await page.fill('#tutor-input', 'Give me a revision plan for forces');
+        await page.press('#tutor-input', 'Enter');
+        await page.waitForSelector('[data-action="tutor-cancel"]', { timeout: 5000 }).catch(() => {});
+        if (await page.$('[data-action="tutor-cancel"]')) {
+          await page.waitForTimeout(450);
+          await page.click('[data-action="tutor-cancel"]').catch(() => {});
+          await page.waitForSelector('.msg-streaming', { state: 'detached', timeout: 5000 }).catch(() => {});
+          check('Cancel stops the answer and clears the stop button', !(await page.$('[data-action="tutor-cancel"]')) && !(await page.$('.msg-streaming')));
+        }
+      }
+      await page.click('.nav-item[data-route="home"]');
+    } else {
+      console.log('SKIP  AI tutor streaming checks — this server has no AI key (set OMNIROUTE_API_KEY to include them)');
+    }
+    await addTask(page, 'Works offline');
+    await context.setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await page.waitForTimeout(300);
+    check('offline mode shows in the sync pill', /Offline mode/i.test(await page.textContent('.sync-pill')));
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.home-view', { timeout: 15000 });
+    const offlineTask = await page.evaluate(() => JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').tasks.some((t) => !t.deleted && t.title === 'Works offline'));
+    check('page reloads from the offline cache with work intact', offlineTask);
+    await context.setOffline(false);
+    await context.close();
+  }
+
+  // 3. Two devices merge on a throw-away share code; offline edit syncs on reconnect.
+  {
+    const code = `E2E-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Date.now().toString(36).slice(-4).toUpperCase()}-TEST`;
+    const a = await newPage(browser);
+    await a.page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await onboard(a.page, 'Device Alpha');
+    await addTask(a.page, 'Alpha task');
+    await a.page.click('.sync-pill');
+    await a.page.waitForSelector('.modal form[data-form="cloud-connect"]');
+    await a.page.fill('#sync-code', code);
+    await a.page.click('form[data-form="cloud-connect"] button[type="submit"]');
+    await a.page.waitForFunction(() => {
+      try { return Boolean(JSON.parse(localStorage.getItem('keystone.sync.v1')).lastSyncAt); } catch { return false; }
+    });
+    await a.page.waitForTimeout(600);
+    await a.context.close();
+
+    const b = await newPage(browser);
+    await b.page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await onboard(b.page, 'Device Beta');
+    await addTask(b.page, 'Beta task');
+    await b.page.click('.sync-pill');
+    await b.page.waitForSelector('.modal form[data-form="cloud-connect"]');
+    await b.page.fill('#sync-code', code);
+    await b.page.click('form[data-form="cloud-connect"] button[type="submit"]');
+    await b.page.waitForFunction(() => {
+      try {
+        const state = JSON.parse(localStorage.getItem('keystone.state.v1'));
+        const meta = JSON.parse(localStorage.getItem('keystone.sync.v1'));
+        return Boolean(meta.lastSyncAt) && state.tasks.some((t) => !t.deleted && t.title === 'Alpha task');
+      } catch { return false; }
+    });
+    const merged = await b.page.evaluate(() => {
+      const state = JSON.parse(localStorage.getItem('keystone.state.v1'));
+      return { name: state.profile.name, titles: state.tasks.filter((t) => !t.deleted).map((t) => t.title) };
+    });
+    check('merge keeps both devices\' tasks and the local profile', merged.titles.includes('Alpha task') && merged.titles.includes('Beta task') && merged.name === 'Device Beta');
+    if (await b.page.$('.modal')) await b.page.click('[data-action="close-modal"]');
+    await b.context.setOffline(true);
+    await b.page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await b.page.waitForTimeout(300);
+    await addTask(b.page, 'Offline task');
+    await b.context.setOffline(false);
+    await b.page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await b.page.waitForFunction(() => {
+      const el = document.querySelector('.sync-pill');
+      return el && !/Offline/.test(el.textContent) && /Synced|Connected|up to date/.test(el.textContent);
+    }, null, { timeout: 15000 }).catch(() => {});
+    await b.page.waitForTimeout(1200);
+    const pushed = await b.page.evaluate(async (c) => {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`keystone-workspace-v1:${c.trim()}`));
+      const hex = Array.from(new Uint8Array(buf)).map((x) => x.toString(16).padStart(2, '0')).join('');
+      const response = await fetch('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workspace: hex, since: 0, records: [] }) });
+      const data = await response.json();
+      return (data.records || []).some((r) => r.kind === 'task' && !r.deleted && r.data.title === 'Offline task');
+    }, code);
+    check('offline edit reaches the server after reconnecting', pushed);
+    await b.context.close();
+  }
+
+  // 4. Study desk: 11-subject RAG tracker (Paper 1 + Paper 2), 80 organisers, past-paper practice set, timetable and Pomodoro.
+  {
+    const { context, page } = await newPage(browser);
+    await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await onboard(page, 'Study E2E');
+
+    // ---- RAG tracker ----
+    await gotoRoute(page, 'rag', '.rag-view');
+    const ragExpected = [
+      { label: 'Chemistry', rows: 99, topics: 10, papers: 2 },
+      { label: 'Biology', rows: 96, topics: 10, papers: 2 },
+      { label: 'Physics', rows: 106, topics: 8, papers: 2 },
+      { label: 'History', rows: 86, topics: 18, papers: 3 },
+      { label: 'Maths', rows: 41, topics: 6, papers: 1 },
+      { label: 'English Language', rows: 14, topics: 2, papers: 2 },
+      { label: 'English Literature', rows: 29, topics: 5, papers: 2 },
+      { label: 'Spanish', rows: 24, topics: 7, papers: 1 },
+      { label: 'IT (Cambridge National)', rows: 25, topics: 6, papers: 3 },
+      { label: 'Graphics GCSE', rows: 11, topics: 2, papers: 2 },
+      { label: 'Religious Studies', rows: 34, topics: 6, papers: 2 },
+    ];
+    const ragLabels = await page.$$eval('.rag-subject strong', (els) => els.map((el) => el.textContent.trim()));
+    check('RAG tracker lists all 11 subjects', JSON.stringify(ragLabels) === JSON.stringify(ragExpected.map((s) => s.label)), ragLabels.join(', '));
+
+    const ragActual = [];
+    for (const expected of ragExpected) {
+      await clickLabelled(page, '.rag-subject', expected.label);
+      const data = await page.evaluate(() => ({
+        rows: document.querySelectorAll('.rag-row').length,
+        topics: document.querySelectorAll('.rag-topic').length,
+        papers: Array.from(document.querySelectorAll('.rag-paper-head h2')).map((el) => el.textContent.trim()),
+      }));
+      ragActual.push({ label: expected.label, ...data });
+    }
+    const ragMismatches = ragExpected.flatMap((expected) => {
+      const actual = ragActual.find((s) => s.label === expected.label);
+      if (!actual) return [`${expected.label}: missing`];
+      const issues = [];
+      if (actual.rows !== expected.rows) issues.push(`rows ${actual.rows} != ${expected.rows}`);
+      if (actual.topics !== expected.topics) issues.push(`topics ${actual.topics} != ${expected.topics}`);
+      if (actual.papers.length !== expected.papers) issues.push(`papers ${actual.papers.length} != ${expected.papers}`);
+      return issues.map((issue) => `${expected.label}: ${issue}`);
+    });
+    const totalRows = ragActual.reduce((n, s) => n + s.rows, 0);
+    const totalTopics = ragActual.reduce((n, s) => n + s.topics, 0);
+    check('RAG sheets hold 565 subtopics across 80 topics in 11 subjects', ragMismatches.length === 0 && totalRows === 565 && totalTopics === 80, ragMismatches.length ? ragMismatches.join('; ') : `${totalRows} rows, ${totalTopics} topics`);
+
+    const sciencePapers = ragActual.filter((s) => ['Chemistry', 'Biology', 'Physics'].includes(s.label));
+    check('science RAG sheets place Paper 1 and Paper 2 in one subject tab', sciencePapers.length === 3 && sciencePapers.every((s) => JSON.stringify(s.papers) === JSON.stringify(['Paper 1', 'Paper 2'])), sciencePapers.map((s) => `${s.label}: ${s.papers.join(' + ')}`).join('; '));
+
+    await clickLabelled(page, '.rag-subject', 'Chemistry');
+    const chemPractice = await page.evaluate(() => {
+      const p2 = Array.from(document.querySelectorAll('.rag-paper'))[1];
+      const meta = (title) => Array.from(p2?.querySelectorAll('.rag-topic-titlewrap') || []).find((el) => el.querySelector('strong')?.textContent.trim() === title)?.querySelector('small')?.textContent.trim() || '';
+      return {
+        organic: meta('Organic Chemistry'),
+        resources: meta('Using Resources'),
+        headings: Array.from(p2?.querySelectorAll('.rag-topic-titlewrap strong') || []).map((el) => el.textContent.trim()),
+      };
+    });
+    check('Chemistry Paper 2 RAG sheet lists its topics with practice-question counts', /11 subtopics · 2 practice questions/.test(chemPractice.organic) && /11 subtopics · 1 practice question\b/.test(chemPractice.resources) && chemPractice.headings.includes('Organic Chemistry'), `${chemPractice.organic}; ${chemPractice.resources}`);
+
+    // Rate two Maths Number subtopics: one Green, one Red.
+    await clickLabelled(page, '.rag-subject', 'Maths');
+    const mathsRows = await page.$$eval('.rag-row', (els) => els.map((el) => el.getAttribute('data-rag-row')));
+    await page.locator('.rag-row').nth(0).locator('.rag-btn-green').click();
+    await page.locator('.rag-row').nth(1).locator('.rag-btn-red').click();
+    await page.waitForTimeout(150);
+    const mathsStats = await page.evaluate(() => ({
+      green: document.querySelector('.rag-stat-green strong')?.textContent.trim(),
+      red: document.querySelector('.rag-stat-red strong')?.textContent.trim(),
+      untested: document.querySelector('.rag-stat-untested strong')?.textContent.trim(),
+      foot: document.querySelector('.rag-overview-foot')?.innerText.replace(/\s+/g, ' ').trim(),
+      tab: document.querySelector('.rag-subject.is-active')?.innerText.replace(/\s+/g, ' ').trim(),
+    }));
+    check('RAG rating updates counts for a new subject', mathsRows.length === 41 && (mathsRows[0] || '').startsWith('mathematics:') && mathsStats.green === '1' && mathsStats.red === '1' && mathsStats.untested === '39' && /2 of 41 rated/.test(mathsStats.foot) && /1 red and 0 amber across all subjects/.test(mathsStats.foot) && /1 red · 0 amber/.test(mathsStats.tab), `${mathsStats.foot} · tab: ${mathsStats.tab}`);
+
+    await page.click('.rag-filters [data-action="rag-filter"][data-filter="red"]');
+    await page.waitForTimeout(150);
+    const redRows = await page.evaluate(() => ({
+      count: document.querySelectorAll('.rag-row').length,
+      ids: Array.from(document.querySelectorAll('.rag-row')).map((el) => el.getAttribute('data-rag-row')),
+    }));
+    check('Red filter shows only the weak subtopic', redRows.count === 1 && (redRows.ids[0] || '').startsWith('mathematics:'), redRows.ids.join(', '));
+    await page.click('.rag-filters [data-action="rag-filter"][data-filter="all"]');
+    await page.waitForTimeout(150);
+    const allRestored = await page.evaluate(() => ({
+      rows: document.querySelectorAll('.rag-row').length,
+      active: document.querySelector('.rag-filters .chip.is-active')?.textContent.replace(/\s+/g, ' ').trim() || '',
+    }));
+    check('"All" filter chip restores every subtopic', allRestored.rows === 41 && /^All 41/.test(allRestored.active), `${allRestored.rows} rows; active: ${allRestored.active}`);
+
+    // Mark History "Medieval Medicine" Red, to test the topic-name link to Medicine past-paper questions.
+    await clickLabelled(page, '.rag-subject', 'History');
+    const historyTopic = page.locator('.rag-topic').filter({ has: page.locator('.rag-topic-titlewrap strong', { hasText: 'Medieval Medicine, 1200–1500' }) }).first();
+    if (!(await historyTopic.evaluate((el) => el.classList.contains('is-open')))) await historyTopic.locator('.rag-topic-head').click();
+    await historyTopic.locator('.rag-row').first().locator('.rag-btn-red').click();
+    await page.waitForTimeout(150);
+
+    // RAG -> practice questions on Chemistry Paper 2 Organic Chemistry.
+    await clickLabelled(page, '.rag-subject', 'Chemistry');
+    const organic = page.locator('.rag-topic').filter({ has: page.locator('.rag-topic-titlewrap strong', { hasText: 'Organic Chemistry' }) }).first();
+    if (!(await organic.evaluate((el) => el.classList.contains('is-open')))) await organic.locator('.rag-topic-head').click();
+    await page.waitForTimeout(100);
+    await organic.locator('[data-action="rag-practice"]').click();
+    await page.waitForSelector('.papers-view');
+    await page.waitForTimeout(120);
+    const linkedPractice = await page.evaluate(() => ({
+      subject: document.querySelector('.pq-subject.is-active strong')?.textContent.trim(),
+      paper: document.querySelector('.pq-paper-tabs .seg-tab.is-active')?.textContent.trim(),
+      topic: document.querySelector('[data-change="papers-topic"]')?.value,
+      cards: document.querySelectorAll('.pq-card').length,
+      stat: document.querySelector('.pq-list-stat')?.textContent.trim(),
+      first: document.querySelector('.pq-card .pq-question')?.textContent.trim() || '',
+    }));
+    check('RAG "Practise exam questions" opens the right paper and topic', linkedPractice.subject === 'Chemistry' && linkedPractice.paper === 'Paper 2' && linkedPractice.topic === 'Organic Chemistry' && linkedPractice.cards === 2 && /2 questions/.test(linkedPractice.stat) && /cracking/i.test(linkedPractice.first), JSON.stringify(linkedPractice));
+
+    // RAG -> knowledge organiser for the same topic.
+    await gotoRoute(page, 'rag', '.rag-view');
+    await page.waitForSelector('.rag-view');
+    await clickLabelled(page, '.rag-subject', 'Chemistry');
+    const organic2 = page.locator('.rag-topic').filter({ has: page.locator('.rag-topic-titlewrap strong', { hasText: 'Organic Chemistry' }) }).first();
+    if (!(await organic2.evaluate((el) => el.classList.contains('is-open')))) await organic2.locator('.rag-topic-head').click();
+    await page.waitForTimeout(100);
+    await organic2.locator('[data-action="rag-learn"]').click();
+    await page.waitForSelector('.knowledge-view');
+    await page.waitForTimeout(150);
+    const linkedKo = await page.evaluate(() => ({
+      chip: document.querySelector('.ko-subjects .chip.is-active')?.textContent.replace(/\s+/g, ' ').trim(),
+      query: document.querySelector('#ko-query')?.value,
+      openId: document.querySelector('.ko-card.is-open')?.getAttribute('data-ko-id'),
+      meta: document.querySelector('.ko-card.is-open .ko-card-meta')?.textContent.replace(/\s+/g, ' ').trim(),
+      openCount: document.querySelectorAll('.ko-card.is-open').length,
+      focused: document.activeElement?.id,
+    }));
+    check('RAG "Open knowledge organiser" lands on the matching organiser', linkedKo.query === 'Organic Chemistry' && linkedKo.openId === 'ko-chem-7' && /Chemistry · Organic Chemistry/.test(linkedKo.meta || '') && linkedKo.openCount === 1 && linkedKo.focused === 'ko-chem-7', JSON.stringify(linkedKo));
+
+    // ---- Knowledge organisers ----
+    await page.waitForSelector('.knowledge-view');
+    if (await page.$('.ko-querybar [data-action="ko-clear-query"]')) await page.click('.ko-querybar [data-action="ko-clear-query"]');
+    await page.click('.ko-subjects [data-action="ko-subject"][data-id="all"]');
+    await page.waitForTimeout(120);
+    const koOverview = await page.evaluate(() => ({
+      chips: Array.from(document.querySelectorAll('.ko-subjects .chip')).map((el) => el.textContent.replace(/\s+/g, ' ').trim()),
+      cards: document.querySelectorAll('.ko-card').length,
+      countText: document.querySelector('.ko-result-count')?.textContent.replace(/\s+/g, ' ').trim(),
+      placeholder: document.querySelector('#ko-query')?.getAttribute('placeholder'),
+    }));
+    const koChipsExpected = ['All 80', 'Chemistry 10', 'Biology 10', 'Physics 8', 'Maths 6', 'English Language 2', 'English Literature 5', 'History 18', 'Spanish 7', 'IT (Cambridge National) 6', 'Graphics GCSE 2', 'Religious Studies 6'];
+    check('knowledge organisers show 80 entries and 11 subject filters', koOverview.cards === 80 && JSON.stringify(koOverview.chips) === JSON.stringify(koChipsExpected) && /80 knowledge organisers/.test(koOverview.countText) && /80 organisers/.test(koOverview.placeholder || ''), `${koOverview.cards} cards; ${koOverview.countText}`);
+
+    const searchKo = async (query) => {
+      await page.fill('#ko-query', query);
+      await page.waitForTimeout(180);
+      return page.evaluate(() => ({
+        count: document.querySelectorAll('.ko-card').length,
+        ids: Array.from(document.querySelectorAll('.ko-card')).map((el) => el.getAttribute('data-ko-id')),
+        openIds: Array.from(document.querySelectorAll('.ko-card.is-open')).map((el) => el.getAttribute('data-ko-id')),
+        resultText: document.querySelector('.ko-result-count')?.textContent.replace(/\s+/g, ' ').trim(),
+        empty: document.querySelector('.empty-state h3')?.textContent.trim() || null,
+      }));
+    };
+    const koMacbeth = await searchKo('Macbeth');
+    const macbethBody = await page.evaluate(() => {
+      const card = document.querySelector('.ko-card.is-open');
+      return {
+        points: card?.querySelectorAll('.ko-points li').length || 0,
+        keywords: card?.querySelectorAll('.ko-keyword').length || 0,
+        title: card?.querySelector('.ko-card-heading strong')?.textContent.trim() || '',
+      };
+    });
+    check('search finds Macbeth and opens the matching organiser', koMacbeth.count === 1 && koMacbeth.ids[0] === 'ko-eng-lit-macbeth' && koMacbeth.openIds[0] === 'ko-eng-lit-macbeth' && macbethBody.points >= 4 && macbethBody.keywords >= 4, `${koMacbeth.resultText}; ${macbethBody.points} points, ${macbethBody.keywords} keywords`);
+    for (const [term, id, label] of [
+      ['quadratic', 'ko-math-algebra', 'Maths algebra'],
+      ['tawhid', 'ko-rs-islam', 'RS Islam'],
+      ['Power and Conflict', 'ko-eng-lit-power', 'Power and Conflict anthology'],
+      ['phototropism', 'ko-bio-homeo', 'Biology homeostasis'],
+    ]) {
+      const res = await searchKo(term);
+      check(`organiser search "${term}" finds only ${label}`, res.count === 1 && res.ids[0] === id && /^1 organiser match/.test(res.resultText || ''), `${res.resultText}; ${res.ids.join(', ')}`);
+    }
+    const koMiss = await searchKo('zzzznotatopic');
+    check('organiser search shows a clear empty state for no matches', koMiss.count === 0 && /No organiser matches/.test(koMiss.empty || ''), koMiss.empty || 'missing empty state');
+    await page.click('.ko-querybar [data-action="ko-clear-query"]');
+    await page.waitForTimeout(150);
+
+    await page.click('.ko-subjects [data-action="ko-subject"][data-id="mathematics"]');
+    await page.waitForTimeout(150);
+    const mathsKoCount = await page.$$eval('.ko-card', (els) => els.length);
+    await page.click('.ko-card[data-ko-id="ko-math-number"] .ko-card-head');
+    await page.waitForTimeout(150);
+    const mathsKo = await page.evaluate(() => {
+      const card = document.querySelector('.ko-card.is-open');
+      return {
+        id: card?.getAttribute('data-ko-id'),
+        points: card?.querySelectorAll('.ko-points li').length || 0,
+        formulas: card?.querySelectorAll('.ko-formulas li').length || 0,
+        tip: card?.querySelector('.ko-tip p')?.textContent.trim() || '',
+        actions: Array.from(card?.querySelectorAll('.ko-card-actions button') || []).map((el) => el.getAttribute('data-action')),
+      };
+    });
+    check('Maths filter and Number organiser show facts, equations and actions', mathsKoCount === 6 && mathsKo.id === 'ko-math-number' && mathsKo.points >= 5 && mathsKo.formulas >= 3 && mathsKo.tip.length > 20 && mathsKo.actions.includes('ko-ask') && mathsKo.actions.includes('ko-to-rag'), `${mathsKoCount} cards; ${mathsKo.points} points, ${mathsKo.formulas} equations`);
+    await page.click('.ko-card.is-open [data-action="ko-to-rag"]');
+    await page.waitForSelector('.rag-view');
+    await page.waitForTimeout(150);
+    const koToRag = await page.evaluate(() => ({
+      subject: document.querySelector('.rag-subject.is-active strong')?.textContent.trim(),
+      openTopic: document.querySelector('.rag-topic.is-open .rag-topic-titlewrap strong')?.textContent.trim(),
+    }));
+    check('"Rate it in RAG" opens the matching RAG topic', koToRag.subject === 'Maths' && koToRag.openTopic === 'Number', JSON.stringify(koToRag));
+
+    // ---- Past-paper practice ----
+    await gotoRoute(page, 'papers', '.papers-view');
+    const papersExpected = [
+      { subject: 'Chemistry', count: 34, papers: { 'Paper 1': 25, 'Paper 2': 9 }, firstLink: 'AQA · GCSE Chemistry 8462' },
+      { subject: 'Biology', count: 34, papers: { 'Paper 1': 25, 'Paper 2': 9 }, firstLink: 'AQA · GCSE Biology 8461' },
+      { subject: 'Physics', count: 38, papers: { 'Paper 1': 29, 'Paper 2': 9 }, firstLink: 'AQA · GCSE Physics 8463' },
+      { subject: 'Maths', count: 8, papers: { 'Exam-style questions': 8 }, firstLink: 'Edexcel (Pearson) · GCSE Mathematics (9–1) 1MA1' },
+      { subject: 'English Language', count: 6, papers: { 'Paper 1': 3, 'Paper 2': 3 }, firstLink: 'AQA · GCSE English Language 8700' },
+      { subject: 'English Literature', count: 5, papers: { 'Paper 1': 2, 'Paper 2': 3 }, firstLink: 'AQA · GCSE English Literature 8702' },
+      { subject: 'History', count: 25, papers: { 'Paper 1': 8, 'Paper 2': 9, 'Paper 3': 8 }, firstLink: 'Edexcel (Pearson) · GCSE History 1HI0' },
+      { subject: 'Spanish', count: 6, papers: { 'Themes and grammar': 6 }, firstLink: 'Edexcel (Pearson) · GCSE Spanish (2024 specification) 1SP1' },
+      { subject: 'IT', count: 6, papers: { 'R050 Exam': 4, 'R060 Spreadsheets': 1, 'R070 AR': 1 }, firstLink: 'OCR · Cambridge National in IT Level 1/2 J836' },
+      { subject: 'Graphics GCSE', count: 3, papers: { 'Component 1: Portfolio': 2, 'Component 2: ESA': 1 }, firstLink: 'Eduqas · GCSE Art and Design: Graphic Communication C654QS' },
+      { subject: 'Religious Studies', count: 6, papers: { 'Component 1: Religions': 2, 'Component 2: Themes': 4 }, firstLink: 'AQA · GCSE Religious Studies A 8062' },
+    ];
+    const paperTabs = await page.$$eval('.pq-subject', (els) => els.map((el) => ({
+      label: el.querySelector('strong')?.textContent.trim() || '',
+      count: Number((el.querySelector('small')?.textContent || '').match(/\d+/)?.[0] || 0),
+    })));
+    const subjectMismatch = papersExpected.flatMap((expected) => {
+      const actual = paperTabs.find((t) => t.label === expected.subject);
+      if (!actual) return [`${expected.subject}: missing tab`];
+      return actual.count === expected.count ? [] : [`${expected.subject}: ${actual.count} != ${expected.count}`];
+    });
+    const totalQuestions = paperTabs.reduce((n, t) => n + t.count, 0);
+    check('past-paper view lists 11 subjects and 171 questions', paperTabs.length === 11 && JSON.stringify(paperTabs.map((t) => t.label)) === JSON.stringify(papersExpected.map((e) => e.subject)) && subjectMismatch.length === 0 && totalQuestions === 171, subjectMismatch.length ? subjectMismatch.join('; ') : `${paperTabs.length} subjects, ${totalQuestions} questions`);
+
+    const paperResults = [];
+    for (const expected of papersExpected) {
+      await clickLabelled(page, '.pq-subject', expected.subject);
+      const labels = await page.$$eval('.pq-paper-tabs .seg-tab', (els) => els.map((el) => el.textContent.trim()));
+      const counts = {};
+      for (const label of labels) {
+        await page.locator('.pq-paper-tabs .seg-tab').filter({ hasText: exactText(label) }).click();
+        await page.waitForTimeout(70);
+        counts[label] = await page.$$eval('.pq-card', (els) => els.length);
+      }
+      const links = await page.$$eval('.pq-link-card', (els) => els.map((el) => ({
+        board: el.querySelector('.pq-link-board')?.textContent.trim() || '',
+        href: el.getAttribute('href') || '',
+        target: el.getAttribute('target') || '',
+      })));
+      paperResults.push({ subject: expected.subject, labels, counts, links });
+    }
+    const paperMismatch = [];
+    for (const expected of papersExpected) {
+      const actual = paperResults.find((r) => r.subject === expected.subject);
+      if (!actual) { paperMismatch.push(`${expected.subject}: missing`); continue; }
+      if (JSON.stringify(actual.labels) !== JSON.stringify(Object.keys(expected.papers))) paperMismatch.push(`${expected.subject}: tabs ${JSON.stringify(actual.labels)}`);
+      for (const [paper, count] of Object.entries(expected.papers)) {
+        if (actual.counts[paper] !== count) paperMismatch.push(`${expected.subject} ${paper}: ${actual.counts[paper]} != ${count}`);
+      }
+      const firstLink = actual.links[0];
+      if (!firstLink || !firstLink.board.includes(expected.firstLink) || !/^https:\/\//.test(firstLink.href) || firstLink.target !== '_blank') {
+        paperMismatch.push(`${expected.subject}: official link ${JSON.stringify(firstLink)}`);
+      }
+    }
+    check('every subject has its paper tabs, question counts and official exam-board link', paperMismatch.length === 0, paperMismatch.length ? paperMismatch.join('; ') : `${papersExpected.length} subjects checked`);
+    const mathsLinks = paperResults.find((r) => r.subject === 'Maths')?.links || [];
+    const spanishLinks = paperResults.find((r) => r.subject === 'Spanish')?.links || [];
+    check('Maths and Spanish list Edexcel first with AQA as the alternative board', mathsLinks.length === 2 && /Edexcel/.test(mathsLinks[0].board) && /AQA/.test(mathsLinks[1].board) && spanishLinks.length === 2 && /Edexcel/.test(spanishLinks[0].board) && /AQA/.test(spanishLinks[1].board), `${mathsLinks.map((l) => l.board).join(' | ')} ; ${spanishLinks.map((l) => l.board).join(' | ')}`);
+
+    // RAG weak-area integration in the question list.
+    await clickLabelled(page, '.pq-subject', 'History');
+    const historyFlags = await page.evaluate(() => ({
+      flags: document.querySelectorAll('.pq-weak-flag').length,
+      firstTopic: document.querySelector('.pq-card .pq-topic-line')?.textContent.trim() || '',
+    }));
+    check('History RAG weak areas flag Medicine through Time questions', historyFlags.flags === 8 && /Medicine through Time/.test(historyFlags.firstTopic), `${historyFlags.flags} flags; ${historyFlags.firstTopic}`);
+    await clickLabelled(page, '.pq-subject', 'Maths');
+    const mathsFlags = await page.evaluate(() => ({
+      flags: document.querySelectorAll('.pq-weak-flag').length,
+      firstTopic: document.querySelector('.pq-card .pq-topic-line')?.textContent.trim() || '',
+      flaggedTopics: Array.from(document.querySelectorAll('.pq-card')).filter((el) => el.querySelector('.pq-weak-flag')).map((el) => el.querySelector('.pq-topic-line')?.textContent.trim() || ''),
+    }));
+    check('Maths weak Number subtopics put flagged Number questions first', mathsFlags.flags === 2 && /^Number/.test(mathsFlags.firstTopic) && mathsFlags.flaggedTopics.every((t) => /^Number/.test(t)), `${mathsFlags.flags} flags; ${mathsFlags.flaggedTopics.join(', ')}`);
+
+    // Full practice set: answer, reveal, self-mark, next, results, back to list.
+    await page.click('.pq-start-wrap [data-action="papers-start"]');
+    await page.waitForSelector('.pq-runner');
+    const runnerStart = await page.evaluate(() => ({
+      heading: document.querySelector('.pq-runner-head h2')?.textContent.replace(/\s+/g, ' ').trim(),
+      topic: document.querySelector('.pq-card-active .pq-topic-line')?.textContent.trim(),
+      badges: Array.from(document.querySelectorAll('.pq-card-active .pq-badge')).map((el) => el.textContent.trim()),
+      question: document.querySelector('.pq-card-active .pq-question')?.textContent.trim() || '',
+      hasAnswerBox: Boolean(document.querySelector('#pq-answer')),
+    }));
+    check('practice set starts on the first weak-topic question', runnerStart.heading === 'Question 1 of 8' && runnerStart.topic === 'Number · Percentages' && runnerStart.badges.includes('2 marks') && runnerStart.badges.includes('Calculation') && /coat costs £68/.test(runnerStart.question) && runnerStart.hasAnswerBox, JSON.stringify(runnerStart));
+
+    await page.fill('#pq-answer', '£68 × 0.85 = £57.80');
+    await page.click('[data-action="papers-reveal"]');
+    await page.waitForSelector('.pq-card-active .pq-scheme');
+    const revealed = await page.evaluate(() => ({
+      heading: document.querySelector('.pq-card-active .pq-scheme h4')?.textContent.replace(/\s+/g, ' ').trim(),
+      points: Array.from(document.querySelectorAll('.pq-card-active .pq-markpoints li')).map((el) => el.textContent.replace(/\s+/g, ' ').trim()),
+      answer: document.querySelector('#pq-answer')?.value,
+    }));
+    const nextDisabledBeforeMark = await page.isDisabled('[data-action="papers-next"]');
+    check('revealing the mark scheme keeps the answer and blocks Next until self-marking', /Mark scheme 2 marks/.test(revealed.heading || '') && revealed.points.length === 2 && revealed.points.join(' ').includes('0.85') && revealed.answer === '£68 × 0.85 = £57.80' && nextDisabledBeforeMark, `${revealed.heading}; ${revealed.points.length} mark points`);
+
+    await page.click('.pq-mark-btn[data-mark="full"]');
+    await page.waitForTimeout(80);
+    const marked = await page.evaluate(() => ({
+      active: document.querySelector('.pq-mark-btn.is-active')?.getAttribute('data-mark'),
+      nextDisabled: document.querySelector('[data-action="papers-next"]')?.disabled,
+    }));
+    await page.click('[data-action="papers-next"]');
+    await page.waitForFunction(() => document.querySelector('.pq-runner-head h2')?.textContent?.includes('Question 2'));
+    const secondQuestion = await page.evaluate(() => ({
+      heading: document.querySelector('.pq-runner-head h2')?.textContent.replace(/\s+/g, ' ').trim(),
+      answeredInQueue: document.querySelectorAll('.pq-queue li.is-full').length,
+    }));
+    check('self-marking enables Next, advances to Question 2 and records the mark', marked.active === 'full' && marked.nextDisabled === false && secondQuestion.heading === 'Question 2 of 8' && secondQuestion.answeredInQueue === 1, `${secondQuestion.heading}; ${secondQuestion.answeredInQueue} marked in queue`);
+
+    for (let q = 2; q <= 8; q += 1) {
+      await page.click('[data-action="papers-reveal"]');
+      await page.waitForSelector('.pq-card-active .pq-scheme');
+      await page.click('.pq-mark-btn[data-mark="full"]');
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('[data-action="papers-next"]');
+        return btn instanceof HTMLButtonElement && !btn.disabled;
+      });
+      await page.click('[data-action="papers-next"]');
+      if (q < 8) {
+        await page.waitForFunction((next) => (document.querySelector('.pq-runner-head h2')?.textContent || '').includes(`Question ${next} `), q + 1);
+      } else {
+        await page.waitForSelector('.pq-results');
+      }
+    }
+    const finish = await page.evaluate(() => {
+      const hero = document.querySelector('.pq-result-hero h2')?.textContent.replace(/\s+/g, ' ').trim() || '';
+      const match = hero.match(/^(\d+) \/ (\d+) marks$/);
+      return {
+        hero,
+        gained: match ? Number(match[1]) : -1,
+        total: match ? Number(match[2]) : -1,
+        rows: document.querySelectorAll('.pq-result-row').length,
+        full: document.querySelectorAll('.pq-result-row.pq-result-full').length,
+        heading: document.querySelector('.pq-result-hero .eyebrow')?.textContent.trim(),
+      };
+    });
+    check('finishing the set shows a full-marks results screen', finish.heading === 'Practice set complete' && finish.gained === finish.total && finish.total > 0 && finish.rows === 8 && finish.full === 8, `${finish.hero}; ${finish.full}/${finish.rows} full`);
+    await page.click('.pq-results [data-action="papers-end"]');
+    await page.waitForSelector('.pq-list');
+    const backToList = await page.evaluate(() => ({
+      cards: document.querySelectorAll('.pq-card').length,
+      saved: document.querySelectorAll('.pq-saved-mark').length,
+      markedFull: document.querySelectorAll('.pq-card.pq-marked-full').length,
+      stat: document.querySelector('.pq-list-stat')?.textContent.trim(),
+    }));
+    check('ending the set returns to the list with all marks saved', backToList.cards === 8 && backToList.saved === 8 && backToList.markedFull === 8 && /8 questions · 8 self-marked/.test(backToList.stat || ''), `${backToList.cards} cards; ${backToList.stat}`);
+
+    // ---- Timetable and Pomodoro ----
+    await page.click('.nav-item[data-route="timetable"]');
+    await page.waitForSelector('.timetable-view');
+    const tt = await page.evaluate(() => ({
+      week: document.querySelector('.tt-week-badge')?.textContent.trim(),
+      lessons: document.querySelectorAll('.tt-lesson').length,
+      exam: document.querySelectorAll('.tt-lesson[data-action="tt-open"]').length,
+      summary: document.querySelectorAll('.tt-summary-card').length,
+    }));
+    check('timetable renders the two-week grid with examined lessons', /^Week [AB]$/.test(tt.week || '') && tt.lessons >= 30 && tt.exam >= 20 && tt.summary >= 5, `${tt.week}: ${tt.lessons} lessons (${tt.exam} examined), ${tt.summary} subjects`);
+    await page.click('[data-action="tt-week"][data-delta="1"]');
+    await page.waitForTimeout(120);
+    const weekAfter = await page.evaluate(() => document.querySelector('.tt-week-badge')?.textContent.trim());
+    await page.click('[data-action="tt-today"]');
+    await page.waitForTimeout(120);
+    const weekBack = await page.evaluate(() => document.querySelector('.tt-week-badge')?.textContent.trim());
+    check('timetable week arrows switch Week A and Week B and return to today', /^Week [AB]$/.test(weekAfter || '') && weekAfter !== tt.week && weekBack === tt.week, `${tt.week} -> ${weekAfter} -> ${weekBack}`);
+
+    await page.click('.nav-item[data-route="study"]');
+    await page.waitForSelector('.study-hub');
+    const initialTimer = (await page.textContent('#pomodoro-display')).trim();
+    await page.click('#pomo-toggle');
+    await page.waitForFunction((before) => (document.querySelector('#pomodoro-display')?.textContent || '').trim() !== before, initialTimer, { timeout: 8000 });
+    const runningTimer = (await page.textContent('#pomodoro-display')).trim();
+    const pauseLabel = (await page.textContent('#pomo-toggle')).trim();
+    check('Pomodoro timer starts and counts down', /^\d{2}:\d{2}$/.test(initialTimer) && runningTimer !== initialTimer && /Pause/.test(pauseLabel), `${initialTimer} -> ${runningTimer}`);
+    await page.waitForTimeout(150);
+    await page.click('#pomo-toggle');
+    await page.waitForTimeout(100);
+    const pausedAt = (await page.textContent('#pomodoro-display')).trim();
+    const resumeLabel = (await page.textContent('#pomo-toggle')).trim();
+    await page.waitForTimeout(1150);
+    const pausedAfter = (await page.textContent('#pomodoro-display')).trim();
+    await page.click('[data-action="focus-reset"]');
+    await page.waitForTimeout(100);
+    const resetTimer = (await page.textContent('#pomodoro-display')).trim();
+    const resetLabel = (await page.textContent('#pomo-toggle')).trim();
+    check('Pomodoro pause holds the clock and reset restores the block', /Resume/.test(resumeLabel) && pausedAt === pausedAfter && resetTimer === initialTimer && /Start focus|Start break/.test(resetLabel), `paused at ${pausedAt}; reset to ${resetTimer}`);
+    await context.close();
+  }
+
+  // 4b. Redesigned flow: vault live editor, subject workspace and revision task -> subtopic focus.
+  {
+    const { context, page } = await newPage(browser);
+    await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await onboard(page, 'Redesign E2E');
+
+    const navLabels = await page.$$eval('.nav-item', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
+    check('main navigation is trimmed to Study and Library links', JSON.stringify(navLabels) === JSON.stringify(['Home', 'Subjects', 'Study', 'Timetable', 'Vault', 'Tutor']), navLabels.join(', '));
+
+    // ---- Vault: subject rail, new note, live Markdown blocks, source toggle ----
+    await page.click('.nav-item[data-route="notes"]');
+    await page.waitForSelector('.vault-view');
+    const rail = await page.$$eval('.vault-subject', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
+    check('vault rail filters by All notes and each subject', rail.length === 5 && /^All notes\s*\d+$/.test(rail[0] || '') && rail.some((t) => /^Combined Science\s*\d+$/.test(t)), rail.join(' | '));
+    await page.locator('.vault-subject', { hasText: 'Combined Science' }).click();
+    await page.waitForTimeout(180);
+    const scoped = await page.evaluate(() => ({
+      active: document.querySelector('.vault-subject.is-active')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      titles: Array.from(document.querySelectorAll('#note-list-items .note-item-title')).map((el) => el.textContent.trim()),
+    }));
+    check('choosing a vault subject shows only that subject notes', /^Combined Science/.test(scoped.active) && scoped.titles.length === 1 && /unit map/.test(scoped.titles[0] || ''), `${scoped.active}; ${scoped.titles.join(', ')}`);
+
+    await page.click('.vault-head [data-action="new-note"]');
+    await page.waitForSelector('#note-title-input');
+    const newMeta = await page.evaluate(() => ({ folder: document.getElementById('note-folder-input')?.value, tags: document.getElementById('note-tags-input')?.value }));
+    check('New note starts in the chosen subject folder with its tag', newMeta.folder === 'combined-science' && newMeta.tags === 'combined-science', JSON.stringify(newMeta));
+    await page.fill('#note-title-input', 'Cells and transport');
+    await page.waitForTimeout(120);
+    await page.click('.md-block-empty');
+    await page.waitForSelector('.md-block-input');
+    await page.fill('.md-block-input', '## Diffusion\n\nDiffusion moves particles from **high** to **low** concentration.\n\n- [ ] Define osmosis');
+    await page.waitForTimeout(750);
+    await page.click('.vault-head-title');
+    await page.waitForTimeout(500);
+    const live = await page.evaluate(() => ({
+      heading: document.querySelector('#note-live .md-block h2')?.textContent.trim() || '',
+      strong: document.querySelector('#note-live .md-block strong')?.textContent.trim() || '',
+      checkbox: document.querySelectorAll('#note-live .md-block input[type="checkbox"]').length,
+      editing: document.querySelectorAll('#note-live .md-block-input').length,
+      bloat: /Topics to master|Note insights|Active recall plan/.test(document.querySelector('.vault-view')?.textContent || ''),
+      hidden: JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').notes.find((n) => !n.deleted && n.title === 'Cells and transport') || null,
+    }));
+    check('live Markdown editor renders formatted blocks after editing', live.heading === 'Diffusion' && live.strong === 'high' && live.checkbox === 1 && live.editing === 0 && !live.bloat && Boolean(live.hidden?.body.includes('## Diffusion')) && (live.hidden?.tags || []).includes('combined-science'), `${live.heading}; strong=${live.strong}; checkboxes=${live.checkbox}`);
+    const afterFirst = await page.evaluate(() => ({
+      indexed: Array.from(document.querySelectorAll('#note-live .md-block')).every((el) => el.hasAttribute('data-index')),
+      addBlock: Boolean(document.querySelector('#note-live .md-add-block')),
+      count: document.querySelectorAll('#note-live .md-block').length,
+    }));
+    await page.click('#note-live .md-block[data-index="2"]');
+    await page.waitForSelector('.md-block-input');
+    const reopened = await page.inputValue('.md-block-input');
+    await page.fill('.md-block-input', '- [ ] Define osmosis\n- [ ] Describe active transport');
+    await page.click('.vault-head-title');
+    await page.waitForTimeout(500);
+    const secondEdit = await page.evaluate(() => ({
+      blocks: document.querySelectorAll('#note-live .md-block').length,
+      checkboxes: document.querySelectorAll('#note-live .md-block input[type="checkbox"]').length,
+      addBlock: Boolean(document.querySelector('#note-live .md-add-block')),
+      indexed: Array.from(document.querySelectorAll('#note-live .md-block')).every((el) => el.hasAttribute('data-index')),
+      hidden: (JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').notes.find((n) => !n.deleted && n.title === 'Cells and transport') || {}).body || '',
+    }));
+    check('live block reopens for a second edit and keeps Add block available', afterFirst.indexed && afterFirst.addBlock && afterFirst.count === 3 && reopened.startsWith('- [ ] Define osmosis') && secondEdit.blocks === 3 && secondEdit.checkboxes === 2 && secondEdit.addBlock && secondEdit.indexed && secondEdit.hidden.includes('Describe active transport'), `reopened=${reopened.slice(0, 18)}; checkboxes=${secondEdit.checkboxes}; add=${secondEdit.addBlock}`);
+    await page.focus('#note-live .md-block[data-index="0"]');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.md-block-input');
+    const kbOpen = await page.evaluate(() => ({ editing: Boolean(document.querySelector('.md-block-input')), focused: document.activeElement?.id || '' }));
+    check('Enter on a focused Markdown block opens it for editing', kbOpen.editing && kbOpen.focused === 'note-block-0', JSON.stringify(kbOpen));
+    await page.click('.vault-head-title');
+    await page.waitForTimeout(500);
+    await page.click('.md-mode-switch [data-mode="source"]');
+    await page.waitForSelector('#note-body-input');
+    const source = await page.inputValue('#note-body-input');
+    await page.click('.md-mode-switch [data-mode="live"]');
+    await page.waitForSelector('#note-live');
+    check('Markdown source toggle shows the raw text', source.includes('**high**') && source.includes('- [ ] Define osmosis'), source.slice(0, 60).replace(/\n/g, ' / '));
+
+    // ---- Subject workspace ----
+    await page.click('.nav-item[data-route="subjects"]');
+    await page.waitForSelector('.subjects-view');
+    await page.click('[data-action="open-subject-page"][data-id="combined-science"]');
+    await page.waitForSelector('.subject-page');
+    await page.waitForTimeout(180);
+    const tabs = await page.$$eval('.sp-tabs .seg-tab', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
+    check('subject page has RAG, Organisers, Flashcards, Exam practice and Notes tabs', JSON.stringify(tabs) === JSON.stringify(['RAG301', 'Organisers28', 'Flashcards8', 'Exam practice106', 'Notes2']), tabs.join(' | '));
+    const ragView = await page.evaluate(() => ({
+      sheets: Array.from(document.querySelectorAll('.sp-sheet-title')).map((el) => el.textContent.trim()),
+      rows: document.querySelectorAll('.sp-rag .rag-row').length,
+      openTopics: document.querySelectorAll('.sp-rag .rag-topic.is-open').length,
+    }));
+    check('Combined Science RAG stacks Chemistry, Biology and Physics with 301 rows', JSON.stringify(ragView.sheets) === JSON.stringify(['Chemistry', 'Biology', 'Physics']) && ragView.rows === 301 && ragView.openTopics >= 3, JSON.stringify(ragView));
+    const firstRow = page.locator('.sp-rag .rag-row').first();
+    const firstRowId = await firstRow.getAttribute('data-rag-row');
+    await firstRow.locator('.rag-btn-red').click();
+    await page.waitForTimeout(200);
+    const rated = await page.evaluate(() => ({
+      chips: Array.from(document.querySelectorAll('.sp-rag-counts .chip')).map((el) => el.textContent.replace(/\s+/g, ' ').trim()),
+      marks: (JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').rag_marks || []).filter((m) => !m.deleted).map((m) => `${m.subject_id}:${m.subtopic_id}:${m.status}`),
+    }));
+    check('subject RAG rating updates counts for the right science sheet', (firstRowId || '').startsWith('chemistry:') && rated.chips[0] === '1 Red' && rated.marks.includes(`${firstRowId}:red`), `${firstRowId}; ${rated.chips.join(' ')}; marks ${rated.marks.join(',')}`);
+
+    await page.click('.sp-tabs [data-tab="organisers"]');
+    await page.waitForTimeout(160);
+    const koCount = await page.$$eval('.sp-ko-grid .ko-card', (els) => els.length);
+    await page.click('.sp-tabs [data-tab="papers"]');
+    await page.waitForTimeout(220);
+    const prac = await page.evaluate(() => ({
+      subjects: Array.from(document.querySelectorAll('.sp-paper-subjects .seg-tab')).map((el) => el.textContent.trim()),
+      cards: document.querySelectorAll('.sp-body .pq-card').length,
+      active: document.querySelector('.sp-paper-subjects .seg-tab.is-active')?.textContent.trim(),
+    }));
+    await page.click('.sp-paper-subjects [data-id="biology"]');
+    await page.waitForTimeout(200);
+    const bioCards = await page.$$eval('.sp-body .pq-card', (els) => els.length);
+    check('subject Organisers and Exam practice tabs show the science sets', koCount === 28 && JSON.stringify(prac.subjects) === JSON.stringify(['Chemistry', 'Biology', 'Physics']) && prac.active === 'Chemistry' && prac.cards === 25 && bioCards === 25, `${koCount} organisers; ${prac.active} ${prac.cards} cards; Biology ${bioCards}`);
+    await page.click('.sp-tabs [data-tab="flashcards"]');
+    await page.waitForTimeout(160);
+    const fc = await page.evaluate(() => ({
+      cards: document.querySelectorAll('.sp-card-list .lib-row').length,
+      due: document.querySelector('.sp-cards-stats .chip-soft b')?.textContent.trim(),
+    }));
+    check('subject Flashcards tab lists the subject deck', fc.cards === 8 && fc.due === '8', JSON.stringify(fc));
+    await page.click('.sp-tabs [data-tab="notes"]');
+    await page.waitForTimeout(240);
+    const notesTab = await page.evaluate(() => ({
+      title: document.getElementById('note-title-input')?.value || '',
+      list: Array.from(document.querySelectorAll('.sp-notes .note-item-title')).map((el) => el.textContent.trim()),
+      editor: Boolean(document.getElementById('note-live')),
+    }));
+    check('subject Notes tab opens the subject notes in the shared editor', notesTab.list.length === 2 && notesTab.list.includes('Cells and transport') && notesTab.editor && Boolean(notesTab.title), `${notesTab.list.join(', ')}; open: ${notesTab.title}`);
+
+    // ---- Study hub: revision task with subtopic -> focus page, note, flashcard ----
+    await page.click('.nav-item[data-route="study"]');
+    await page.waitForSelector('.study-hub');
+    await page.fill('.study-quick input[name="title"]', 'Revise cell transport');
+    await page.selectOption('.study-quick select[name="subject_id"]', 'combined-science');
+    await page.waitForTimeout(140);
+    const subVal = await page.$eval('.study-quick select[name="subtopic_id"] option:nth-of-type(2)', (o) => o.value);
+    const subLabel = await page.$eval('.study-quick select[name="subtopic_id"] option:nth-of-type(2)', (o) => o.textContent.replace(/\s*·\s*(Red|Amber|Green)$/, '').trim());
+    await page.selectOption('.study-quick select[name="subtopic_id"]', subVal);
+    await page.click('.study-quick button[type="submit"]');
+    await page.waitForFunction(() => {
+      try {
+        return JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').tasks.some((t) => !t.deleted && t.title === 'Revise cell transport');
+      } catch {
+        return false;
+      }
+    });
+    await page.waitForTimeout(160);
+    const savedTask = await page.evaluate(() => JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').tasks.find((t) => !t.deleted && t.title === 'Revise cell transport'));
+    const quickSubjectAfter = await page.inputValue('.study-quick select[name="subject_id"]');
+    check('Study quick-add saves a task linked to its subject and subtopic', savedTask?.subject_id === 'combined-science' && savedTask?.subtopic_id === subVal && Boolean(savedTask?.topic_id) && Boolean(savedTask?.paper_id) && quickSubjectAfter === '', `${savedTask?.subtopic_id} | ${savedTask?.topic_id} | ${savedTask?.paper_id}; form reset=${quickSubjectAfter === ''}`);
+
+    const startBtn = page.locator('.study-task', { hasText: 'Revise cell transport' }).locator('[data-action="study-start-task"]');
+    await startBtn.click();
+    await page.waitForSelector('.subject-page .sp-focus');
+    await page.waitForTimeout(250);
+    const focus = await page.evaluate(() => ({
+      subject: document.querySelector('.sp-title h1')?.textContent.trim(),
+      heading: document.querySelector('.sp-focus h2')?.textContent.trim(),
+      crumb: document.querySelector('.sp-focus-crumb')?.textContent.replace(/\s+/g, ' ').trim(),
+      timerChip: document.querySelector('.topbar-timer')?.classList.contains('is-running') || false,
+      timerText: document.getElementById('topbar-timer-text')?.textContent.trim() || '',
+      rowFocus: document.querySelector('.sp-rag .rag-row.is-focus')?.getAttribute('data-rag-row') || '',
+      pomo: JSON.parse(localStorage.getItem('keystone.pomodoro.v1') || '{}')?.target || null,
+    }));
+    check('starting a revision task opens the subtopic page with the timer running', focus.subject === 'Combined Science' && focus.heading === subLabel && /Atomic Structure/.test(focus.crumb || '') && focus.timerChip && /^\d{2}:\d{2}$/.test(focus.timerText) && focus.rowFocus === `chemistry:${subVal}` && focus.pomo?.subtopicId === subVal && focus.pomo?.taskId === savedTask?.id, `${focus.heading}; row ${focus.rowFocus}; chip ${focus.timerText}; target ${JSON.stringify(focus.pomo)}`);
+
+    await page.click('.sp-focus [data-action="subject-write-note"]');
+    await page.waitForSelector('.subject-page .sp-body-notes');
+    await page.waitForTimeout(320);
+    const focusNote = await page.evaluate(() => ({
+      tab: document.querySelector('.sp-tabs .seg-tab.is-active')?.textContent.replace(/\s+/g, ' ').trim(),
+      title: document.getElementById('note-title-input')?.value || '',
+      folder: document.getElementById('note-folder-input')?.value || '',
+      tags: document.getElementById('note-tags-input')?.value || '',
+      body: document.getElementById('note-body-input')?.value || Array.from(document.querySelectorAll('#note-live .md-block')).map((el) => el.textContent).join('\n'),
+    }));
+    check('Write note from the focus panel opens a note for that subtopic', /^Notes/.test(focusNote.tab || '') && focusNote.title === subLabel && focusNote.folder === 'combined-science' && /atomic-structure/.test(focusNote.tags || '') && focusNote.body.includes('Topic: Atomic Structure'), `${focusNote.title.slice(0, 44)}; folder ${focusNote.folder}`);
+
+    await page.click('.sp-focus [data-action="subject-new-card"]');
+    await page.waitForSelector('.modal form[data-form="card-editor"]');
+    const draftCard = await page.evaluate(() => ({
+      context: document.querySelector('.card-context')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      tags: document.getElementById('card-tags')?.value || '',
+      front: document.getElementById('card-front')?.value || '',
+    }));
+    await page.fill('#card-front', 'What is an ionic bond?');
+    await page.fill('#card-back', 'The electrostatic attraction between oppositely charged ions.');
+    await page.click('.modal form[data-form="card-editor"] button[type="submit"]');
+    await page.waitForFunction(() => {
+      try {
+        return JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').cards.some((c) => !c.deleted && c.front === 'What is an ionic bond?');
+      } catch {
+        return false;
+      }
+    });
+    await page.waitForTimeout(280);
+    const afterCard = await page.evaluate(() => ({
+      modal: Boolean(document.querySelector('.modal')),
+      tab: document.querySelector('.sp-tabs .seg-tab.is-active')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      count: document.querySelectorAll('.sp-card-list .lib-row').length,
+      firstFront: document.querySelector('.sp-card-list .lib-front')?.textContent.trim() || '',
+      tags: JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').cards.find((c) => !c.deleted && c.front === 'What is an ionic bond?')?.tags || [],
+    }));
+    check('Add flashcard prefills the subtopic context and saves into the subject deck', /Use chemical symbols/.test(draftCard.context) && /compounds/.test(draftCard.tags) && draftCard.front === '' && !afterCard.modal && /^Flashcards/.test(afterCard.tab) && afterCard.count === 9 && afterCard.firstFront === 'What is an ionic bond?' && afterCard.tags.includes('combined-science'), `${draftCard.context.slice(0, 48)}; tab ${afterCard.tab}; ${afterCard.count} cards; tags ${afterCard.tags.join(',')}`);
+
+    await page.click('.nav-item[data-route="study"]');
+    await page.waitForSelector('.study-hub');
+    await page.waitForTimeout(200);
+    const target = await page.evaluate(() => ({
+      text: document.querySelector('.pomo-target')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      toggle: document.getElementById('pomo-toggle')?.textContent.replace(/\s+/g, ' ').trim() || '',
+    }));
+    check('Study hub keeps the running task as the timer target', /Revise cell transport/.test(target.text) && /Combined Science/.test(target.text) && /Pause/.test(target.toggle), target.text.slice(0, 90));
+    await context.close();
+  }
+
+  // 5. Optional clean join against a real share code.
+  if (process.env.E2E_JOIN_CODE) {
+    const code = process.env.E2E_JOIN_CODE.trim().toUpperCase();
+    const { context, page } = await newPage(browser);
+    await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await onboard(page, 'Join Tester');
+    await page.click('.sync-pill');
+    await page.waitForSelector('.modal form[data-form="cloud-connect"]');
+    check('new device defaults to clean join (replace)', await page.isChecked('input[name="joinMode"][value="replace"]'));
+    await page.fill('#sync-code', code);
+    await page.click('form[data-form="cloud-connect"] button[type="submit"]');
+    await page.waitForFunction(() => {
+      try { const state = JSON.parse(localStorage.getItem('keystone.state.v1')); return state.profile && state.profile.name !== 'Join Tester'; } catch { return false; }
+    }, null, { timeout: 15000 });
+    const joined = await page.evaluate(() => JSON.parse(localStorage.getItem('keystone.state.v1')).profile.name);
+    const backup = await page.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith('keystone.backup.v1.')));
+    check('clean join loads the remote profile and saves a local backup first', joined !== 'Join Tester' && backup, `profile: ${joined}`);
+    await context.close();
+  }
+
+  check('no uncaught page errors during browser flows', pageErrors.length === 0, pageErrors.slice(0, 2).join(' | '));
+  await browser.close();
+  const passed = results.filter((r) => r.ok).length;
+  console.log(`\n${passed}/${results.length} browser checks passed.`);
+  if (failed > 0) process.exitCode = 1;
+  if (!process.env.E2E_JOIN_CODE) console.log('Tip: set E2E_JOIN_CODE to also check clean join against your synced workspace.');
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

@@ -1,0 +1,15 @@
+.git
+.env
+.env.*
+.keystone-data
+node_modules
+target
+web/node_modules
+web/dist
+web/src/wasm
+apps/keystone-app/node_modules
+apps/keystone-app/src-tauri/target
+apps/keystone-app/src-tauri/gen
+shots
+fixtures
+*.log

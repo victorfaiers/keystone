@@ -1,0 +1,17 @@
+{
+  "name": "keystone-app",
+  "version": "0.1.4",
+  "private": true,
+  "description": "Tauri 2 shell for the Keystone Windows and Android apps.",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "android:init": "tauri android init",
+    "android:dev": "tauri android dev",
+    "android:build": "tauri android build --apk"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0"
+  }
+}

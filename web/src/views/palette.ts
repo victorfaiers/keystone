@@ -1,0 +1,97 @@
+import type { App } from '../app';
+import { activeDecks, activeNotes, subjectIds, subjectInfo } from '../derive';
+import type { Route } from '../types';
+import { esc, icon, matchesSearch } from '../ui';
+
+interface PaletteItem {
+  kind: string;
+  id: string;
+  title: string;
+  sub: string;
+  icon: string;
+  group: string;
+}
+
+function items(app: App): PaletteItem[] {
+  const out: PaletteItem[] = [];
+  const nav: { route: Route; title: string; sub: string; icon: string }[] = [
+    { route: 'home', title: 'Home', sub: 'Today’s focus and plan', icon: 'house' },
+    { route: 'subjects', title: 'Subjects', sub: 'Subject pages and curriculum', icon: 'graduation-cap' },
+    { route: 'study', title: 'Study', sub: 'Pomodoro timer, tasks and subjects', icon: 'timer' },
+    { route: 'timetable', title: 'Timetable', sub: 'Week A and Week B lessons', icon: 'calendar-days' },
+    { route: 'notes', title: 'Vault', sub: 'Markdown notes and Obsidian sync', icon: 'notebook-pen' },
+    { route: 'tutor', title: 'AI Tutor', sub: 'Ask a question from your organisers', icon: 'sparkles' },
+    { route: 'rag', title: 'RAG tracker', sub: 'All subjects', icon: 'chart-column' },
+    { route: 'knowledge', title: 'Organisers', sub: 'All knowledge organisers', icon: 'book-open' },
+    { route: 'recall', title: 'Flashcards', sub: 'All decks and cards', icon: 'layers' },
+    { route: 'papers', title: 'Past papers', sub: 'All exam-style questions', icon: 'clipboard-check' },
+  ];
+  for (const n of nav) out.push({ kind: 'route', id: n.route, title: n.title, sub: n.sub, icon: n.icon, group: 'Navigate' });
+  const actions: { action: string; title: string; sub: string; icon: string }[] = [
+    { action: 'start-smart-mix', title: 'Start Smart Mix', sub: 'Study what is due across all subjects', icon: 'zap' },
+    { action: 'new-note', title: 'New note', sub: 'Create a Markdown note', icon: 'square-pen' },
+    { action: 'new-card', title: 'New flashcard', sub: 'Add a basic or cloze card', icon: 'plus' },
+    { action: 'open-task-modal', title: 'New task', sub: 'Add something to your plan', icon: 'list-checks' },
+    { action: 'open-ai-cards', title: 'Generate flashcards with AI', sub: 'Turn a topic or notes into cards', icon: 'sparkles' },
+    { action: 'open-sync', title: 'Sync & devices', sub: 'Server, peer-to-peer and offline handoff', icon: 'cloud' },
+    { action: 'open-vault', title: 'Obsidian vault', sub: 'Connect, import or export Markdown', icon: 'folder-sync' },
+    { action: 'open-settings', title: 'Settings', sub: 'Profile, AI, data and updates', icon: 'settings' },
+  ];
+  for (const a of actions) out.push({ kind: 'action', id: a.action, title: a.title, sub: a.sub, icon: a.icon, group: 'Actions' });
+  const profile = app.ws.profile;
+  for (const id of subjectIds(profile)) {
+    const s = subjectInfo(app.catalog, id);
+    out.push({ kind: 'subject', id, title: s.name, sub: 'Open subject page', icon: s.icon, group: 'Subjects' });
+  }
+  for (const d of activeDecks(app.ws)) {
+    const s = subjectInfo(app.catalog, d.subject_id);
+    out.push({ kind: 'deck', id: d.id, title: d.title, sub: `Review ${s.name} deck`, icon: 'play', group: 'Decks' });
+  }
+  for (const n of activeNotes(app.ws).slice(0, 60)) {
+    out.push({ kind: 'note', id: n.id, title: n.title, sub: n.folder ? `Note · ${n.folder}` : 'Note', icon: 'file-text', group: 'Notes' });
+  }
+  return out;
+}
+
+export function renderPaletteResultsHtml(app: App): string {
+  const query = app.ui.paletteQuery.trim().toLowerCase();
+  const all = items(app);
+  const filtered = query
+    ? all.filter((i) => matchesSearch(`${i.title} ${i.sub} ${i.group}`, query))
+    : all.filter((i) => i.kind === 'route' || i.kind === 'action').slice(0, 10);
+  if (filtered.length === 0) {
+    return `<div class="palette-empty">${icon('search')}<p>No matches for “${esc(app.ui.paletteQuery)}”</p><small>Try a subject, note title or action.</small></div>`;
+  }
+  const groups = new Map<string, PaletteItem[]>();
+  for (const item of filtered) {
+    const list = groups.get(item.group) || [];
+    if (list.length < (query ? 5 : 7)) list.push(item);
+    groups.set(item.group, list);
+  }
+  let index = 0;
+  return Array.from(groups.entries()).map(([group, list]) => `<div class="palette-group">
+      <div class="palette-group-label">${esc(group)}</div>
+      ${list.map((item) => {
+        const idx = index++;
+        return `<button type="button" class="palette-item ${idx === 0 ? 'is-first' : ''}" data-action="palette-go" data-kind="${esc(item.kind)}" data-id="${esc(item.id)}">
+          <span class="palette-icon">${icon(item.icon)}</span>
+          <span class="palette-copy"><strong>${esc(item.title)}</strong><small>${esc(item.sub)}</small></span>
+          ${idx === 0 ? '<kbd>↵</kbd>' : icon('corner-down-left')}
+        </button>`;
+      }).join('')}
+    </div>`).join('');
+}
+
+export function renderPalette(app: App): string {
+  return `<div class="palette-backdrop" data-action="palette-backdrop">
+    <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+      <div class="palette-input-row">
+        ${icon('search')}
+        <input id="palette-input" type="text" data-input="palette-query" placeholder="Jump to a page, deck, note or action…" value="${esc(app.ui.paletteQuery)}" autocomplete="off" spellcheck="false" autofocus aria-label="Search commands" />
+        <kbd>Esc</kbd>
+      </div>
+      <div class="palette-results" id="palette-results">${renderPaletteResultsHtml(app)}</div>
+      <footer class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>Ctrl</kbd> + <kbd>K</kbd> anywhere</span></footer>
+    </div>
+  </div>`;
+}

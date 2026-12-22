@@ -1,0 +1,414 @@
+//! Embedded SQLite database for Keystone: accounts, sessions and synced workspaces.
+//!
+//! Everything lives in one `keystone.db` file inside the data directory, so the
+//! website, web server and database all start with one command and need no
+//! separate database service.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const SESSION_DAYS: i64 = 60;
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn random_bytes(len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    while out.len() < len {
+        out.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
+/// Friendlier 80-bit sync code: XXXX-XXXX-XXXX-XXXX, no ambiguous characters.
+fn generate_sync_code() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let bytes = random_bytes(16);
+    let chars: Vec<char> = bytes.iter().map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char).collect();
+    chars.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-")
+}
+
+// ----------------------------- password hashing -----------------------------
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut k = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        let hashed = Sha256::digest(key);
+        k[..32].copy_from_slice(&hashed);
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner_pad = [0u8; BLOCK];
+    let mut outer_pad = [0u8; BLOCK];
+    for i in 0..BLOCK {
+        inner_pad[i] = k[i] ^ 0x36;
+        outer_pad[i] = k[i] ^ 0x5c;
+    }
+    let mut inner = Sha256::new();
+    inner.update(inner_pad);
+    inner.update(data);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(outer_pad);
+    outer.update(inner_hash);
+    let digest = outer.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+fn pbkdf2_iterations() -> u32 {
+    // Unoptimised debug builds are much slower, so tests use fewer rounds.
+    if cfg!(debug_assertions) {
+        4_000
+    } else {
+        210_000
+    }
+}
+
+fn pbkdf2_sha256(password: &[u8], salt: &[u8]) -> [u8; 32] {
+    let mut first = salt.to_vec();
+    first.extend_from_slice(&1u32.to_be_bytes());
+    let mut u = hmac_sha256(password, &first);
+    let mut out = u;
+    for _ in 1..pbkdf2_iterations() {
+        u = hmac_sha256(password, &u);
+        for (o, x) in out.iter_mut().zip(u.iter()) {
+            *o ^= *x;
+        }
+    }
+    out
+}
+
+fn hash_token(token: &str) -> String {
+    hex(&Sha256::digest(token.as_bytes()))
+}
+
+/// Verify a password against a stored hash in constant time.
+fn verify_password(password: &str, salt_hex: &str, expected_hex: &str) -> bool {
+    let Ok(salt) = decode_hex(salt_hex) else { return false };
+    let computed = hex(&pbkdf2_sha256(password.as_bytes(), &salt));
+    let a = computed.as_bytes();
+    let b = expected_hex.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
+    if input.len() % 2 != 0 {
+        return Err("Odd hex length".into());
+    }
+    (0..input.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&input[i..i + 2], 16).map_err(|e| e.to_string()))
+        .collect()
+}
+
+// ----------------------------- public types -----------------------------
+
+#[derive(Debug, Clone)]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    /// The sync code for this account's workspace. Devices enter the same code in Sync & devices.
+    pub code: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum AuthError {
+    /// 400: the request was malformed (bad email, short password, etc).
+    BadRequest(String),
+    /// 409: an account with that email already exists.
+    Conflict(String),
+    /// 401: wrong email or password, or an expired session.
+    Unauthorized(String),
+    /// 500: unexpected storage failure.
+    Internal(String),
+}
+
+impl AuthError {
+    pub fn status(&self) -> u16 {
+        match self {
+            AuthError::BadRequest(_) => 400,
+            AuthError::Conflict(_) => 409,
+            AuthError::Unauthorized(_) => 401,
+            AuthError::Internal(_) => 500,
+        }
+    }
+    pub fn code(&self) -> &'static str {
+        match self {
+            AuthError::BadRequest(_) => "invalid_request",
+            AuthError::Conflict(_) => "email_taken",
+            AuthError::Unauthorized(_) => "unauthorized",
+            AuthError::Internal(_) => "server_error",
+        }
+    }
+    pub fn message(&self) -> &str {
+        match self {
+            AuthError::BadRequest(m) | AuthError::Conflict(m) | AuthError::Unauthorized(m) | AuthError::Internal(m) => m,
+        }
+    }
+}
+
+// ----------------------------- database -----------------------------
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+impl Db {
+    /// Open (or create) the database file and its tables.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Could not create the data directory: {e}"))?;
+        }
+        let conn = Connection::open(path).map_err(|e| format!("Could not open the database: {e}"))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             CREATE TABLE IF NOT EXISTS users (
+               id TEXT PRIMARY KEY,
+               name TEXT NOT NULL,
+               email TEXT NOT NULL UNIQUE,
+               pass_hash TEXT NOT NULL,
+               salt TEXT NOT NULL,
+               code TEXT NOT NULL UNIQUE,
+               created_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS sessions (
+               token_hash TEXT PRIMARY KEY,
+               user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               expires_at INTEGER NOT NULL,
+               created_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS workspaces (
+               id TEXT PRIMARY KEY,
+               log TEXT NOT NULL,
+               updated_at INTEGER NOT NULL
+             );",
+        )
+        .map_err(|e| format!("Could not prepare the database: {e}"))?;
+        Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, AuthError> {
+        self.conn.lock().map_err(|_| AuthError::Internal("The database is busy. Try again.".into()))
+    }
+
+    pub fn register(&self, name: &str, email: &str, password: &str) -> Result<Account, AuthError> {
+        let name: String = name.trim().chars().take(60).collect();
+        let email = email.trim().to_lowercase();
+        if email.is_empty() || email.len() > 200 || !email.contains('@') {
+            return Err(AuthError::BadRequest("Enter a valid email address.".into()));
+        }
+        let Some((local, domain)) = email.split_once('@') else {
+            return Err(AuthError::BadRequest("Enter a valid email address.".into()));
+        };
+        let email_ok = !local.is_empty()
+            && !domain.is_empty()
+            && !domain.starts_with('.')
+            && !domain.ends_with('.')
+            && !email.contains(char::is_whitespace)
+            && email.is_ascii();
+        if !email_ok {
+            return Err(AuthError::BadRequest("Enter a valid email address.".into()));
+        }
+        if password.chars().count() < 8 {
+            return Err(AuthError::BadRequest("Use a password with at least 8 characters.".into()));
+        }
+        if password.len() > 200 {
+            return Err(AuthError::BadRequest("That password is too long.".into()));
+        }
+        let conn = self.lock()?;
+        let exists: Option<String> = conn
+            .query_row("SELECT id FROM users WHERE email = ?1", params![email], |r| r.get(0))
+            .optional()
+            .map_err(|e| AuthError::Internal(format!("Could not check the account: {e}")))?;
+        if exists.is_some() {
+            return Err(AuthError::Conflict("An account with that email already exists. Sign in instead.".into()));
+        }
+        let salt = hex(&random_bytes(16));
+        let pass_hash = hex(&pbkdf2_sha256(password.as_bytes(), &decode_hex(&salt).unwrap_or_default()));
+        let id = format!("user-{}", hex(&random_bytes(10)));
+        let code = generate_sync_code();
+        let created = now_ms() as i64;
+        let display_name = if name.is_empty() { email_local(&email) } else { name.clone() };
+        conn.execute(
+            "INSERT INTO users (id, name, email, pass_hash, salt, code, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, display_name, email, pass_hash, salt, code, created],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not create the account: {e}")))?;
+        Ok(Account { id, name: name_or_default(name, &email), email, code })
+    }
+
+    pub fn login(&self, email: &str, password: &str) -> Result<Account, AuthError> {
+        let email = email.trim().to_lowercase();
+        if email.is_empty() || password.is_empty() {
+            return Err(AuthError::BadRequest("Enter your email and password.".into()));
+        }
+        let conn = self.lock()?;
+        let row: Option<(String, String, String, String, String, String)> = conn
+            .query_row(
+                "SELECT id, name, email, pass_hash, salt, code FROM users WHERE email = ?1",
+                params![email],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()
+            .map_err(|e| AuthError::Internal(format!("Could not read the account: {e}")))?;
+        let Some((id, name, email, pass_hash, salt, code)) = row else {
+            return Err(AuthError::Unauthorized("That email and password do not match an account.".into()));
+        };
+        if !verify_password(password, &salt, &pass_hash) {
+            return Err(AuthError::Unauthorized("That email and password do not match an account.".into()));
+        }
+        Ok(Account { id, name, email, code })
+    }
+
+    /// Create a session for the account and return the raw token for the cookie.
+    pub fn create_session(&self, user_id: &str) -> Result<String, AuthError> {
+        let token = hex(&random_bytes(32));
+        let now = now_ms() as i64;
+        let expires = now + SESSION_DAYS * 24 * 60 * 60 * 1000;
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![hash_token(&token), user_id, expires, now],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not start the session: {e}")))?;
+        // Housekeeping: drop expired sessions now and then.
+        let _ = conn.execute("DELETE FROM sessions WHERE expires_at < ?1", params![now]);
+        Ok(token)
+    }
+
+    pub fn account_for_session(&self, token: &str) -> Result<Option<Account>, AuthError> {
+        if token.trim().is_empty() {
+            return Ok(None);
+        }
+        let conn = self.lock()?;
+        let now = now_ms() as i64;
+        let row: Option<(String, String, String, String, i64)> = conn
+            .query_row(
+                "SELECT u.id, u.name, u.email, u.code, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
+                params![hash_token(token)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|e| AuthError::Internal(format!("Could not read the session: {e}")))?;
+        match row {
+            Some((id, name, email, code, expires_at)) if expires_at > now => Ok(Some(Account { id, name, email, code })),
+            Some(_) => {
+                let _ = conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash_token(token)]);
+                Ok(None)
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn delete_session(&self, token: &str) -> Result<(), AuthError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash_token(token)])
+            .map_err(|e| AuthError::Internal(format!("Could not end the session: {e}")))?;
+        Ok(())
+    }
+
+    /// Read a stored workspace sync log (JSON) if present.
+    pub fn load_workspace(&self, workspace: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|_| "The database is busy.".to_string())?;
+        conn.query_row("SELECT log FROM workspaces WHERE id = ?1", params![workspace], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(|e| format!("Could not read the workspace: {e}"))
+    }
+
+    /// Insert or replace a workspace sync log (JSON).
+    pub fn save_workspace(&self, workspace: &str, log_json: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "The database is busy.".to_string())?;
+        conn.execute(
+            "INSERT INTO workspaces (id, log, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET log = excluded.log, updated_at = excluded.updated_at",
+            params![workspace, log_json, now_ms() as i64],
+        )
+        .map_err(|e| format!("Could not save the workspace: {e}"))?;
+        Ok(())
+    }
+}
+
+fn email_local(email: &str) -> String {
+    email.split('@').next().unwrap_or("Student").to_string()
+}
+
+fn name_or_default(name: String, email: &str) -> String {
+    if name.is_empty() {
+        email_local(email)
+    } else {
+        name
+    }
+}
+
+/// Cookie name for the signed-in session.
+pub const SESSION_COOKIE: &str = "ks_session";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pbkdf2_matches_known_vector() {
+        // RFC 6070 style check for PBKDF2-HMAC-SHA256 (iteration count is overridden in debug builds,
+        // so test the HMAC building block directly).
+        let mac = hmac_sha256(b"key", b"The quick brown fox jumps over the lazy dog");
+        assert_eq!(hex(&mac), "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8");
+    }
+
+    #[test]
+    fn register_login_and_sessions() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        let account = db.register("Alex", "Alex@Example.com ", "hunter2hunter2").unwrap();
+        assert_eq!(account.email, "alex@example.com");
+        assert!(account.code.len() == 19 && account.code.split('-').count() == 4);
+        assert!(matches!(db.register("A", "alex@example.com", "anotherpass1"), Err(AuthError::Conflict(_))));
+        assert!(matches!(db.register("A", "not-an-email", "anotherpass1"), Err(AuthError::BadRequest(_))));
+        assert!(matches!(db.register("A", "b@example.com", "short"), Err(AuthError::BadRequest(_))));
+        assert!(matches!(db.login("alex@example.com", "wrong-password"), Err(AuthError::Unauthorized(_))));
+        let logged = db.login("ALEX@example.com", "hunter2hunter2").unwrap();
+        assert_eq!(logged.id, account.id);
+        assert_eq!(logged.code, account.code);
+        let token = db.create_session(&logged.id).unwrap();
+        assert_eq!(db.account_for_session(&token).unwrap().unwrap().id, account.id);
+        db.delete_session(&token).unwrap();
+        assert!(db.account_for_session(&token).unwrap().is_none());
+    }
+
+    #[test]
+    fn workspace_log_roundtrip() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        assert!(db.load_workspace("ws-one").unwrap().is_none());
+        db.save_workspace("ws-one", r#"{"cursor":3,"records":{}}"#).unwrap();
+        assert_eq!(db.load_workspace("ws-one").unwrap().unwrap(), r#"{"cursor":3,"records":{}}"#);
+        db.save_workspace("ws-one", r#"{"cursor":4,"records":{}}"#).unwrap();
+        assert_eq!(db.load_workspace("ws-one").unwrap().unwrap(), r#"{"cursor":4,"records":{}}"#);
+        assert!(db.load_workspace("ws-two").unwrap().is_none());
+    }
+}

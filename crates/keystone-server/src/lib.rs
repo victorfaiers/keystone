@@ -1,0 +1,980 @@
+//! Keystone server: accounts, SQLite database, sync storage, encrypted P2P relay, AI proxy, website host.
+
+pub mod db;
+
+use crate::db::{Account, AuthError, Db, SESSION_COOKIE};
+use axum::body::Body;
+use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use futures_util::TryStreamExt;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use keystone_core::sync::{workspace_id as derive_workspace_id, SyncRecord};
+use keystone_core::ai::ChatMessage;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, Mutex};
+use tower_http::compression::CompressionLayer;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::TraceLayer;
+use uuid::Uuid;
+
+pub const MAX_SYNC_RECORDS: usize = 10_000;
+const MAX_WS_RELAY_BYTES: usize = 32_000_000;
+
+#[derive(Clone, Debug)]
+pub struct AiConfig {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub timeout_seconds: u64,
+}
+
+impl AiConfig {
+    pub fn new(base_url: impl Into<String>, api_key: impl Into<String>, model: impl Into<String>, timeout_seconds: u64) -> Self {
+        Self {
+            base_url: base_url.into(),
+            api_key: api_key.into(),
+            model: model.into(),
+            timeout_seconds: timeout_seconds.max(5),
+        }
+    }
+    pub fn configured(&self) -> bool {
+        !self.api_key.trim().is_empty()
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub web_dir: PathBuf,
+    /// Folder scanned by `/api/downloads` and served at `/downloads/<file>` (Android APK, Windows installer).
+    pub downloads_dir: PathBuf,
+    /// GitHub repository (`owner/name`) whose latest release assets are offered on the download page.
+    pub github_repo: String,
+    pub ai: Arc<AiConfig>,
+    pub http: reqwest::Client,
+    /// Embedded SQLite database for accounts, sessions and synced workspaces.
+    pub db: Arc<Db>,
+    store: Arc<Mutex<SyncStore>>,
+    rooms: Arc<Mutex<HashMap<String, HashMap<String, mpsc::UnboundedSender<String>>>>>,
+}
+
+impl AppState {
+    pub fn new(data_dir: impl Into<PathBuf>, web_dir: impl Into<PathBuf>, ai: AiConfig) -> Self {
+        let data_dir = data_dir.into();
+        let db = Db::open(&data_dir.join("keystone.db"))
+            .unwrap_or_else(|e| panic!("Keystone database could not start: {e}"));
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(ai.timeout_seconds))
+            .user_agent(format!("Keystone/{}", keystone_core::VERSION))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let downloads_dir = data_dir.join("downloads");
+        Self {
+            data_dir,
+            web_dir: web_dir.into(),
+            downloads_dir,
+            github_repo: String::new(),
+            ai: Arc::new(ai),
+            http,
+            db: Arc::new(db),
+            store: Arc::new(Mutex::new(SyncStore::default())),
+            rooms: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Set the folder that holds downloadable app builds (default: `<data_dir>/downloads`).
+    pub fn with_downloads(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.downloads_dir = dir.into();
+        self
+    }
+
+    /// Set the GitHub repository (`owner/name`) whose latest release supplies the downloads.
+    pub fn with_github_repo(mut self, repo: impl Into<String>) -> Self {
+        self.github_repo = repo.into().trim().trim_matches('/').to_string();
+        self
+    }
+}
+
+#[derive(Default)]
+struct SyncStore {
+    loaded: HashSet<String>,
+    logs: HashMap<String, WorkspaceLog>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+struct WorkspaceLog {
+    cursor: u64,
+    records: BTreeMap<String, StoredRecord>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct StoredRecord {
+    seq: u64,
+    record: SyncRecord,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SyncRequest {
+    pub workspace: String,
+    #[serde(default)]
+    pub since: u64,
+    #[serde(default)]
+    pub records: Vec<SyncRecord>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SyncResponse {
+    pub cursor: u64,
+    pub records: Vec<SyncRecord>,
+    pub applied: usize,
+    pub ignored: usize,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct AiChatRequest {
+    messages: Vec<ChatMessage>,
+    #[serde(default)]
+    temperature: Option<f32>,
+    #[serde(default)]
+    max_tokens: Option<u32>,
+    /// When true the proxy asks Omniroute to stream (Server-Sent Events).
+    #[serde(default)]
+    stream: Option<bool>,
+}
+
+fn valid_workspace(workspace: &str) -> bool {
+    (16..=80).contains(&workspace.len()) && workspace.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn error_json(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": code, "message": message.into() }))).into_response()
+}
+
+/// Older Keystone versions kept each workspace as a JSON file. Read it once so existing
+/// data carries over into the database; the old file is left untouched on disk.
+fn legacy_log_path(data_dir: &FsPath, workspace: &str) -> PathBuf {
+    data_dir.join("workspaces").join(format!("{workspace}.json"))
+}
+
+fn load_log(state: &AppState, workspace: &str) -> WorkspaceLog {
+    match state.db.load_workspace(workspace) {
+        Ok(Some(json)) => serde_json::from_str(&json).unwrap_or_default(),
+        _ => std::fs::read(legacy_log_path(&state.data_dir, workspace))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default(),
+    }
+}
+
+fn persist_log(state: &AppState, workspace: &str, log: &WorkspaceLog) -> Result<(), String> {
+    let json = serde_json::to_string(log).map_err(|e| format!("Could not encode workspace: {e}"))?;
+    state.db.save_workspace(workspace, &json)
+}
+
+/// Health, version and AI setup status.
+pub async fn health(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "name": "keystone",
+        "version": keystone_core::VERSION,
+        "ai_configured": state.ai.configured(),
+        "ai_base_url": state.ai.base_url,
+        "ai_model": state.ai.model,
+        "sync": "ready",
+        "time": chrono::Utc::now().to_rfc3339(),
+    }))
+}
+
+/// Push records and pull everything changed after `since`.
+pub async fn sync(
+    State(state): State<AppState>,
+    Json(req): Json<SyncRequest>,
+) -> Result<Json<SyncResponse>, Response> {
+    if !valid_workspace(&req.workspace) {
+        return Err(error_json(StatusCode::BAD_REQUEST, "invalid_workspace", "Workspace id must be 16–80 letters, numbers, - or _."));
+    }
+    if req.records.len() > MAX_SYNC_RECORDS {
+        return Err(error_json(StatusCode::PAYLOAD_TOO_LARGE, "too_many_records", format!("A sync can carry at most {MAX_SYNC_RECORDS} records.")));
+    }
+    for rec in &req.records {
+        if rec.key.is_empty() || rec.key.len() > 300 || rec.kind.len() > 40 || rec.id.len() > 160 {
+            return Err(error_json(StatusCode::BAD_REQUEST, "invalid_record", "A sync record has an invalid key or id."));
+        }
+    }
+
+    let mut store = state.store.lock().await;
+    if !store.loaded.contains(&req.workspace) {
+        let log = load_log(&state, &req.workspace);
+        store.logs.insert(req.workspace.clone(), log);
+        store.loaded.insert(req.workspace.clone());
+    }
+    let before = store.logs.get(&req.workspace).cloned().unwrap_or_default();
+    let mut log = before.clone();
+    let mut applied = 0usize;
+    let mut ignored = 0usize;
+
+    for rec in req.records {
+        match log.records.get(&rec.key) {
+            Some(existing) if rec.rev <= existing.record.rev => {
+                ignored += 1;
+            }
+            _ => {
+                log.cursor = log.cursor.saturating_add(1);
+                let seq = log.cursor;
+                log.records.insert(rec.key.clone(), StoredRecord { seq, record: rec });
+                applied += 1;
+            }
+        }
+    }
+
+    if applied > 0 {
+        if let Err(message) = persist_log(&state, &req.workspace, &log) {
+            store.logs.insert(req.workspace.clone(), before);
+            return Err(error_json(StatusCode::INTERNAL_SERVER_ERROR, "persist_failed", message));
+        }
+    }
+    store.logs.insert(req.workspace.clone(), log.clone());
+
+    let mut changed: Vec<StoredRecord> = log.records.values().filter(|r| r.seq > req.since).cloned().collect();
+    changed.sort_by_key(|r| r.seq);
+    let response = SyncResponse {
+        cursor: log.cursor,
+        records: changed.into_iter().map(|r| r.record).collect(),
+        applied,
+        ignored,
+    };
+    Ok(Json(response))
+}
+
+/// Convenience for the CLI: pull + push over HTTP.
+pub async fn http_sync(
+    client: &reqwest::Client,
+    server: &str,
+    code: &str,
+    since: u64,
+    records: Vec<SyncRecord>,
+) -> Result<SyncResponse, String> {
+    let workspace = derive_workspace_id(code);
+    let url = format!("{}/api/sync", server.trim_end_matches('/'));
+    let res = client
+        .post(&url)
+        .json(&SyncRequest { workspace, since, records })
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach the Keystone server at {server}: {e}"))?;
+    let status = res.status();
+    if !status.is_success() {
+        let text = res.text().await.unwrap_or_default();
+        return Err(format!("Sync server returned {status}: {}", text.chars().take(300).collect::<String>()));
+    }
+    res.json::<SyncResponse>().await.map_err(|e| format!("The sync server sent an unexpected response: {e}"))
+}
+
+async fn broadcast_presence(state: &AppState, workspace: &str) {
+    let rooms = state.rooms.lock().await;
+    if let Some(peers) = rooms.get(workspace) {
+        let message = json!({ "type": "presence", "peers": peers.len() }).to_string();
+        for tx in peers.values() {
+            let _ = tx.send(message.clone());
+        }
+    }
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    Path(workspace): Path<String>,
+    State(state): State<AppState>,
+) -> Response {
+    if !valid_workspace(&workspace) {
+        return error_json(StatusCode::BAD_REQUEST, "invalid_workspace", "Invalid workspace id.");
+    }
+    ws.max_message_size(MAX_WS_RELAY_BYTES)
+        .on_upgrade(move |socket| handle_socket(socket, workspace, state))
+}
+
+async fn handle_socket(socket: WebSocket, workspace: String, state: AppState) {
+    let conn_id = Uuid::new_v4().to_string();
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    {
+        let mut rooms = state.rooms.lock().await;
+        rooms.entry(workspace.clone()).or_default().insert(conn_id.clone(), tx.clone());
+    }
+    broadcast_presence(&state, &workspace).await;
+
+    let (mut sender, mut receiver) = socket.split();
+    loop {
+        tokio::select! {
+            outgoing = rx.recv() => {
+                match outgoing {
+                    Some(text) => {
+                        if sender.send(Message::Text(text.into())).await.is_err() { break; }
+                    }
+                    None => break,
+                }
+            }
+            incoming = receiver.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        let value: Value = match serde_json::from_str(text.as_str()) {
+                            Ok(v) => v,
+                            Err(_) => continue,
+                        };
+                        if value.get("type").and_then(|v| v.as_str()) != Some("p2p") { continue; }
+                        let Some(payload) = value.get("payload").cloned() else { continue; };
+                        let relay = json!({ "type": "p2p", "from": conn_id, "payload": payload }).to_string();
+                        if relay.len() > MAX_WS_RELAY_BYTES {
+                            // Tell the sender instead of dropping the snapshot silently.
+                            let notice = json!({
+                                "type": "error",
+                                "message": "This workspace is too large for the peer relay (over 32 MB when encrypted). Use server sync or an offline handoff file instead."
+                            });
+                            let _ = tx.send(notice.to_string());
+                            continue;
+                        }
+                        let rooms = state.rooms.lock().await;
+                        if let Some(peers) = rooms.get(&workspace) {
+                            for (id, peer) in peers {
+                                if id != &conn_id { let _ = peer.send(relay.clone()); }
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+
+    {
+        let mut rooms = state.rooms.lock().await;
+        if let Some(peers) = rooms.get_mut(&workspace) {
+            peers.remove(&conn_id);
+            if peers.is_empty() {
+                rooms.remove(&workspace);
+            }
+        }
+    }
+    broadcast_presence(&state, &workspace).await;
+}
+
+fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+}
+
+fn extract_ai_content(value: &Value) -> Result<String, String> {
+    let choice = value.get("choices").and_then(|v| v.as_array()).and_then(|a| a.first()).ok_or("Omniroute returned no choices.")?;
+    if let Some(content) = choice.pointer("/message/content") {
+        if let Some(text) = content.as_str() {
+            if !text.trim().is_empty() { return Ok(text.to_string()); }
+        }
+        if let Some(parts) = content.as_array() {
+            let joined = parts.iter().filter_map(|p| p.get("text").and_then(|v| v.as_str())).collect::<Vec<_>>().join("\n");
+            if !joined.trim().is_empty() { return Ok(joined); }
+        }
+    }
+    if let Some(text) = choice.get("text").and_then(|v| v.as_str()) {
+        if !text.trim().is_empty() { return Ok(text.to_string()); }
+    }
+    Err("Omniroute returned no text.".into())
+}
+
+/// OpenAI-compatible Omniroute proxy. Keys from headers take precedence over server env.
+pub async fn ai_chat(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AiChatRequest>,
+) -> Result<Response, Response> {
+    if req.messages.is_empty() || req.messages.len() > 40 {
+        return Err(error_json(StatusCode::BAD_REQUEST, "invalid_messages", "Send between 1 and 40 messages."));
+    }
+    let mut total_chars = 0usize;
+    for msg in &req.messages {
+        if !matches!(msg.role.as_str(), "system" | "user" | "assistant") {
+            return Err(error_json(StatusCode::BAD_REQUEST, "invalid_role", "Message roles must be system, user or assistant."));
+        }
+        if msg.content.trim().is_empty() {
+            return Err(error_json(StatusCode::BAD_REQUEST, "empty_message", "A message was empty."));
+        }
+        total_chars += msg.content.chars().count();
+    }
+    if total_chars > 80_000 {
+        return Err(error_json(StatusCode::PAYLOAD_TOO_LARGE, "prompt_too_large", "This conversation is too long. Start a new chat."));
+    }
+
+    // SECURITY: the server's own Omniroute key is only ever sent to the server-configured base URL.
+    // A caller-supplied base URL or model is honoured only together with the caller's own key,
+    // so an untrusted request cannot redirect the server key to another host.
+    let (key, base, model) = match header_string(&headers, "x-omniroute-key") {
+        Some(caller_key) => {
+            let base = header_string(&headers, "x-omniroute-base-url").unwrap_or_else(|| state.ai.base_url.trim().to_string());
+            let model = header_string(&headers, "x-omniroute-model").unwrap_or_else(|| "auto".to_string());
+            (caller_key, base, model)
+        }
+        None => {
+            let base = state.ai.base_url.trim().to_string();
+            let model = if state.ai.model.trim().is_empty() { "auto".to_string() } else { state.ai.model.trim().to_string() };
+            (state.ai.api_key.trim().to_string(), base, model)
+        }
+    };
+    if key.is_empty() {
+        return Err(error_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "omniroute_not_configured",
+            "Omniroute is not connected. Add your API key in Settings → AI & Omniroute, or set OMNIROUTE_API_KEY on the server.",
+        ));
+    }
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(error_json(StatusCode::BAD_REQUEST, "invalid_base_url", "The Omniroute base URL must start with http:// or https://."));
+    }
+    let endpoint = if base.trim_end_matches('/').ends_with("/chat/completions") {
+        base.trim_end_matches('/').to_string()
+    } else {
+        format!("{}/chat/completions", base.trim_end_matches('/'))
+    };
+
+    let mut body = json!({
+        "model": model,
+        "messages": req.messages,
+        "temperature": req.temperature.unwrap_or(0.4).clamp(0.0, 2.0),
+        "stream": req.stream.unwrap_or(false),
+    });
+    if let Some(max_tokens) = req.max_tokens {
+        body["max_tokens"] = json!(max_tokens.clamp(64, 8192));
+    }
+
+    let upstream = state
+        .http
+        .post(&endpoint)
+        .bearer_auth(&key)
+        .header("content-type", "application/json")
+        .json(&body)
+        .send()
+        .await;
+
+    let res = match upstream {
+        Ok(r) => r,
+        Err(e) if e.is_timeout() => {
+            return Err(error_json(StatusCode::GATEWAY_TIMEOUT, "omniroute_timeout", "Omniroute timed out. Try again or use a smaller prompt."));
+        }
+        Err(_) => {
+            return Err(error_json(
+                StatusCode::BAD_GATEWAY,
+                "omniroute_unreachable",
+                format!("Could not reach Omniroute at {}. Check that it is running and the base URL is correct.", base),
+            ));
+        }
+    };
+
+    let status = res.status();
+    let upstream_type = res
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    // Pass an upstream event stream straight through without buffering. Providers that ignore
+    // `stream` (or return JSON errors) fall through to the normal JSON handling below.
+    if status.is_success() && req.stream.unwrap_or(false) && upstream_type.contains("text/event-stream") {
+        let stream = res
+            .bytes_stream()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e));
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/event-stream; charset=utf-8")
+            .header("cache-control", "no-cache, no-transform")
+            .header("x-accel-buffering", "no")
+            .body(Body::from_stream(stream))
+            .map_err(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "stream_failed", "Could not start the answer stream."));
+    }
+    let payload: Value = match res.json::<Value>().await {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(error_json(StatusCode::BAD_GATEWAY, "omniroute_bad_response", "Omniroute returned a response that was not JSON."));
+        }
+    };
+    if !status.is_success() {
+        let upstream_message = payload
+            .pointer("/error/message")
+            .or_else(|| payload.get("message"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("The AI provider rejected the request.")
+            .chars()
+            .take(400)
+            .collect::<String>();
+        let friendly = match status.as_u16() {
+            401 | 403 => "Omniroute rejected the API key. Check the key in Settings → AI & Omniroute.".to_string(),
+            429 => "Omniroute is rate-limiting requests. Wait a moment and try again.".to_string(),
+            _ => upstream_message,
+        };
+        return Err(error_json(StatusCode::BAD_GATEWAY, "omniroute_error", friendly));
+    }
+
+    let content = match extract_ai_content(&payload) {
+        Ok(c) => c,
+        Err(e) => return Err(error_json(StatusCode::BAD_GATEWAY, "omniroute_empty", e)),
+    };
+    Ok(Json(json!({
+        "content": content,
+        "model": payload.get("model").and_then(|v| v.as_str()).unwrap_or(&model),
+        "usage": payload.get("usage").cloned().unwrap_or(Value::Null),
+    }))
+    .into_response())
+}
+
+// ----------------------------- accounts (website login) -----------------------------
+
+#[derive(Deserialize, Debug)]
+pub struct RegisterRequest {
+    #[serde(default)]
+    name: String,
+    email: String,
+    password: String,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct LoginRequest {
+    email: String,
+    password: String,
+}
+
+fn auth_error(err: AuthError) -> Response {
+    let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    error_json(status, err.code(), err.message())
+}
+
+fn session_token(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(COOKIE)?.to_str().ok()?;
+    raw.split(';').find_map(|part| {
+        let (name, value) = part.trim().split_once('=')?;
+        if name.trim() == SESSION_COOKIE {
+            Some(value.trim().to_string())
+        } else {
+            None
+        }
+    })
+}
+
+fn session_cookie(token: &str, headers: &HeaderMap) -> String {
+    let https = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("https"))
+        .unwrap_or(false);
+    let secure = if https { "; Secure" } else { "" };
+    format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{secure}", 60 * 24 * 60 * 60)
+}
+
+fn clear_cookie(headers: &HeaderMap) -> String {
+    let https = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("https"))
+        .unwrap_or(false);
+    format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{}", if https { "; Secure" } else { "" })
+}
+
+fn auth_payload(account: &Account) -> Value {
+    json!({
+        "authenticated": true,
+        "user": { "id": account.id, "name": account.name, "email": account.email },
+        "code": account.code,
+        "workspace": derive_workspace_id(&account.code),
+    })
+}
+
+fn with_session_cookie(payload: Value, token: &str, headers: &HeaderMap) -> Response {
+    let mut response = Json(payload).into_response();
+    if let Ok(value) = session_cookie(token, headers).parse() {
+        response.headers_mut().insert(SET_COOKIE, value);
+    }
+    response
+}
+
+/// Create an account and sign it in. Each account owns a workspace with its own sync code.
+pub async fn register(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<RegisterRequest>,
+) -> Response {
+    let account = match state.db.register(&req.name, &req.email, &req.password) {
+        Ok(a) => a,
+        Err(e) => return auth_error(e),
+    };
+    match state.db.create_session(&account.id) {
+        Ok(token) => with_session_cookie(auth_payload(&account), &token, &headers),
+        Err(e) => auth_error(e),
+    }
+}
+
+/// Sign in with email and password. Sets an HttpOnly session cookie.
+pub async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> Response {
+    let account = match state.db.login(&req.email, &req.password) {
+        Ok(a) => a,
+        Err(e) => return auth_error(e),
+    };
+    match state.db.create_session(&account.id) {
+        Ok(token) => with_session_cookie(auth_payload(&account), &token, &headers),
+        Err(e) => auth_error(e),
+    }
+}
+
+/// End the session and clear the cookie.
+pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(token) = session_token(&headers) {
+        let _ = state.db.delete_session(&token);
+    }
+    let mut response = Json(json!({ "ok": true })).into_response();
+    if let Ok(value) = clear_cookie(&headers).parse() {
+        response.headers_mut().insert(SET_COOKIE, value);
+    }
+    response
+}
+
+/// Who is signed in on this browser? The web app calls this on start-up.
+pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(token) = session_token(&headers) else {
+        return Json(json!({ "authenticated": false })).into_response();
+    };
+    match state.db.account_for_session(&token) {
+        Ok(Some(account)) => Json(auth_payload(&account)).into_response(),
+        Ok(None) => Json(json!({ "authenticated": false })).into_response(),
+        Err(e) => auth_error(e),
+    }
+}
+
+// ----------------------------- downloads -----------------------------
+
+fn download_kind(name: &str) -> &'static str {
+    let lower = name.to_lowercase();
+    if lower.ends_with(".apk") {
+        "android"
+    } else if lower.ends_with(".exe") || lower.ends_with(".msi") {
+        "windows"
+    } else {
+        "other"
+    }
+}
+
+fn parse_time_ms(value: &str) -> u64 {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .and_then(|t| u64::try_from(t.timestamp_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Turn the assets of a GitHub release into download items.
+/// The Android APK comes before Windows builds, and the installer comes before a portable build.
+fn github_release_items(release: &Value) -> Vec<Value> {
+    let updated = release
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .map(parse_time_ms)
+        .unwrap_or(0);
+    let mut items: Vec<Value> = Vec::new();
+    if let Some(assets) = release.get("assets").and_then(|v| v.as_array()) {
+        for asset in assets {
+            let Some(name) = asset.get("name").and_then(|v| v.as_str()) else { continue };
+            let kind = download_kind(name);
+            if kind == "other" || name.ends_with(".sig") || name.ends_with(".idsig") {
+                continue;
+            }
+            let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) else { continue };
+            items.push(json!({
+                "kind": kind,
+                "name": name,
+                "url": url,
+                "size": asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+                "updated": updated,
+                "source": "github",
+            }));
+        }
+    }
+    items.sort_by_key(|item| {
+        let kind_rank = if item["kind"].as_str() == Some("android") { 0 } else { 1 };
+        let name = item["name"].as_str().unwrap_or("").to_lowercase();
+        let installer_rank = if name.contains("setup") || name.contains("installer") || name.ends_with(".msi") { 0 } else { 1 };
+        (kind_rank, installer_rank)
+    });
+    items
+}
+
+/// Ask GitHub for the latest published release of `repo`. Returns `None` when offline or unpublished.
+async fn github_latest_release(state: &AppState) -> Option<Value> {
+    let url = format!("https://api.github.com/repos/{}/releases/latest", state.github_repo);
+    let token = std::env::var("KEYSTONE_GITHUB_TOKEN").unwrap_or_default();
+    let mut request = state
+        .http
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .timeout(Duration::from_secs(4));
+    if !token.trim().is_empty() {
+        request = request.bearer_auth(token.trim());
+    }
+    let response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response.json::<Value>().await.ok()
+}
+
+/// List app downloads: the latest GitHub release first, then any local files in the downloads folder.
+pub async fn downloads(State(state): State<AppState>) -> Json<Value> {
+    let mut local: Vec<Value> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&state.downloads_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name.ends_with(".sig") || name.ends_with(".idsig") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let updated = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            local.push(json!({
+                "kind": download_kind(&name),
+                "name": name,
+                "url": format!("/downloads/{}", name.replace(' ', "%20")),
+                "size": meta.len(),
+                "updated": updated,
+            }));
+        }
+    }
+    local.sort_by(|a, b| {
+        let ka = a["kind"].as_str() == Some("android");
+        let kb = b["kind"].as_str() == Some("android");
+        kb.cmp(&ka).then_with(|| b["updated"].as_u64().cmp(&a["updated"].as_u64()))
+    });
+
+    let mut items: Vec<Value> = Vec::new();
+    let mut remote_android = false;
+    let mut remote_windows = false;
+    if !state.github_repo.is_empty() {
+        if let Some(release) = github_latest_release(&state).await {
+            for item in github_release_items(&release) {
+                match item["kind"].as_str() {
+                    Some("android") => remote_android = true,
+                    Some("windows") => remote_windows = true,
+                    _ => {}
+                }
+                items.push(item);
+            }
+        }
+    }
+    // Local files fill any kind the latest release does not have. Offline, they are the only source.
+    for item in local {
+        match item["kind"].as_str() {
+            Some("android") if remote_android => {}
+            Some("windows") if remote_windows => {}
+            _ => items.push(item),
+        }
+    }
+
+    let releases_url = match std::env::var("KEYSTONE_RELEASES_URL") {
+        Ok(url) if !url.trim().is_empty() => url,
+        _ if !state.github_repo.is_empty() => format!("https://github.com/{}/releases", state.github_repo),
+        _ => String::new(),
+    };
+    Json(json!({
+        "items": items,
+        "releasesUrl": releases_url,
+        "version": keystone_core::VERSION,
+    }))
+}
+
+/// Serve one file from the downloads folder with the right content type.
+pub async fn download_file(Path(file): Path<String>, State(state): State<AppState>) -> Response {
+    if file.is_empty()
+        || file.contains('/')
+        || file.contains('\\')
+        || file.contains("..")
+        || file.starts_with('.')
+    {
+        return error_json(StatusCode::BAD_REQUEST, "invalid_file", "That download name is not allowed.");
+    }
+    let path = state.downloads_dir.join(&file);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return error_json(StatusCode::NOT_FOUND, "not_found", "That download is not available. Build the app first.");
+    };
+    let lower = file.to_lowercase();
+    let content_type = if lower.ends_with(".apk") {
+        "application/vnd.android.package-archive"
+    } else if lower.ends_with(".exe") || lower.ends_with(".msi") {
+        "application/octet-stream"
+    } else {
+        "application/octet-stream"
+    };
+    let mut response = Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, content_type)
+        .header(CONTENT_DISPOSITION, format!("attachment; filename=\"{}\"", file.replace('"', "")))
+        .header(CACHE_CONTROL, "no-cache")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", "Could not send the file."));
+    response.headers_mut().insert("x-content-type-options", "nosniff".parse().unwrap());
+    response
+}
+
+// ----------------------------- website + web app -----------------------------
+
+async fn serve_file_html(path: PathBuf) -> Response {
+    match std::fs::read(&path) {
+        Ok(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(CACHE_CONTROL, "no-cache")
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "read_failed", "Could not read the page.")),
+        Err(_) => error_json(
+            StatusCode::NOT_FOUND,
+            "not_built",
+            "The web app is not built yet. Run `npm run build` (or `npm run setup`), then reload.",
+        ),
+    }
+}
+
+/// Public welcome page at `/` (falls back to the app shell if no landing page was built).
+async fn landing(web_dir: PathBuf) -> Response {
+    let landing = web_dir.join("landing.html");
+    if landing.is_file() {
+        serve_file_html(landing).await
+    } else {
+        serve_file_html(web_dir.join("index.html")).await
+    }
+}
+
+/// API-only router (health, accounts, sync, AI proxy, P2P relay) with CORS and compression.
+///
+/// Used by the standalone server (which adds the website and web app) and by the
+/// Tauri desktop app, which runs these services in-process and loads the web
+/// client from bundled assets.
+pub fn api_router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/auth/register", post(register))
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/logout", post(logout))
+        .route("/api/auth/me", get(me))
+        .route("/api/downloads", get(downloads))
+        .route("/downloads/{file}", get(download_file))
+        .route("/api/sync", post(sync))
+        .route("/api/ai/chat", post(ai_chat))
+        .route("/api/ws/{workspace}", get(ws_handler))
+        .with_state(state)
+        .layer(CompressionLayer::new())
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+                .allow_headers(Any),
+        )
+}
+
+/// Serve one built file (JS, CSS, WASM, fonts, icons) with the right content type.
+async fn serve_asset(path: PathBuf) -> Response {
+    let Ok(bytes) = std::fs::read(&path) else {
+        return error_json(StatusCode::NOT_FOUND, "not_found", "File not found.");
+    };
+    let lower = path.to_string_lossy().to_lowercase();
+    let content_type = if lower.ends_with(".js") {
+        "text/javascript; charset=utf-8"
+    } else if lower.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if lower.ends_with(".wasm") {
+        "application/wasm"
+    } else if lower.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else if lower.ends_with(".json") {
+        "application/json"
+    } else if lower.ends_with(".webmanifest") {
+        "application/manifest+json"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".ico") {
+        "image/x-icon"
+    } else if lower.ends_with(".woff2") {
+        "font/woff2"
+    } else if lower.ends_with(".woff") {
+        "font/woff"
+    } else if lower.ends_with(".apk") {
+        "application/vnd.android.package-archive"
+    } else {
+        "application/octet-stream"
+    };
+    let cache = if lower.contains("/assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, content_type)
+        .header(CACHE_CONTROL, cache)
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "read_failed", "Could not send the file."))
+}
+
+/// Serve the web app under `/app/`: real built files first, then the app shell for any route.
+async fn app_serve(web_dir: PathBuf, requested: Option<axum::extract::Path<String>>) -> Response {
+    let rel = requested.map(|p| p.0).unwrap_or_default();
+    let safe = !rel.is_empty()
+        && !rel.contains("..")
+        && !rel.starts_with('/')
+        && rel.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '%'));
+    if safe {
+        let file = web_dir.join(&rel);
+        if file.is_file() {
+            return serve_asset(file).await;
+        }
+    }
+    serve_file_html(web_dir.join("index.html")).await
+}
+
+/// Build the complete application router: welcome website at `/`, web app at `/app/`,
+/// downloads at `/downloads/`, and the API under `/api/`.
+pub fn build_router(state: AppState) -> Router {
+    let web_dir = state.web_dir.clone();
+    let index = web_dir.join("index.html");
+    let make_handler = || {
+        let dir = web_dir.clone();
+        move |path: Option<axum::extract::Path<String>>| {
+            let dir = dir.clone();
+            async move { app_serve(dir, path).await }
+        }
+    };
+    let root_files = ServeDir::new(&web_dir).not_found_service(ServeFile::new(index));
+    let landing_dir = web_dir.clone();
+    api_router(state)
+        .route(
+            "/",
+            get(move || {
+                let dir = landing_dir.clone();
+                async move { landing(dir).await }
+            }),
+        )
+        .route("/app", get(make_handler()))
+        .route("/app/", get(make_handler()))
+        .route("/app/{*path}", get(make_handler()))
+        .fallback_service(root_files)
+        .layer(TraceLayer::new_for_http())
+}

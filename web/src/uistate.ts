@@ -1,0 +1,261 @@
+import type {
+  AccountState, AiSettings, Card, CardType, ChatMsg, GeneratedCard, NoteLinks, OnboardingInput, P2PStatus, Priority,
+  Profile, Route, ScienceRoute, Tier, VaultPlan,
+} from './types';
+
+export interface OnboardingDraft extends OnboardingInput {
+  step: 1 | 2 | 3;
+  search: string;
+  category: string;
+  editing: boolean;
+  error: string;
+  saving: boolean;
+}
+
+export interface StudyState {
+  queue: Card[];
+  index: number;
+  revealed: boolean;
+  logIds: { logId: string; cardId: string }[];
+  modeLabel: string;
+  deckId?: string;
+  subjectId?: string;
+  startedAt: number;
+  ratings: number[];
+  done: boolean;
+  previews: { rating: number; label: string; due_at: number }[];
+  ai: { loading: boolean; text: string; error: string } | null;
+}
+
+export interface NoteDraft {
+  id: string;
+  title: string;
+  body: string;
+  folder: string;
+  tags: string;
+  dirty: boolean;
+  saveState: 'saved' | 'saving' | 'unsaved' | 'error';
+}
+
+export interface SyncDraft {
+  serverUrl: string;
+  code: string;
+  autoSync: boolean;
+  p2pServerUrl: string;
+  p2pCode: string;
+  /** First connection on this device: replace the local starter copy, or merge both workspaces. */
+  joinMode: 'replace' | 'merge';
+}
+
+export interface P2PUi {
+  status: P2PStatus;
+  message: string;
+  peers: number;
+  active: boolean;
+}
+
+export interface AiCardsDraft {
+  subjectId: string;
+  deckId: string;
+  topic: string;
+  notes: string;
+  count: number;
+  style: 'mixed' | 'basic' | 'cloze';
+  loading: boolean;
+  error: string;
+  cards: GeneratedCard[];
+}
+
+export interface TaskDraft {
+  id?: string;
+  title: string;
+  subject_id: string;
+  due_date: string;
+  priority: Priority;
+  estimate_minutes: number;
+  paper_id: string;
+  topic_id: string;
+  subtopic_id: string;
+}
+
+export interface CardDraft {
+  id?: string;
+  deck_id: string;
+  card_type: CardType;
+  front: string;
+  back: string;
+  explanation: string;
+  tags: string;
+  /** Optional context line shown in the card modal (for example a subtopic). */
+  context?: string;
+}
+
+export interface DeckDraft {
+  id?: string;
+  title: string;
+  subject_id: string;
+  description: string;
+}
+
+export interface Toast {
+  id: string;
+  message: string;
+  kind: 'success' | 'error' | 'info';
+}
+
+export type PomodoroMode = 'focus' | 'short' | 'long';
+
+export interface FocusState {
+  mode: PomodoroMode;
+  total: number;
+  remaining: number;
+  running: boolean;
+  /** Completed focus blocks in the current Pomodoro cycle. */
+  round: number;
+  /** Wall-clock deadline (ms) while running, so background tabs and locked phones stay accurate. */
+  endsAt?: number | null;
+}
+
+export interface PomodoroConfig {
+  focusMin: number;
+  shortMin: number;
+  longMin: number;
+  /** Focus rounds before a long break. */
+  rounds: number;
+  autoStartBreaks: boolean;
+  autoStartFocus: boolean;
+}
+
+export type SelfMark = 'full' | 'partial' | 'none';
+
+export interface PaperAttempt {
+  /** Question ids in this practice set, in order. */
+  ids: string[];
+  index: number;
+  /** Self-marked results by question id. */
+  marks: Record<string, SelfMark>;
+  /** True when the mark scheme is visible for the current question. */
+  revealed: boolean;
+  startedAt: number;
+  /** Seconds spent on the current question when it was marked. */
+  seconds: Record<string, number>;
+}
+
+export type SyncTab = 'server' | 'p2p' | 'offline';
+
+export interface VaultResult {
+  mode: 'folder' | 'native' | 'import' | 'export';
+  name?: string;
+  plan?: VaultPlan;
+  message: string;
+  error?: boolean;
+}
+
+export type ModalKind =
+  | 'settings'
+  | 'sync'
+  | 'vault'
+  | 'card'
+  | 'deck'
+  | 'ai-cards'
+  | 'import-tsv'
+  | 'task'
+  | 'subject'
+  | 'palette'
+  | 'menu'
+  | 'confirm-reset';
+
+export interface UIState {
+  route: Route;
+  onboarding: OnboardingDraft | null;
+  modal: ModalKind | null;
+  settingsTab: 'profile' | 'ai' | 'data' | 'about';
+  syncTab: SyncTab;
+  subjectModalId: string | null;
+  syncDraft: SyncDraft;
+  p2p: P2PUi;
+  cloudStatus: 'offline' | 'syncing' | 'synced' | 'error';
+  cloudMessage: string;
+  aiSettings: AiSettings;
+  aiTest: { loading: boolean; ok: boolean | null; message: string };
+  aiCards: AiCardsDraft | null;
+  cardDraft: CardDraft | null;
+  deckDraft: DeckDraft | null;
+  taskDraft: TaskDraft | null;
+  importDeckId: string;
+  importText: string;
+  importError: string;
+  subjectSearch: string;
+  subjectCategory: string;
+  recallSearch: string;
+  recallSubject: string;
+  recallLimit: number;
+  notes: {
+    selectedId: string | null;
+    search: string;
+    mode: 'live' | 'source';
+    draft: NoteDraft | null;
+    tagFilter: string;
+    /** 'all' or a subject id for the vault rail. */
+    subjectFilter: string;
+    /** Index of the Markdown block open for editing in live mode. */
+    editingBlock: number | null;
+  };
+  studyHub: { picker: 'tasks' | 'subjects'; quickTitle: string; quickSubject: string; quickSubtopic: string };
+  subjectPage: {
+    id: string | null;
+    tab: 'rag' | 'organisers' | 'flashcards' | 'papers' | 'notes';
+    openTopicId: string | null;
+    focusTopicId: string | null;
+    focusSubtopicId: string | null;
+  };
+  tasks: { filter: 'today' | 'upcoming' | 'open' | 'done'; subject: string };
+  tutor: { subjectId: string; messages: ChatMsg[]; loading: boolean; error: string; input: string; useKnowledge: boolean };
+  paletteQuery: string;
+  study: StudyState | null;
+  focus: FocusState;
+  pomodoro: PomodoroConfig;
+  rag: { subjectId: string; filter: 'all' | 'red' | 'amber' | 'green' | 'untested'; openTopic: string | null };
+  knowledge: { subjectId: string; query: string; openId: string | null; tab: 'organisers' | 'techniques' | 'boards' };
+  papers: {
+    subjectId: string;
+    paper: string;
+    topic: string;
+    tier: 'all' | 'foundation' | 'higher';
+    openId: string | null;
+    revealed: Record<string, boolean>;
+    results: Record<string, SelfMark>;
+    attempt: PaperAttempt | null;
+    answer: string;
+  };
+  timetable: { weekOffset: number };
+  account: AccountState | null;
+  vaultResult: VaultResult | null;
+  toasts: Toast[];
+  showAiKey: boolean;
+  confirmText: string;
+  updateCheck: { loading: boolean; message: string; ok: boolean | null };
+  importErrorSettings: string;
+  noteLinks: NoteLinks | null;
+  handoffMessage: string;
+}
+
+export function profileToDraft(profile: Profile | null, editing: boolean): OnboardingDraft {
+  return {
+    step: 1,
+    name: profile?.name || '',
+    year_group: profile?.year_group || 'Year 11',
+    exam_date: profile?.exam_date || '2027-05-17',
+    maths_tier: (profile?.maths_tier || 'higher') as Tier,
+    science_route: (profile?.science_route || 'combined') as ScienceRoute,
+    science_tier: (profile?.science_tier || 'foundation') as Tier,
+    english_lit: profile ? profile.english_lit : true,
+    options: profile ? [...profile.options] : [],
+    daily_goal: profile?.daily_goal,
+    search: '',
+    category: 'all',
+    editing,
+    error: '',
+    saving: false,
+  };
+}

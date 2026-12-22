@@ -1,0 +1,233 @@
+# Running Keystone: server, website, AI and updates
+
+This guide explains how to build, start, update and check every part of Keystone
+on your own computer or a server. Keystone has no school-specific settings; the
+same build works for any school.
+
+## 1. What runs
+
+| Service | What it does | Default address |
+| --- | --- | --- |
+| Keystone server (`keystone serve`) | Serves the public website (`/`), the web app (`/app/`), download files, the sync API, accounts and SQLite database, the P2P relay and the AI proxy | `http://localhost:3000` |
+| Omniroute (AI helper) | OpenAI-compatible endpoint for the AI tutor, card generator and explanations | `http://localhost:20128/v1` |
+| Web app (PWA) | Works offline in the browser after the first visit; syncs with the server when online | `/app/` |
+
+The website, web app, sync server and AI proxy are all hosted by one Keystone
+process. The only extra service is Omniroute (or another OpenAI-compatible
+endpoint) for AI answers. Everything except AI works without it.
+
+## 2. First-time setup
+
+Requirements: **Node.js 20+** and **Rust**. On Windows run these commands in
+Git Bash.
+
+```bash
+# Only if Rust is not installed: installs Rust inside .toolchain/ (no admin rights)
+bash scripts/install-rust.sh
+
+npm run setup        # installs web packages, builds WASM engine, web app and release server
+```
+
+`scripts/setup.sh` creates `.env` from `.env.example` when missing. Edit `.env`
+to change the port, data folder, downloads folder or Omniroute settings.
+
+## 3. Start everything
+
+```bash
+npm start              # or: bash scripts/start.sh
+npm start -- --no-ai   # server only, without trying to start Omniroute
+```
+
+`scripts/start.sh`:
+
+1. Checks that the build exists.
+2. Checks whether an AI endpoint already answers on `OMNIROUTE_BASE_URL`. If not,
+   it starts `npx --yes omniroute` in the background and logs it to
+   `.keystone-data/omniroute.log`.
+3. Starts the Keystone server in the foreground. Press Ctrl+C to stop it (the
+   helper it started is stopped too).
+4. If Keystone is already running on the port, it tells you and exits instead of
+   failing with a port error.
+
+Open the website at `http://localhost:3000`, the app at
+`http://localhost:3000/app/`, and the server health check at
+`http://localhost:3000/api/health`.
+
+To use AI, put `OMNIROUTE_API_KEY` in `.env` (server-wide) or paste a key in the
+app under **Settings → AI & Omniroute**. Any OpenAI-compatible endpoint works:
+set `OMNIROUTE_BASE_URL` to its `/v1` root.
+
+## 4. Version system
+
+Every build gets a new patch version: **+0.01** per build.
+
+```
+0.1.0 -> 0.1.1 -> 0.1.2 -> 0.1.3 ...
+```
+
+`scripts/version.mjs` is the single tool that changes the version:
+
+```bash
+node scripts/version.mjs --show        # print the current version
+node scripts/version.mjs --bump        # +0.01, writes every file
+node scripts/version.mjs --set 0.2.0   # set an exact version (release tags)
+node scripts/version.mjs --sync        # copy package.json version to every file
+```
+
+Files kept in sync: `package.json`, `web/package.json`,
+`apps/keystone-app/package.json`, `Cargo.toml` (workspace version),
+`apps/keystone-app/src-tauri/Cargo.toml`, `apps/keystone-app/src-tauri/tauri.conf.json`,
+`Cargo.lock` (keystone-core, keystone-server, keystone-wasm),
+`apps/keystone-app/src-tauri/Cargo.lock` and the fallback in `web/src/app.ts`.
+
+Every build script bumps once:
+
+| Command | What it does |
+| --- | --- |
+| `npm run build` (`scripts/build.sh`) | bumps version, rebuilds WASM, web app and release server |
+| `npm run setup` (`scripts/setup.sh`) | bumps version, same build |
+| `npm run build:desktop` | bumps version, builds Windows installer |
+| `npm run build:android` | bumps version, builds APK and copies it to `downloads/Keystone-<version>-android.apk` |
+| `npm run update` | pulls, bumps version, rebuilds, restarts server |
+
+Set `KEYSTONE_SKIP_VERSION_BUMP=1` to rebuild without a bump. Set
+`KEYSTONE_NO_BUMP=1` with `npm run build` for the same effect.
+
+**Where to see the version:**
+
+- `GET /api/health` returns `{"status":"ok","version":"0.1.1",...}`.
+- The website footer shows `Keystone vX.Y.Z` from `/api/downloads`.
+- The app's **Settings → Data & updates** shows the app version (WASM engine) and
+  the server version side by side, plus a **Check now** button.
+- When the app and server versions differ at startup, the app shows a notice:
+  reload the page for a newer server, or update the server if it is older.
+- `keystone --version` prints the CLI/server version.
+
+## 5. Automatic update and restart
+
+```bash
+npm run update                      # Git Bash / macOS / Linux
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\update.ps1   # Windows PowerShell
+```
+
+Both scripts do the same:
+
+1. **Pull** the latest code when the folder is a git clone
+   (`git pull --ff-only`). In a folder with no `.git`, they print that there is
+   nothing to pull and rebuild the folder instead.
+2. **Bump** the version by +0.01.
+3. **Rebuild** web dependencies, WASM engine, web app and the release server.
+4. **Restart** the running server automatically. The server writes its process id
+   to `.keystone-data/keystone.pid`. The update script stops that process and
+   starts the new binary in the background, logging to `.keystone-data/server.log`.
+5. **Verify** the update by calling `/api/health`, printing the live version and
+   warning if it differs from the rebuilt version.
+
+The server is restarted only if it was started with `npm start`, `start.sh` or
+`update.sh` on this machine. To update a server on another machine, run the same
+script there; to update Docker, rebuild the image and recreate the container.
+
+After the update, reload the website and app in the browser. If the web app was
+installed as a PWA, the service worker picks up the new files on the next online
+visit; **Settings → Data & updates → Check offline files** forces a check.
+
+## 6. GitHub and the release workflow
+
+The project is public at <https://github.com/victorfaiers/keystone>. This folder is a
+clone of that repository, so `npm run update` pulls the latest code with git.
+
+1. **Publish new Windows and Android builds:** push a version tag, for example
+   `git tag v0.1.4 && git push origin v0.1.4`. The `Release Keystone` workflow
+   (`.github/workflows/release.yml`) sets the version from the tag
+   (`scripts/version.mjs --set 0.1.4`), runs the Rust tests, content check and browser
+   tests, builds the website + server archive, the Windows installer and the Android
+   APK, and publishes them on the GitHub Releases page for that tag.
+2. **The download page updates itself:** `/api/downloads` asks GitHub for the latest
+   release of `KEYSTONE_GITHUB_REPO` (default `victorfaiers/keystone`) and lists its
+   Android and Windows files. The welcome page cards always link to the newest
+   release, so no file copies are needed after a release.
+3. **Optional:** add `KEYSTONE_KEYSTORE_BASE64`, `KEYSTONE_KEYSTORE_PASSWORD` and
+   `KEYSTONE_KEY_PASSWORD` repository secrets to sign APKs with your own key; without
+   them the workflow signs with a temporary key. Set `KEYSTONE_GITHUB_TOKEN` for a
+   private repository or a higher GitHub API rate limit.
+
+For a manual update without git, run `npm run update` in the folder: it skips the
+pull, bumps the version, rebuilds and restarts the server. With git, it pulls first.
+If GitHub cannot be reached, the download page falls back to files in `downloads/`.
+
+## 7. Environment settings (`.env`)
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `KEYSTONE_PORT` | `3000` | Port for the website, app and API |
+| `KEYSTONE_HOST` | `0.0.0.0` | Interface the server binds to |
+| `KEYSTONE_DATA_DIR` | `.keystone-data` | SQLite database, PID file and server log |
+| `KEYSTONE_WEB_DIR` | `web/dist` | Built website and web app |
+| `KEYSTONE_DOWNLOADS_DIR` | `downloads` | Local build files offered as a fallback |
+| `KEYSTONE_GITHUB_REPO` | `victorfaiers/keystone` | Repository whose latest release supplies the download cards |
+| `KEYSTONE_GITHUB_TOKEN` | empty | Token for a private repository or higher GitHub API limits |
+| `KEYSTONE_RELEASES_URL` | empty | Overrides the Releases link (default: the repository's Releases page) |
+| `OMNIROUTE_BASE_URL` | `http://localhost:20128/v1` | OpenAI-compatible endpoint root |
+| `OMNIROUTE_API_KEY` | empty | Server-wide AI key |
+| `OMNIROUTE_MODEL` | `auto` | Model name sent to the endpoint |
+| `OMNIROUTE_TIMEOUT_SECONDS` | `60` | AI request timeout |
+
+Never commit `.env`: it can contain your AI key.
+
+## 8. Updating the Windows and Android apps
+
+```bash
+npm run build:desktop    # bumps version, needs Rust + Tauri desktop prerequisites
+npm run build:android    # bumps version, needs Android SDK/NDK + Java 17 + Rust Android targets
+```
+
+The Android script copies the new APK to
+`downloads/Keystone-<version>-android.apk` for local use. The Windows installer is
+written under `apps/keystone-app/src-tauri/target/release/bundle/`. To publish new
+builds to everyone, commit your changes and push a version tag such as
+`git tag v0.1.4 && git push origin v0.1.4`; the release workflow builds both packages
+and the website shows them from GitHub Releases automatically. Local files stay
+available when GitHub cannot be reached.
+
+## 9. Checks
+
+```bash
+npm run check:content     # RAG, knowledge organiser, question and link checks
+npm run typecheck         # TypeScript check for the web client
+npm test                  # Rust tests, typecheck, content check, web build and browser tests (when Playwright is installed)
+```
+
+The browser tests (`scripts/e2e-browser.mjs`) start their own temporary server
+when a server binary exists. Install Playwright with
+`npm install --no-save --no-package-lock playwright` and
+`npx playwright install chromium`.
+
+## 10. Study content and exam boards
+
+- Core and timetable subjects: `web/src/data/rag.ts`, `rag-more.ts`, `ko*.ts`,
+  `papers*.ts`, `paperSubjects.ts`.
+- Option subjects (37): compact specs in `option-languages.ts`,
+  `option-humanities.ts`, `option-enterprise.ts`, `option-arts.ts`,
+  `option-performance-tech.ts` and `option-sport-nats.ts`, expanded by
+  `optionKit.ts` and collected in `optionSubjects.ts`.
+- Every subject records its exam board and specification (AQA, Edexcel, OCR or
+  Eduqas) on its RAG sheet; the Knowledge → Exam boards tab lists them for the
+  student's timetable and profile subjects.
+- Current content totals: 48 subjects, 1,598 RAG subtopics, 281 topics, 281
+  knowledge organisers, 482 practice questions and 56 official paper links.
+- To add or edit a subject: change the data file, run
+  `npm run check:content`, then `npm run build` or `npm start`.
+
+## 11. Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| `cargo` not found | Run `bash scripts/install-rust.sh`, then open a new terminal or let `setup.sh` use `.toolchain/cargo/bin` |
+| Port 3000 already in use | Set another `KEYSTONE_PORT` in `.env`, or stop the old server with the PID in `.keystone-data/keystone.pid` |
+| `The website and web app are not built yet` | Run `npm run setup` |
+| Server did not answer after update | Read `.keystone-data/server.log`, then run `npm start` |
+| AI says Omniroute is not connected | Add `OMNIROUTE_API_KEY` in `.env` or in Settings, and check `OMNIROUTE_BASE_URL` |
+| Version did not change | Run `node scripts/version.mjs --show`; builds bump only when `KEYSTONE_SKIP_VERSION_BUMP` is not `1` |

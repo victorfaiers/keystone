@@ -1,0 +1,354 @@
+//! Keystone native command line: serve, Obsidian vault sync, handoff bundles.
+
+use clap::{Args, Parser, Subcommand};
+use keystone_core::sync::{export_bundle_json, import_bundle_json, records_from_workspace, merge_records};
+use keystone_core::{plan_vault_sync, VaultFile, VaultPlan, Workspace};
+use keystone_server::{build_router, http_sync, AiConfig, AppState};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser, Debug)]
+#[command(name = "keystone", version, about = "Keystone: offline-first GCSE study app, sync server and Obsidian vault bridge")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Run the web app, sync API, P2P relay and AI proxy.
+    Serve(ServeArgs),
+    /// Two-way sync an Obsidian vault folder with a Keystone workspace (and optionally a sync server).
+    VaultSync(VaultSyncArgs),
+    /// Create or merge offline handoff bundles.
+    Bundle(BundleArgs),
+}
+
+#[derive(Args, Debug, Clone)]
+struct ServeArgs {
+    /// Port to listen on.
+    #[arg(long, env = "KEYSTONE_PORT", default_value_t = 3000)]
+    port: u16,
+    /// Interface to bind.
+    #[arg(long, env = "KEYSTONE_HOST", default_value = "0.0.0.0")]
+    host: String,
+    /// Directory for persisted sync workspaces.
+    #[arg(long, env = "KEYSTONE_DATA_DIR", default_value = ".keystone-data")]
+    data_dir: PathBuf,
+    /// Built web client directory.
+    #[arg(long, env = "KEYSTONE_WEB_DIR", default_value = "web/dist")]
+    web_dir: PathBuf,
+    /// Folder holding app builds offered on the download page (Android APK, Windows installer).
+    #[arg(long, env = "KEYSTONE_DOWNLOADS_DIR", default_value = "downloads")]
+    downloads_dir: PathBuf,
+    /// GitHub repository (owner/name) whose latest release supplies the Android and Windows downloads.
+    #[arg(long, env = "KEYSTONE_GITHUB_REPO", default_value = "victorfaiers/keystone")]
+    github_repo: String,
+}
+
+#[derive(Args, Debug)]
+struct VaultSyncArgs {
+    /// Obsidian vault folder (Markdown files are read and written).
+    #[arg(long, env = "KEYSTONE_VAULT_DIR")]
+    vault: PathBuf,
+    /// Local state file. Created if missing. Raw workspace exports are accepted.
+    #[arg(long, default_value = ".keystone-vault-state.json")]
+    state: PathBuf,
+    /// Keystone server URL, e.g. http://localhost:3000. Requires --code.
+    #[arg(long, env = "KEYSTONE_SERVER_URL")]
+    server: Option<String>,
+    /// Sync code shared with your devices. Requires --server.
+    #[arg(long, env = "KEYSTONE_SYNC_CODE")]
+    code: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct BundleArgs {
+    #[command(subcommand)]
+    action: BundleAction,
+}
+
+#[derive(Subcommand, Debug)]
+enum BundleAction {
+    /// Write the workspace to a .keystone handoff file.
+    Export {
+        #[arg(long)]
+        state: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Merge a .keystone handoff file into a workspace state file.
+    Import {
+        #[arg(long)]
+        state: PathBuf,
+        #[arg(long)]
+        bundle: PathBuf,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct CliState {
+    #[serde(default)]
+    cursor: u64,
+    workspace: Workspace,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn load_dotenv() {
+    let Ok(text) = fs::read_to_string(".env") else { return };
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim();
+            let value = value.trim().trim_matches('"').trim_matches('\'');
+            if !key.is_empty() && std::env::var_os(key).is_none() {
+                std::env::set_var(key, value);
+            }
+        }
+    }
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key).ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| default.to_string())
+}
+
+fn load_cli_state(path: &Path, now: u64) -> Result<CliState, String> {
+    if !path.exists() {
+        return Ok(CliState { cursor: 0, workspace: Workspace::new("vault-cli", now) });
+    }
+    let text = fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
+    let mut state: CliState = if value.get("workspace").is_some() && value.get("cursor").is_some() {
+        serde_json::from_value(value).map_err(|e| format!("Could not read CLI state: {e}"))?
+    } else {
+        let workspace: Workspace = serde_json::from_value(value).map_err(|e| format!("Could not read workspace state: {e}"))?;
+        CliState { cursor: 0, workspace }
+    };
+    state.workspace.ensure_device("vault-cli", now);
+    Ok(state)
+}
+
+fn save_cli_state(path: &Path, state: &CliState) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension("tmp");
+    let bytes = serde_json::to_vec(state).map_err(|e| format!("Could not encode state: {e}"))?;
+    fs::write(&tmp, bytes).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, path).map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+    Ok(())
+}
+
+fn collect_vault_files(root: &Path) -> Result<Vec<VaultFile>, String> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<VaultFile>) -> Result<(), String> {
+        let entries = fs::read_dir(dir).map_err(|e| format!("Could not read {}: {e}", dir.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name == "node_modules" || name == "target" {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                walk(&path, root, out)?;
+            } else if meta.is_file() && name.to_lowercase().ends_with(".md") {
+                let Ok(rel) = path.strip_prefix(root) else { continue };
+                let rel_str = rel.components().filter_map(|c| c.as_os_str().to_str()).collect::<Vec<_>>().join("/");
+                let Ok(content) = fs::read_to_string(&path) else { continue };
+                let mtime_ms = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+                out.push(VaultFile { path: rel_str, content, mtime_ms });
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out)?;
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+fn safe_vault_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let mut path = root.to_path_buf();
+    for part in rel.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(format!("Unsafe vault path: {rel}"));
+        }
+        let candidate = Path::new(part);
+        if candidate.components().any(|c| !matches!(c, Component::Normal(_))) {
+            return Err(format!("Unsafe vault path: {rel}"));
+        }
+        path.push(part);
+    }
+    Ok(path)
+}
+
+fn apply_vault_plan(root: &Path, plan: &VaultPlan) -> Result<(), String> {
+    for rel in &plan.remove_paths {
+        let path = safe_vault_path(root, rel)?;
+        if path.exists() {
+            fs::remove_file(&path).map_err(|e| format!("Could not remove {}: {e}", path.display()))?;
+        }
+    }
+    for write in &plan.writes {
+        let path = safe_vault_path(root, &write.path)?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+        }
+        fs::write(&path, &write.content).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+async fn run_vault_sync(args: VaultSyncArgs) -> Result<(), String> {
+    if !args.vault.is_dir() {
+        return Err(format!("Vault folder not found: {}", args.vault.display()));
+    }
+    let cloud = match (args.server.as_deref().map(str::trim), args.code.as_deref().map(str::trim)) {
+        (Some(server), Some(code)) if !server.is_empty() && !code.is_empty() => Some((server.to_string(), code.to_string())),
+        (None, None) | (Some(""), None) | (None, Some("")) => None,
+        _ => return Err("Pass both --server and --code to sync with a Keystone server.".into()),
+    };
+    let now = now_ms();
+    let mut state = load_cli_state(&args.state, now)?;
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+
+    if let Some((server, code)) = &cloud {
+        let pulled = http_sync(&client, server, code, state.cursor, Vec::new()).await?;
+        let summary = merge_records(&mut state.workspace, &pulled.records);
+        state.cursor = pulled.cursor;
+        println!("Cloud pull: {} record(s) received, {} applied.", pulled.records.len(), summary.applied);
+    }
+
+    let files = collect_vault_files(&args.vault)?;
+    let plan = plan_vault_sync(&mut state.workspace, &files, now);
+    apply_vault_plan(&args.vault, &plan)?;
+    println!(
+        "Vault sync: {} imported, {} exported, {} unchanged, {} removed.",
+        plan.imported.len(),
+        plan.exported.len(),
+        plan.unchanged,
+        plan.remove_paths.len()
+    );
+    for item in &plan.imported {
+        println!("  imported  {} ({})", item.path, item.reason);
+    }
+    for item in &plan.exported {
+        println!("  exported  {} ({})", item.path, item.reason);
+    }
+    for conflict in &plan.conflicts {
+        println!("  note      {conflict}");
+    }
+
+    if let Some((server, code)) = &cloud {
+        let records = records_from_workspace(&state.workspace);
+        let pushed = http_sync(&client, server, code, state.cursor, records).await?;
+        let summary = merge_records(&mut state.workspace, &pushed.records);
+        state.cursor = pushed.cursor;
+        println!("Cloud push: server applied {}, pulled {} newer record(s).", pushed.applied, summary.applied);
+    }
+    save_cli_state(&args.state, &state)?;
+    println!("State saved to {}.", args.state.display());
+    Ok(())
+}
+
+fn run_bundle(args: BundleArgs) -> Result<(), String> {
+    let now = now_ms();
+    match args.action {
+        BundleAction::Export { state, out } => {
+            let cli_state = load_cli_state(&state, now)?;
+            let json = export_bundle_json(&cli_state.workspace, now)?;
+            if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+            }
+            fs::write(&out, json).map_err(|e| format!("Could not write {}: {e}", out.display()))?;
+            println!("Wrote handoff bundle to {}.", out.display());
+        }
+        BundleAction::Import { state, bundle } => {
+            let mut cli_state = load_cli_state(&state, now)?;
+            let text = fs::read_to_string(&bundle).map_err(|e| format!("Could not read {}: {e}", bundle.display()))?;
+            let summary = import_bundle_json(&mut cli_state.workspace, &text)?;
+            save_cli_state(&state, &cli_state)?;
+            println!("Merged {} record(s): {} applied, {} already up to date.", summary.received, summary.applied, summary.ignored);
+        }
+    }
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+}
+
+async fn run_serve(args: ServeArgs) -> Result<(), String> {
+    let ai = AiConfig::new(
+        env_or("OMNIROUTE_BASE_URL", "http://localhost:20128/v1"),
+        env_or("OMNIROUTE_API_KEY", ""),
+        env_or("OMNIROUTE_MODEL", "auto"),
+        env_or("OMNIROUTE_TIMEOUT_SECONDS", "60").parse::<u64>().unwrap_or(60),
+    );
+    let state = AppState::new(&args.data_dir, &args.web_dir, ai.clone())
+        .with_downloads(&args.downloads_dir)
+        .with_github_repo(&args.github_repo);
+    let app = build_router(state);
+    let addr = format!("{}:{}", args.host, args.port);
+    let listener = tokio::net::TcpListener::bind(&addr).await.map_err(|e| format!("Could not bind {addr}: {e}"))?;
+    // PID file so scripts/update.sh can find and restart this server automatically.
+    let pid_path = args.data_dir.join("keystone.pid");
+    let _ = std::fs::create_dir_all(&args.data_dir);
+    let _ = std::fs::write(&pid_path, std::process::id().to_string());
+    println!("Keystone v{}", keystone_core::VERSION);
+    println!("  App + API : http://localhost:{}", args.port);
+    println!("  Web dir   : {}", args.web_dir.display());
+    println!("  Data dir  : {} (database: keystone.db)", args.data_dir.display());
+    println!("  Downloads : {}", args.downloads_dir.display());
+    println!("  Releases  : {}", if args.github_repo.trim().is_empty() { "local files only".to_string() } else { format!("https://github.com/{}/releases", args.github_repo.trim()) });
+    println!("  AI proxy  : {} (model {}, key {})", ai.base_url, ai.model, if ai.configured() { "configured" } else { "not set" });
+    axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await.map_err(|e| format!("Server error: {e}"))?;
+    let _ = std::fs::remove_file(&pid_path);
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<(), String> {
+    load_dotenv();
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "keystone_server=info,tower_http=warn".into()))
+        .with_target(false)
+        .init();
+    let cli = Cli::parse();
+    match cli.command.unwrap_or(Commands::Serve(ServeArgs {
+        port: env_or("KEYSTONE_PORT", "3000").parse().unwrap_or(3000),
+        host: env_or("KEYSTONE_HOST", "0.0.0.0"),
+        data_dir: PathBuf::from(env_or("KEYSTONE_DATA_DIR", ".keystone-data")),
+        web_dir: PathBuf::from(env_or("KEYSTONE_WEB_DIR", "web/dist")),
+        downloads_dir: PathBuf::from(env_or("KEYSTONE_DOWNLOADS_DIR", "downloads")),
+        github_repo: env_or("KEYSTONE_GITHUB_REPO", "victorfaiers/keystone"),
+    })) {
+        Commands::Serve(args) => run_serve(args).await,
+        Commands::VaultSync(args) => run_vault_sync(args).await,
+        Commands::Bundle(args) => run_bundle(args),
+    }
+}

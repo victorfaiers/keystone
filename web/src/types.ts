@@ -1,0 +1,311 @@
+export type Tier = 'foundation' | 'higher';
+export type ScienceRoute = 'combined' | 'triple';
+export type CardType = 'basic' | 'cloze';
+export type CardState = 'new' | 'learning' | 'review' | 'relearning';
+export type Priority = 'low' | 'medium' | 'high';
+export type Route =
+  | 'home'
+  | 'subjects'
+  | 'subject'
+  | 'study'
+  | 'rag'
+  | 'knowledge'
+  | 'recall'
+  | 'papers'
+  | 'tutor'
+  | 'notes'
+  | 'tasks'
+  | 'focus'
+  | 'timetable';
+export type RagLevel = 'red' | 'amber' | 'green' | 'untested';
+export type P2PStatus = 'idle' | 'connecting' | 'waiting' | 'peer-found' | 'synced' | 'error' | 'closed';
+
+export interface Rev {
+  wall_ms: number;
+  counter: number;
+  device_id: string;
+}
+
+export interface Subject {
+  id: string;
+  name: string;
+  short_name: string;
+  category: string;
+  icon: string;
+  color: string;
+  spec: string;
+  qualification: string;
+  is_core: boolean;
+  tiered: boolean;
+  topics: string[];
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  year_group: string;
+  exam_date: string;
+  maths_tier: Tier;
+  science_route: ScienceRoute;
+  science_tier: Tier;
+  english_lit: boolean;
+  options: string[];
+  daily_goal: number;
+  created_at: number;
+  rev: Rev;
+  deleted: boolean;
+}
+
+export interface OnboardingInput {
+  name: string;
+  year_group: string;
+  exam_date: string;
+  maths_tier: Tier;
+  science_route: ScienceRoute;
+  science_tier: Tier;
+  english_lit: boolean;
+  options: string[];
+  daily_goal?: number;
+}
+
+export interface Deck {
+  id: string;
+  title: string;
+  subject_id: string | null;
+  description: string;
+  color: string | null;
+  created_at: number;
+  updated_at: number;
+  rev: Rev;
+  deleted: boolean;
+}
+
+export interface Card {
+  id: string;
+  deck_id: string;
+  subject_id: string | null;
+  card_type: CardType;
+  front: string;
+  back: string;
+  explanation: string;
+  tags: string[];
+  created_at: number;
+  updated_at: number;
+  due_at: number;
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  state: CardState;
+  step: number;
+  last_review_at: number | null;
+  suspended: boolean;
+  rev: Rev;
+  deleted: boolean;
+}
+
+export interface Note {
+  id: string;
+  title: string;
+  body: string;
+  folder: string;
+  tags: string[];
+  extra: Record<string, string>;
+  created_at: number;
+  updated_at: number;
+  rev: Rev;
+  deleted: boolean;
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  subject_id: string | null;
+  due_date: string | null;
+  priority: Priority;
+  estimate_minutes: number;
+  /** Optional RAG link for revision tasks. */
+  paper_id?: string | null;
+  topic_id?: string | null;
+  subtopic_id?: string | null;
+  done: boolean;
+  completed_at: number | null;
+  created_at: number;
+  updated_at: number;
+  rev: Rev;
+  deleted: boolean;
+}
+
+export interface RagMark {
+  /** Stable id: `<subject_id>:<subtopic_id>`. */
+  id: string;
+  subject_id: string;
+  paper_id: string;
+  topic_id: string;
+  subtopic_id: string;
+  status: RagLevel;
+  note: string;
+  updated_at: number;
+  rev: Rev;
+  deleted: boolean;
+}
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+}
+
+export interface AccountState {
+  authenticated: true;
+  user: AuthUser;
+  code: string;
+  workspace: string;
+}
+
+export interface ReviewLog {
+  id: string;
+  card_id: string;
+  subject_id: string | null;
+  rating: number;
+  reviewed_at: number;
+  elapsed_ms: number;
+  scheduled_days: number;
+  rev: Rev;
+  deleted: boolean;
+}
+
+export interface Workspace {
+  schema: number;
+  device_id: string;
+  id_seq: number;
+  profile: Profile | null;
+  decks: Deck[];
+  cards: Card[];
+  notes: Note[];
+  tasks: Task[];
+  review_logs: ReviewLog[];
+  rag_marks: RagMark[];
+}
+
+export interface DayStat {
+  date: string;
+  reviews: number;
+  correct: number;
+}
+
+export interface Analytics {
+  streak: number;
+  reviewed_today: number;
+  due_now: number;
+  total_cards: number;
+  new_cards: number;
+  learning_cards: number;
+  review_cards: number;
+  mastered_cards: number;
+  suspended_cards: number;
+  retention_30d: number;
+  reviews_last_7_days: DayStat[];
+  activity_28: DayStat[];
+  tasks_due_today: number;
+  tasks_done_today: number;
+  active_notes: number;
+}
+
+export interface RatingPreview {
+  rating: number;
+  label: string;
+  due_at: number;
+}
+
+export interface SyncRecord {
+  key: string;
+  kind: string;
+  id: string;
+  rev: Rev;
+  deleted: boolean;
+  data: unknown;
+}
+
+export interface MergeSummary {
+  received: number;
+  applied: number;
+  ignored: number;
+  applied_keys: string[];
+  errors: string[];
+}
+
+export interface VaultFile {
+  path: string;
+  content: string;
+  mtime_ms: number;
+}
+
+export interface VaultSummary {
+  path: string;
+  title: string;
+  reason: string;
+}
+
+export interface VaultPlan {
+  imported: VaultSummary[];
+  exported: VaultSummary[];
+  unchanged: number;
+  conflicts: string[];
+  remove_paths: string[];
+  writes: { path: string; content: string }[];
+}
+
+export interface ChatMsg {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  error?: boolean;
+  /** True while the answer is still arriving from the AI stream. */
+  streaming?: boolean;
+  /** Knowledge organiser titles that were given to the AI for this answer. */
+  sources?: string[];
+}
+
+export interface GeneratedCard {
+  front: string;
+  back: string;
+  explanation: string;
+  card_type: 'basic' | 'cloze';
+}
+
+export interface AiSettings {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
+export interface ServerInfo {
+  status: string;
+  name: string;
+  version: string;
+  ai_configured: boolean;
+  ai_base_url: string;
+  ai_model: string;
+  sync: string;
+  time: string;
+}
+
+export interface CloudMeta {
+  serverUrl: string;
+  code: string;
+  autoSync: boolean;
+  connected: boolean;
+  cursor: number;
+  lastSyncAt: number | null;
+}
+
+export interface LinkRef {
+  title: string;
+  id: string | null;
+  exists: boolean;
+}
+
+export interface NoteLinks {
+  outgoing: LinkRef[];
+  backlinks: LinkRef[];
+}

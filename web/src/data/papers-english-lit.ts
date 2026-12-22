@@ -1,0 +1,103 @@
+// Original exam-style practice questions for AQA GCSE English Literature 8702
+// (common set texts: Macbeth, A Christmas Carol, An Inspector Calls and the
+// AQA Power and Conflict cluster). Written for Keystone; NOT official AQA
+// questions. Marks add up to each question's total.
+
+import type { PaperQuestion } from './schema';
+
+export const PAPER_QUESTIONS_ENGLISH_LIT: PaperQuestion[] = [
+  {
+    id: 'eng-lit-01',
+    subjectId: 'english-literature',
+    paper: 'english-literature-p1',
+    topic: 'Macbeth',
+    subtopic: 'Ambition',
+    marks: 30,
+    type: 'essay',
+    tier: 'both',
+    question: 'Read this extract from Macbeth (Act 1 Scene 4): MACBETH: "Stars, hide your fires; / Let not light see my black and deep desires." Starting with this extract, explore how far Shakespeare presents Macbeth as a man driven by ambition. Write about the extract and the play as a whole.',
+    markScheme: [
+      { mark: 6, text: 'AO1: a clear personal response to ambition with references to the extract and the wider play.' },
+      { mark: 6, text: 'AO1: traces Macbeth\'s change from "brave Macbeth" and "valour\'s minion" to a tyrant who kills to keep his crown.' },
+      { mark: 6, text: 'AO2: analyses "black and deep desires" and "hide your fires" — dark imagery of concealment and shame shows he knows his ambition is wrong.' },
+      { mark: 6, text: 'AO2: explores how Shakespeare\'s methods present ambition: soliloquy, dramatic irony, the influence of Lady Macbeth and the witches, and the "vaulting ambition" speech.' },
+      { mark: 6, text: 'AO3: links to Jacobean context (divine right of kings, regicide as sin, ambition as a corrupting force) and reaches a judgement on "how far".' },
+    ],
+    guidance: 'Extract question: start with the extract, then move outward to the rest of the play. Use short embedded quotations and comment on Shakespeare\'s methods. In the real exam, 4 marks are also awarded for spelling, punctuation and grammar.',
+  },
+  {
+    id: 'eng-lit-02',
+    subjectId: 'english-literature',
+    paper: 'english-literature-p1',
+    topic: 'A Christmas Carol',
+    subtopic: 'Redemption',
+    marks: 30,
+    type: 'essay',
+    tier: 'both',
+    question: 'Read this extract from A Christmas Carol (Stave 4): "Scrooge hung his head to hear his own words quoted by the Spirit, and was overcome with penitence and grief." Starting with this extract, explore how far Dickens presents Scrooge as a character who changes.',
+    markScheme: [
+      { mark: 6, text: 'AO1: a clear response about Scrooge\'s change with references to the extract and the novella as a whole.' },
+      { mark: 6, text: 'AO1: contrasts the cold miser of Stave 1 ("a squeezing, wrenching, grasping… old sinner!", "solitary as an oyster") with the reformed Scrooge of Stave 5.' },
+      { mark: 6, text: 'AO2: analyses the extract — "hung his head", "penitence and grief" show shame and remorse; the Spirit forcing Scrooge to hear his own words is a turning point.' },
+      { mark: 6, text: 'AO2: explores Dickens\'s methods: the five staves, the three ghosts as teachers, allegory (Ignorance and Want), pathetic fallacy and Scrooge\'s change in speech.' },
+      { mark: 6, text: 'AO3: links to Victorian context (the Poor Law of 1834, workhouses, Malthus, Christian charity) and judges how far Scrooge truly changes.' },
+    ],
+    guidance: 'Start with the extract, then refer to other staves. Quote the same ideas before and after his transformation to show the change. Link context to Dickens\'s purpose, not as a list of facts.',
+  },
+  {
+    id: 'eng-lit-03',
+    subjectId: 'english-literature',
+    paper: 'english-literature-p2',
+    topic: 'An Inspector Calls',
+    subtopic: 'Social responsibility',
+    marks: 30,
+    type: 'essay',
+    tier: 'both',
+    question: 'How does Priestley present ideas about social responsibility in An Inspector Calls? Write about the ideas and how Priestley uses dramatic methods.',
+    markScheme: [
+      { mark: 6, text: 'AO1: clear understanding of social responsibility, with the Inspector\'s "We are members of one body. We are responsible for each other."' },
+      { mark: 6, text: 'AO1: shows how each character\'s actions help to destroy Eva Smith and how Sheila and Eric come to accept responsibility.' },
+      { mark: 6, text: 'AO1: contrasts those who change (Sheila, Eric) with those who resist (Arthur, Sybil, Gerald) and links this to Priestley\'s message.' },
+      { mark: 6, text: 'AO2: explores dramatic methods — the Inspector as a moral catalyst, the chain of events, dramatic irony (the Titanic, "war"), the cliffhanger ending and the single continuous act.' },
+      { mark: 6, text: 'AO3: links to context — set in 1912 before the welfare state, written in 1945 as Britain rebuilt, and Priestley\'s socialist beliefs — with a clear conclusion.' },
+    ],
+    guidance: 'There is no extract: quote from memory across the whole play and answer the question asked. Write about ideas first, then dramatic methods, then link to context.',
+  },
+  {
+    id: 'eng-lit-04',
+    subjectId: 'english-literature',
+    paper: 'english-literature-p2',
+    topic: 'Power and Conflict',
+    subtopic: 'Effects of conflict on individuals',
+    marks: 30,
+    type: 'essay',
+    tier: 'both',
+    question: 'Compare how poets present the effects of conflict on individual people in "Remains" (Simon Armitage) and one other poem from the Power and Conflict cluster.',
+    markScheme: [
+      { mark: 6, text: 'AO1: clear comparison of the effects of conflict on individuals in both poems, with relevant ideas and quotations.' },
+      { mark: 6, text: 'AO1: interprets the effects, e.g. in "Remains" guilt and trauma ("his bloody life in my bloody hands") and in the other poem fear, grief, duty or shame.' },
+      { mark: 6, text: 'AO2: analyses language and imagery in "Remains" ("probably armed, possibly not", colloquial voice, enjambment) and its effect.' },
+      { mark: 6, text: 'AO2: analyses methods in the other poem and compares them directly (voice, form, structure, sound or imagery).' },
+      { mark: 6, text: 'AO3: links each poem to its context (e.g. modern conflict and PTSD for "Remains"; WWI, patriotism, or family and remembrance for the partner poem) and compares their effects.' },
+    ],
+    guidance: 'One named poem is printed in the exam and you choose the other. Choose a partner poem with a clear point of comparison, quote from both and compare methods directly ("Both poets…", "In contrast…").',
+  },
+  {
+    id: 'eng-lit-05',
+    subjectId: 'english-literature',
+    paper: 'english-literature-p2',
+    topic: 'Unseen Poetry',
+    subtopic: 'Part a: analysing an unseen poem',
+    marks: 24,
+    type: 'essay',
+    tier: 'both',
+    question: 'Read this original practice poem, then answer the question. "The house keeps its own weather. / Dust settles on the piano keys / like snow that never melts. / In the hallway, a coat still hangs, / its sleeves holding the shape of a man / who left in spring. / I water the plants he named / and listen for the door." In the poem, how does the poet present loneliness? Write about the ideas and the methods used.',
+    markScheme: [
+      { mark: 6, text: 'AO1: clear understanding of loneliness — an empty house, absence and waiting for someone who has gone.' },
+      { mark: 6, text: 'AO2: analyses imagery of stillness and neglect — "keeps its own weather", "Dust settles on the piano keys / like snow that never melts".' },
+      { mark: 6, text: 'AO2: analyses the coat as a symbol of absence ("holding the shape of a man / who left in spring") and the effect of the final line.' },
+      { mark: 6, text: 'AO2: comments on form and structure — short free-verse lines, enjambment and the quiet, understated tone — and explains how they create a sense of emptiness.' },
+    ],
+    guidance: 'Unseen poetry part a is worth 24 marks (AO1 12, AO2 12). Spend about 6–8 minutes annotating for meaning, language, form and structure, then write three or four well-developed paragraphs with short quotations. Remember part b (8 marks) compares with a second unseen poem.',
+  },
+];

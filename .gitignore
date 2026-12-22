@@ -1,0 +1,36 @@
+# dependencies / build output
+node_modules/
+target/
+dist/
+web/src/wasm/
+apps/keystone-app/src-tauri/gen/
+apps/keystone-app/src-tauri/target/
+apps/keystone-app/node_modules/
+
+# local data and secrets
+.env
+.env.local
+.keystone-data/
+*.keystone
+*.keystone-state.json
+
+# editors / os
+.DS_Store
+.idea/
+.vscode/
+*.log
+
+# local test artefacts
+shots/
+
+# local android toolchain and project-local Rust toolchain
+.android-toolchain/
+.toolchain/
+
+# local reference material and school research notes
+Broadwater Revision Files/
+Science/
+docs/research/broadwater.md
+
+# app packages copied in by local builds (published builds live in GitHub Releases)
+downloads/

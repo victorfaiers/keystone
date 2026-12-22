@@ -1,0 +1,66 @@
+import type { App } from '../app';
+import { esc, icon } from '../ui';
+
+interface MenuItem {
+  route: string;
+  label: string;
+  text: string;
+  icon: string;
+  group: string;
+}
+
+const ITEMS: MenuItem[] = [
+  { route: 'home', label: 'Home', text: 'Today’s focus and plan', icon: 'house', group: 'Study' },
+  { route: 'subjects', label: 'Subjects', text: 'Subject pages and curriculum', icon: 'library', group: 'Study' },
+  { route: 'study', label: 'Study', text: 'Pomodoro timer and tasks', icon: 'timer', group: 'Study' },
+  { route: 'timetable', label: 'Timetable', text: 'Week A and Week B lessons', icon: 'calendar-days', group: 'Study' },
+  { route: 'notes', label: 'Vault', text: 'Markdown notes and Obsidian sync', icon: 'notebook-pen', group: 'Study' },
+  { route: 'tutor', label: 'AI tutor', text: 'Ask questions from your organisers', icon: 'sparkles', group: 'Study' },
+  { route: 'rag', label: 'RAG tracker', text: 'All subjects at a glance', icon: 'chart-column', group: 'More revision' },
+  { route: 'knowledge', label: 'Organisers', text: 'All knowledge organisers', icon: 'book-open', group: 'More revision' },
+  { route: 'recall', label: 'Flashcards', text: 'All decks and cards', icon: 'layers', group: 'More revision' },
+  { route: 'papers', label: 'Past papers', text: 'Exam-style questions and mark schemes', icon: 'clipboard-check', group: 'More revision' },
+];
+
+/** Slide-up "More" menu used on phones and small tablets. */
+export function renderMoreMenu(app: App): string {
+  const groups = Array.from(new Set(ITEMS.map((i) => i.group)));
+  const account = app.ui.account;
+  const current = app.ui.route;
+  return `<div class="modal-backdrop sheet-backdrop" data-action="modal-backdrop">
+    <div class="modal more-sheet" role="dialog" aria-modal="true" aria-label="All sections">
+      <header class="sheet-head">
+        <div><p class="eyebrow">Menu</p><h2>Go to</h2></div>
+        <button type="button" class="icon-btn" data-action="close-modal" aria-label="Close menu">${icon('x')}</button>
+      </header>
+      <div class="sheet-body">
+        ${account ? `<div class="sheet-account">
+          <span class="sheet-avatar">${esc((account.user.name || account.user.email || 'K').slice(0, 1).toUpperCase())}</span>
+          <div><strong>${esc(account.user.name || 'Signed in')}</strong><small>${esc(account.user.email)}</small></div>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="account-signout">${icon('log-out')} Sign out</button>
+        </div>` : `<div class="sheet-account sheet-guest">
+          <span class="sheet-avatar">${icon('user-round')}</span>
+          <div><strong>Local mode</strong><small>Data stays on this device. Sign in on the website to sync.</small></div>
+        </div>`}
+        ${groups.map((g) => `<section class="sheet-group">
+          <h3>${esc(g)}</h3>
+          <div class="sheet-list">
+            ${ITEMS.filter((i) => i.group === g).map((i) => `<button type="button" class="sheet-item ${current === i.route ? 'is-active' : ''}" data-action="go" data-route="${i.route}">
+              <span class="sheet-item-icon">${icon(i.icon)}</span>
+              <span class="sheet-item-text"><strong>${esc(i.label)}</strong><small>${esc(i.text)}</small></span>
+              ${icon('chevron-right')}
+            </button>`).join('')}
+          </div>
+        </section>`).join('')}
+        <section class="sheet-group">
+          <h3>App</h3>
+          <div class="sheet-list">
+            <button type="button" class="sheet-item" data-action="open-sync"><span class="sheet-item-icon">${icon('folder-sync')}</span><span class="sheet-item-text"><strong>Sync &amp; devices</strong><small>${app.ui.account ? `Signed in as ${esc(app.ui.account.user.email)}` : 'Connect devices or your account'}</small></span>${icon('chevron-right')}</button>
+            <button type="button" class="sheet-item" data-action="open-settings"><span class="sheet-item-icon">${icon('settings')}</span><span class="sheet-item-text"><strong>Settings</strong><small>Profile, AI, appearance and data</small></span>${icon('chevron-right')}</button>
+            <button type="button" class="sheet-item" data-action="open-palette"><span class="sheet-item-icon">${icon('search')}</span><span class="sheet-item-text"><strong>Search everything</strong><small>Jump to a view, subject or action</small></span><kbd>Ctrl K</kbd></button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>`;
+}
