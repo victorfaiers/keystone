@@ -687,6 +687,7 @@ async function main() {
 
     const school = await page.evaluate(() => {
       const events = Array.from(document.querySelectorAll('.cal-event[data-kind="lesson"]')).map((el) => ({ date: el.dataset.date, start: el.dataset.start, end: el.dataset.end, subject: el.dataset.subject }));
+      const otherEvents = document.querySelectorAll('.cal-event[data-kind="event"]').length;
       const blocks = Array.from(document.querySelectorAll('.cal-block[data-kind="revision"]')).map((el) => ({ date: el.dataset.date, start: el.dataset.start, end: el.dataset.end }));
       const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
       const overlap = blocks.some((b) => events.some((e) => e.date === b.date && toMin(b.start) < toMin(e.end) && toMin(b.end) > toMin(e.start)));
@@ -694,6 +695,7 @@ async function main() {
       return {
         badge: document.querySelector('.tt-week-badge')?.textContent.trim(),
         events: events.length,
+        otherEvents,
         subjects: new Set(events.map((e) => e.subject)).size,
         blocks: blocks.length,
         overlap,
@@ -702,7 +704,8 @@ async function main() {
         afterSchool: schoolDayBlocks.every((b) => toMin(b.start) >= 16 * 60 + 30),
       };
     });
-    check('imported lessons appear on the calendar as a school week', school.badge === 'School week' && school.events === 27 && school.subjects >= 8, `${school.badge}: ${school.events} lessons, ${school.subjects} matched subjects`);
+    // 27 timed events are stored: 25 match a subject and 2 are non-subject events shown in grey.
+    check('imported lessons appear on the calendar as a school week', school.badge === 'School week' && school.events === 25 && school.otherEvents === 2 && school.subjects >= 8, `${school.badge}: ${school.events} lessons, ${school.otherEvents} other events, ${school.subjects} matched subjects`);
     check('revision blocks never overlap lessons and start after school', !school.overlap && school.blocks > 0 && school.afterSchool && /^1[6-9]:\d\d$/.test(school.earliestSchoolBlock || ''), `${school.blocks} blocks; first after-school block at ${school.earliestSchoolBlock}`);
 
     await page.click('[data-action="tt-week"][data-delta="1"]');
