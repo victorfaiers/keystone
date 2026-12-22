@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{Any, CorsLayer};
@@ -61,6 +61,8 @@ pub struct AppState {
     pub downloads_dir: PathBuf,
     /// GitHub repository (`owner/name`) whose latest release assets are offered on the download page.
     pub github_repo: String,
+    /// Cached answer from GitHub: when it was fetched and the release (or `None` on failure).
+    github_cache: Arc<Mutex<Option<(Instant, Option<Value>)>>>,
     pub ai: Arc<AiConfig>,
     pub http: reqwest::Client,
     /// Embedded SQLite database for accounts, sessions and synced workspaces.
@@ -85,6 +87,7 @@ impl AppState {
             web_dir: web_dir.into(),
             downloads_dir,
             github_repo: String::new(),
+            github_cache: Arc::new(Mutex::new(None)),
             ai: Arc::new(ai),
             http,
             db: Arc::new(db),
@@ -715,7 +718,7 @@ fn github_release_items(release: &Value) -> Vec<Value> {
 }
 
 /// Ask GitHub for the latest published release of `repo`. Returns `None` when offline or unpublished.
-async fn github_latest_release(state: &AppState) -> Option<Value> {
+async fn fetch_github_latest_release(state: &AppState) -> Option<Value> {
     let url = format!("https://api.github.com/repos/{}/releases/latest", state.github_repo);
     let token = std::env::var("KEYSTONE_GITHUB_TOKEN").unwrap_or_default();
     let mut request = state
@@ -732,6 +735,25 @@ async fn github_latest_release(state: &AppState) -> Option<Value> {
         return None;
     }
     response.json::<Value>().await.ok()
+}
+
+/// Cached latest release: fresh for 10 minutes, and failed lookups are retried after 1 minute.
+/// The cache keeps normal page visits far below GitHub's unauthenticated API rate limit.
+async fn github_latest_release(state: &AppState) -> Option<Value> {
+    const TTL: Duration = Duration::from_secs(600);
+    const RETRY: Duration = Duration::from_secs(60);
+    {
+        let cache = state.github_cache.lock().await;
+        if let Some((at, cached)) = cache.as_ref() {
+            let max_age = if cached.is_some() { TTL } else { RETRY };
+            if at.elapsed() < max_age {
+                return cached.clone();
+            }
+        }
+    }
+    let fetched = fetch_github_latest_release(state).await;
+    *state.github_cache.lock().await = Some((Instant::now(), fetched.clone()));
+    fetched
 }
 
 /// List app downloads: the latest GitHub release first, then any local files in the downloads folder.

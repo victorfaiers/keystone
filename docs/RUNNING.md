@@ -148,7 +148,9 @@ clone of that repository, so `npm run update` pulls the latest code with git.
 2. **The download page updates itself:** `/api/downloads` asks GitHub for the latest
    release of `KEYSTONE_GITHUB_REPO` (default `victorfaiers/keystone`) and lists its
    Android and Windows files. The welcome page cards always link to the newest
-   release, so no file copies are needed after a release.
+   release, so no file copies are needed after a release. The server caches this
+   answer for 10 minutes (failed lookups retry after 1 minute) to stay well below
+   GitHub's API rate limit.
 3. **Optional:** add `KEYSTONE_KEYSTORE_BASE64`, `KEYSTONE_KEYSTORE_PASSWORD` and
    `KEYSTONE_KEY_PASSWORD` repository secrets to sign APKs with your own key; without
    them the workflow signs with a temporary key. Set `KEYSTONE_GITHUB_TOKEN` for a
