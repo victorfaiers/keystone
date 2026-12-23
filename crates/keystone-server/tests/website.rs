@@ -138,17 +138,21 @@ async fn account_code_syncs_with_a_second_device() {
     let app = build_router(state_in(&dir));
     let created = call(&app, post("/api/auth/register", json!({ "name": "Alex", "email": "alex@example.com", "password": "longenough1" }), None)).await;
     let code = created.body["code"].as_str().unwrap().to_string();
+    let cookie = cookie_pair(&created);
     let ws_id = workspace_id(&code);
 
     // The web app (signed in) pushes a note to its account workspace.
     let mut laptop = Workspace::new("laptop", 1_000);
     laptop.upsert_note(&NoteInput { title: "Chemistry KO".into(), body: "Group 1 trends".into(), ..Default::default() }, 2_000).unwrap();
     let records = records_from_workspace(&laptop);
-    let pushed = call(&app, post("/api/sync", json!({ "workspace": ws_id, "since": 0, "records": records }), None)).await;
+    let pushed = call(&app, post("/api/sync", json!({ "workspace": ws_id, "since": 0, "records": records }), Some(&cookie))).await;
     assert_eq!(pushed.status, StatusCode::OK, "{:?}", pushed.body);
     assert_eq!(pushed.body["applied"].as_u64().unwrap() as usize, records.len());
+    // A signed-out caller cannot write to an account workspace.
+    let anon_push = call(&app, post("/api/sync", json!({ "workspace": ws_id, "since": 0, "records": records }), None)).await;
+    assert_eq!(anon_push.status, StatusCode::UNAUTHORIZED, "{:?}", anon_push.body);
 
-    // A phone that enters the same sync code in Sync & devices pulls the note.
+    // A phone signed in to the same account pulls the note.
     let pulled = call(&app, post("/api/sync", json!({ "workspace": workspace_id(&code), "since": 0, "records": [] }), None)).await;
     assert_eq!(pulled.status, StatusCode::OK);
     assert_eq!(pulled.body["records"].as_array().unwrap().len(), records.len());
@@ -214,4 +218,64 @@ async fn website_is_served_at_root_and_the_app_under_app() {
     assert!(deep.status == StatusCode::OK || deep.status == StatusCode::NOT_FOUND);
     let health = call(&app, get("/api/health", None)).await;
     assert_eq!(health.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn account_can_opt_out_and_restore_its_cloud_copy() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(state_in(&dir));
+    let created = call(&app, post("/api/auth/register", json!({ "name": "Alex", "email": "alex@example.com", "password": "longenough1" }), None)).await;
+    assert_eq!(created.body["settings"]["cloud_sync"], true);
+    let cookie = cookie_pair(&created);
+    let code = created.body["code"].as_str().unwrap().to_string();
+    let ws_id = workspace_id(&code);
+
+    let mut w = Workspace::new("laptop", 1000);
+    w.upsert_note(&NoteInput { title: "Chemistry KO".into(), body: "Group 1 trends".into(), ..Default::default() }, 2000).unwrap();
+    let records = records_from_workspace(&w);
+    let pushed = call(&app, post("/api/sync", json!({ "workspace": ws_id, "since": 0, "records": records }), Some(&cookie))).await;
+    assert_eq!(pushed.status, StatusCode::OK, "{:?}", pushed.body);
+
+    // Opt out: the server copy is deleted and further sync is refused.
+    let off = call(&app, post("/api/account/sync-settings", json!({ "cloud_sync": false }), Some(&cookie))).await;
+    assert_eq!(off.status, StatusCode::OK, "{:?}", off.body);
+    assert_eq!(off.body["settings"]["cloud_sync"], false);
+    assert_eq!(off.body["purged"], true);
+    let blocked = call(&app, post("/api/sync", json!({ "workspace": ws_id, "since": 0, "records": [] }), None)).await;
+    assert_eq!(blocked.status, StatusCode::FORBIDDEN);
+    assert_eq!(blocked.body["error"], "sync_disabled");
+    let me = call(&app, get("/api/auth/me", Some(&cookie))).await;
+    assert_eq!(me.body["settings"]["cloud_sync"], false);
+
+    // Signed-out callers cannot change the setting.
+    let anon = call(&app, post("/api/account/sync-settings", json!({ "cloud_sync": true }), None)).await;
+    assert_eq!(anon.status, StatusCode::UNAUTHORIZED);
+
+    // Restoring an account backup replaces the cloud copy and turns sync back on.
+    let mut backup_ws = Workspace::new("laptop", 1000);
+    backup_ws.upsert_note(&NoteInput { title: "Restored note".into(), body: "From backup".into(), ..Default::default() }, 5000).unwrap();
+    let backup_records = records_from_workspace(&backup_ws);
+    let restored = call(&app, post("/api/account/restore", json!({ "format": "keystone-account-backup", "version": 1, "records": backup_records }), Some(&cookie))).await;
+    assert_eq!(restored.status, StatusCode::OK, "{:?}", restored.body);
+    assert_eq!(restored.body["restored"].as_u64().unwrap() as usize, backup_records.len());
+    assert_eq!(restored.body["settings"]["cloud_sync"], true);
+    let pulled = call(&app, post("/api/sync", json!({ "workspace": ws_id, "since": 0, "records": [] }), None)).await;
+    assert_eq!(pulled.status, StatusCode::OK);
+    let text = pulled.body["records"].to_string();
+    assert!(text.contains("Restored note"));
+    assert!(!text.contains("Chemistry KO"), "the old cloud copy is gone after a restore");
+
+    // Turning sync off and on again starts with empty storage.
+    let off_again = call(&app, post("/api/account/sync-settings", json!({ "cloud_sync": false }), Some(&cookie))).await;
+    assert_eq!(off_again.body["settings"]["cloud_sync"], false);
+    let on = call(&app, post("/api/account/sync-settings", json!({ "cloud_sync": true }), Some(&cookie))).await;
+    assert_eq!(on.body["settings"]["cloud_sync"], true);
+    let empty = call(&app, post("/api/sync", json!({ "workspace": ws_id, "since": 0, "records": [] }), None)).await;
+    assert_eq!(empty.body["records"].as_array().unwrap().len(), 0);
+
+    // Bad backup payloads are rejected.
+    let bad = call(&app, post("/api/account/restore", json!({ "format": "nope", "version": 1, "records": [] }), Some(&cookie))).await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let anon_restore = call(&app, post("/api/account/restore", json!({ "format": "keystone-account-backup", "version": 1, "records": [] }), None)).await;
+    assert_eq!(anon_restore.status, StatusCode::UNAUTHORIZED);
 }

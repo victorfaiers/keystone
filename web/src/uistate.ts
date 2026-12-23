@@ -1,5 +1,5 @@
 import type {
-  AccountState, AiSettings, Card, CardType, ChatMsg, GeneratedCard, NoteLinks, OnboardingInput, P2PStatus, Priority,
+  AccountState, Card, CardType, ChatMsg, GeneratedCard, NoteLinks, OnboardingInput, P2PStatus, Priority,
   Profile, Route, ScienceRoute, Tier, VaultPlan,
 } from './types';
 
@@ -141,7 +141,7 @@ export interface PaperAttempt {
   seconds: Record<string, number>;
 }
 
-export type SyncTab = 'server' | 'p2p' | 'offline';
+export type SyncTab = 'account' | 'offline' | 'p2p';
 
 export interface VaultResult {
   mode: 'folder' | 'native' | 'import' | 'export';
@@ -177,7 +177,9 @@ export interface UIState {
   p2p: P2PUi;
   cloudStatus: 'offline' | 'syncing' | 'synced' | 'error';
   cloudMessage: string;
-  aiSettings: AiSettings;
+  /** Sign in / create account form inside Account & sync. */
+  authMode: 'login' | 'register';
+  authError: string;
   aiTest: { loading: boolean; ok: boolean | null; message: string };
   aiCards: AiCardsDraft | null;
   cardDraft: CardDraft | null;
@@ -238,7 +240,6 @@ export interface UIState {
   account: AccountState | null;
   vaultResult: VaultResult | null;
   toasts: Toast[];
-  showAiKey: boolean;
   confirmText: string;
   updateCheck: { loading: boolean; message: string; ok: boolean | null };
   importErrorSettings: string;

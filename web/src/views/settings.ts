@@ -1,5 +1,5 @@
 import type { App } from '../app';
-import { isAiConfigured, isOnline, listLocalBackups } from '../core';
+import { isOnline, listLocalBackups } from '../core';
 import { subjectIds, subjectInfo } from '../derive';
 import { esc, examCountdown, fmtDateKeyLong, fmtRelative, icon, initials, plural, tint } from '../ui';
 import { loadCalendar } from '../revision';
@@ -43,7 +43,7 @@ function profilePanel(app: App): string {
       <p class="field-help">${icon('info')} A realistic goal beats a heroic one. 15–25 new cards a day is plenty alongside homework.</p>
     </form>
     <div class="settings-shortcuts">
-      <button type="button" class="btn btn-secondary" data-action="open-sync">${icon('cloud')} Open Sync &amp; devices</button>
+      <button type="button" class="btn btn-secondary" data-action="open-sync">${icon('cloud')} Open account &amp; sync</button>
       <button type="button" class="btn btn-secondary" data-action="open-vault">${icon('folder-sync')} Open Obsidian vault</button>
     </div>
   </div>`;
@@ -93,57 +93,42 @@ function timetablePanel(app: App): string {
 }
 
 function aiPanel(app: App): string {
-  const ai = app.ui.aiSettings;
   const server = app.serverInfo;
-  const serverKey = Boolean(server?.ai_configured);
-  const configured = isAiConfigured(ai, server);
+  const ready = Boolean(server?.ai_configured);
   const test = app.ui.aiTest;
+  const online = isOnline();
+  const provider = server?.ai_provider || 'AI';
+  const model = server?.ai_model || '';
   return `<div class="settings-section">
     <div class="settings-intro">
-      <h3>${icon('sparkles')} Omniroute AI</h3>
-      <p>Keystone talks to any OpenAI-compatible endpoint at <code>/chat/completions</code>. The default is a local Omniroute instance. Use it for the AI Tutor, flashcard generation and card explanations.</p>
+      <h3>${icon('sparkles')} AI</h3>
+      <p>Keystone's AI Tutor, flashcard generator and answer explanations all use the AI provider set up on your Keystone server. There is nothing to set up here, and no keys are stored in your browser.</p>
     </div>
-    <div class="ai-config-status ${configured ? 'is-on' : ''}">
-      <span class="chat-status-dot ${configured ? 'is-online' : ''}"></span>
-      <div><strong>${configured ? 'AI is ready to use' : 'AI is not connected yet'}</strong><span>${ai.apiKey.trim() ? 'Using the key saved in this browser.' : serverKey ? 'Using the key configured on your Keystone server.' : 'Add a key below or set OMNIROUTE_API_KEY on the server.'}</span></div>
+    <div class="ai-config-status ${ready ? 'is-on' : ''}">
+      <span class="chat-status-dot ${ready ? 'is-online' : ''}"></span>
+      <div>
+        <strong>${ready ? 'AI is ready to use' : online ? 'AI is not set up on the server yet' : 'Offline — AI works again when you reconnect'}</strong>
+        <span>${ready ? `Provided by ${esc(provider)}${model ? ` · model ${esc(model)}` : ''}. Everyone who uses this server gets it automatically.` : 'The server owner adds an ai.config.json file with the provider, URL and API key. All AI features then work for everyone. Without it, everything else still works.'}</span>
+      </div>
     </div>
-    <form class="modal-form" data-form="ai-settings">
-      <div class="form-grid-2">
-        <div class="field">
-          <label class="field-label" for="ai-base-url">Omniroute base URL</label>
-          <input class="input mono" id="ai-base-url" name="base_url" type="url" placeholder="http://localhost:20128/v1" value="${esc(ai.baseUrl)}" spellcheck="false" autocomplete="off" />
-          <p class="field-help"><span>Include <code>/v1</code>. Keystone appends <code>/chat/completions</code> if missing.</span></p>
-        </div>
-        <div class="field">
-          <label class="field-label" for="ai-model">Model</label>
-          <input class="input mono" id="ai-model" name="model" type="text" placeholder="auto" value="${esc(ai.model)}" spellcheck="false" autocomplete="off" />
-          <p class="field-help"><span><code>auto</code> lets Omniroute pick. Or enter a model id from your Omniroute dashboard.</span></p>
-        </div>
-      </div>
-      <div class="field">
-        <label class="field-label" for="ai-key">API key <span class="field-hint">optional if your server already has one</span></label>
-        <div class="input-with-actions">
-          <input class="input mono" id="ai-key" name="api_key" type="${app.ui.showAiKey ? 'text' : 'password'}" placeholder="Paste your Omniroute key" value="${esc(ai.apiKey)}" spellcheck="false" autocomplete="off" />
-          <button type="button" class="btn btn-ghost btn-sm" data-action="ai-toggle-key">${icon(app.ui.showAiKey ? 'eye-off' : 'eye')} ${app.ui.showAiKey ? 'Hide' : 'Show'}</button>
-        </div>
-        <p class="field-help">${icon('lock')} Stored only in this browser's local storage and sent only to your own Keystone server when an AI request runs. It is never written into synced records.</p>
-      </div>
-      ${test.message ? `<div class="ai-test-result ${test.ok === true ? 'is-ok' : test.ok === false ? 'is-error' : ''}">${icon(test.ok === true ? 'circle-check' : test.ok === false ? 'circle-alert' : 'loader-circle')} <span>${esc(test.message)}</span></div>` : ''}
-      <div class="modal-actions">
-        <button type="button" class="btn btn-ghost" data-action="ai-clear">${icon('trash-2')} Clear local AI settings</button>
-        <span class="actions-spacer"></span>
-        <button type="submit" class="btn btn-primary" ${test.loading ? 'disabled' : ''}>${icon(test.loading ? 'loader-circle' : 'plug')} ${test.loading ? 'Testing connection…' : 'Save & test connection'}</button>
-      </div>
-    </form>
-    <div class="setup-steps">
-      <h4>${icon('rocket')} Connect Omniroute in three steps</h4>
-      <ol>
-        <li><span class="step-num">1</span><div><strong>Run Omniroute or choose a cloud endpoint</strong><small>Local: <code>npm install -g omniroute</code> then run <code>omniroute</code>. It serves an OpenAI-compatible API at <code>http://localhost:20128/v1</code>. If Keystone runs on another machine, that address must be reachable from the Keystone server.</small></div></li>
-        <li><span class="step-num">2</span><div><strong>Create an API key in the Omniroute dashboard</strong><small>Open <code>http://localhost:20128</code> → API Keys and copy the key. Connect at least one provider in Omniroute or use its free tiers.</small></div></li>
-        <li><span class="step-num">3</span><div><strong>Paste the key here and press “Save &amp; test”</strong><small>Or leave the key blank and set <code>OMNIROUTE_API_KEY</code>, <code>OMNIROUTE_BASE_URL</code> and <code>OMNIROUTE_MODEL</code> in the server's <code>.env</code> file.</small></div></li>
-      </ol>
+    ${test.message ? `<div class="ai-test-result ${test.ok === true ? 'is-ok' : test.ok === false ? 'is-error' : ''}">${icon(test.ok === true ? 'circle-check' : test.ok === false ? 'circle-alert' : 'loader-circle')} <span>${esc(test.message)}</span></div>` : ''}
+    <div class="settings-block">
+      <div class="settings-block-head"><h3>${icon('plug')} Test the AI connection</h3><span>${ready ? `${esc(provider)}${model ? ` · ${esc(model)}` : ''}` : 'Waiting for the server owner'}</span></div>
+      <p class="field-help">Sends one short message through the server to check that the provider answers. Your tutor, card generator and explanations use the same connection.</p>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="ai-test" ${test.loading || !online ? 'disabled' : ''}>${icon(test.loading ? 'loader-circle' : 'plug')} ${test.loading ? 'Testing…' : 'Test AI connection'}</button>
     </div>
-    <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> prompts include only what you type plus a short profile summary (year group, tiers and subjects). Your notes, cards and keys are never used for training by Keystone.</span></div>
+    <div class="settings-block">
+      <div class="settings-block-head"><h3>${icon('server')} For the server owner</h3><span>One file, every user</span></div>
+      <p class="field-help">Put <code>ai.config.json</code> in the Keystone folder next to <code>npm start</code>, with the provider, URL and key. For example:</p>
+      <pre class="ai-config-sample">{
+  "provider": "openrouter",
+  "base_url": "https://openrouter.ai/api/v1",
+  "api_key": "your-key",
+  "model": "openai/gpt-4o-mini"
+}</pre>
+      <p class="field-help">Works with Omniroute, OpenAI, OpenRouter, Groq, Google Gemini, DeepSeek, Mistral, xAI, Ollama or any OpenAI-compatible endpoint. Edits to the file apply without a restart. Everyone who signs in to this server gets AI automatically.</p>
+    </div>
+    <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> prompts include only what you type plus a short profile summary (year group, tiers and subjects), and they go through your Keystone server to the provider set in ai.config.json. Your notes, cards and keys are never used for training by Keystone.</span></div>
   </div>`;
 }
 
@@ -164,7 +149,7 @@ function dataPanel(app: App): string {
     </div>
     <div class="version-grid">
       <div class="version-card"><span class="version-label">Keystone app</span><strong>v${esc(app.version)}</strong><small>Rust core + WebAssembly · ${online ? 'offline mode ready' : 'offline mode active'}</small></div>
-      <div class="version-card"><span class="version-label">Sync server</span><strong>${server ? `v${esc(server.version)}` : 'Not reachable'}</strong><small>${server ? `Healthy · ${server.ai_configured ? 'server AI key set' : 'no server AI key'} · ${esc(server.sync)}` : online ? 'Served as static files, or the server is offline.' : 'Offline — syncing resumes when you reconnect.'}</small></div>
+      <div class="version-card"><span class="version-label">Keystone server</span><strong>${server ? `v${esc(server.version)}` : 'Not reachable'}</strong><small>${server ? `Healthy · ${server.ai_configured ? `AI ready (${esc(server.ai_provider || 'AI')})` : 'AI not set up'} · ${esc(server.sync)}` : online ? 'Served as static files, or the server is offline.' : 'Offline — syncing resumes when you reconnect.'}</small></div>
       <div class="version-card"><span class="version-label">Your workspace</span><strong>${plural(app.ws.cards.filter((c) => !c.deleted).length, 'card')}</strong><small>${plural(app.ws.notes.filter((n) => !n.deleted).length, 'note')} · ${plural(app.ws.tasks.filter((t) => !t.deleted).length, 'task')}</small></div>
     </div>
     <div class="update-row">
@@ -175,25 +160,25 @@ function dataPanel(app: App): string {
     <div class="data-grid">
       <div class="data-card">
         <span class="data-icon">${icon('download')}</span>
-        <div><strong>Export workspace</strong><p>A full JSON backup of your profile, cards, notes, tasks and review history. Keep it somewhere safe.</p></div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="export-workspace">${icon('download')} Export .json</button>
+        <div><strong>Download my backup</strong><p>One file with everything: profile, cards, notes, tasks, review history, calendar and revision plan. Keep it somewhere safe.</p></div>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="account-backup">${icon('download')} Export .json</button>
       </div>
       <div class="data-card">
         <span class="data-icon">${icon('upload')}</span>
-        <div><strong>Restore a backup</strong><p>Replace this browser's workspace with a Keystone workspace JSON export. Sync records on other devices are untouched until you connect.</p></div>
+        <div><strong>Restore a backup</strong><p>Replace this device's work with a backup file. If you are signed in with cloud sync on, your account copy is updated too.</p></div>
         <button type="button" class="btn btn-secondary btn-sm" data-action="import-workspace">${icon('upload')} Choose .json</button>
-        <input type="file" id="import-workspace-input" accept=".json,application/json" hidden />
+        <input type="file" id="import-workspace-input" accept=".json,application/json,.keystone" hidden />
         ${app.ui.importErrorSettings ? `<p class="form-error">${icon('circle-alert')} ${esc(app.ui.importErrorSettings)}</p>` : ''}
       </div>
       <div class="data-card">
         <span class="data-icon">${icon('file-down')}</span>
-        <div><strong>Handoff bundle</strong><p>Create or open a <code>.keystone</code> file to merge records offline via Bluetooth or USB.</p></div>
+        <div><strong>Offline transfer</strong><p>Create or open a <code>.keystone</code> file to merge records offline by USB cable or Bluetooth.</p></div>
         <button type="button" class="btn btn-secondary btn-sm" data-action="handoff-export">${icon('file-down')} Create file</button>
       </div>
       <div class="data-card">
         <span class="data-icon">${icon('cloud')}</span>
-        <div><strong>Sync &amp; devices</strong><p>Connect a server, pair peer-to-peer with encrypted relay, or move files offline.</p></div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="open-sync">${icon('cloud')} Open Sync Center</button>
+        <div><strong>Account &amp; sync</strong><p>Sign in or create an account, choose cloud sync, or move files offline.</p></div>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="open-sync">${icon('cloud')} Open account &amp; sync</button>
       </div>
     </div>
     <div class="settings-block backup-block">
@@ -220,8 +205,8 @@ function aboutPanel(app: App): string {
     { icon: 'brain-circuit', title: 'FSRS-inspired recall', text: 'Stability, difficulty and retrievability drive every interval, with learning steps, undo and interleaved Smart Mix.' },
     { icon: 'graduation-cap', title: 'GCSE + Cambridge Nationals', text: 'Every core tier and 40+ option subjects, including Cambridge National IT, Creative iMedia, Enterprise & Marketing, Health & Social Care, Sport Science and Engineering.' },
     { icon: 'notebook-tabs', title: 'Obsidian-ready notes', text: 'Markdown, frontmatter, wikilinks, backlinks, tags, outlines and two-way vault sync.' },
-    { icon: 'sparkles', title: 'Omniroute AI tutor', text: 'Tutor chat, answer explanations and flashcard generation through an OpenAI-compatible Omniroute endpoint.' },
-    { icon: 'cloud', title: 'Three ways to sync', text: 'Offline-first CRDT records over server sync, end-to-end encrypted peer relay, or portable handoff files.' },
+    { icon: 'sparkles', title: 'AI tutor, ready for everyone', text: 'Tutor chat, answer explanations and flashcard generation through the AI provider set in the server ai.config.json.' },
+    { icon: 'cloud', title: 'One account, every device', text: 'Sign in to sync automatically, opt out of server storage, keep a full backup, or move work offline by USB, Bluetooth or peer relay.' },
     { icon: 'list-checks', title: 'Tasks and focus', text: 'Subject-linked tasks, estimates, priorities, a daily plan and a built-in focus timer.' },
   ];
   const shortcuts = [
@@ -259,7 +244,7 @@ export function renderSettingsModal(app: App): string {
   const tabs: { id: typeof tab; label: string; icon: string }[] = [
     { id: 'profile', label: 'Profile & subjects', icon: 'user-round' },
     { id: 'timetable', label: 'Timetable', icon: 'calendar-days' },
-    { id: 'ai', label: 'AI & Omniroute', icon: 'sparkles' },
+    { id: 'ai', label: 'AI', icon: 'sparkles' },
     { id: 'data', label: 'Data & updates', icon: 'database' },
     { id: 'about', label: 'About & shortcuts', icon: 'info' },
   ];
@@ -269,7 +254,7 @@ export function renderSettingsModal(app: App): string {
       <div class="settings-layout">
         <nav class="settings-nav" aria-label="Settings sections">
           ${tabs.map((t) => `<button type="button" class="settings-nav-item ${tab === t.id ? 'is-active' : ''}" data-action="settings-tab" data-tab="${t.id}">${icon(t.icon)} <span>${t.label}</span></button>`).join('')}
-          <div class="settings-nav-foot">${icon('shield-check')}<span>Your data stays on your device unless you choose to sync.</span></div>
+          <div class="settings-nav-foot">${icon('shield-check')}<span>Your data stays on your device unless you sign in and keep cloud sync on.</span></div>
         </nav>
         <div class="settings-content">
           ${tab === 'profile' ? profilePanel(app) : tab === 'timetable' ? timetablePanel(app) : tab === 'ai' ? aiPanel(app) : tab === 'data' ? dataPanel(app) : aboutPanel(app)}

@@ -226,7 +226,7 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
     assert_eq!(body["error"], "omniroute_not_configured");
     assert!(body["message"].as_str().unwrap().contains("Omniroute"));
 
-    // Header credentials override server env (used by browser-local settings).
+    // Caller headers cannot switch AI on or change the model: only the server config is used.
     let request = axum::http::Request::builder()
         .method("POST")
         .uri("/api/ai/chat")
@@ -236,8 +236,9 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
         .body(axum::body::Body::from(json!({ "messages": [{ "role": "user", "content": "Hi" }] }).to_string()))
         .unwrap();
     let (status, body) = send(&app_no_key, request).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["model"], "cc/test-model");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"], "omniroute_not_configured");
+    assert!(calls.lock().await.len() == 1, "no upstream call without a server key");
 
     // Bad key upstream -> friendly 502 without leaking the key.
     let app_bad_key = build_router(app_state_state_key(&base, "secret-wrong-key"));
@@ -248,16 +249,9 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
     assert!(message.contains("rejected the API key"));
     assert!(!message.contains("secret-wrong-key"));
 
-    // Invalid base URL is rejected.
-    let request = axum::http::Request::builder()
-        .method("POST")
-        .uri("/api/ai/chat")
-        .header("content-type", "application/json")
-        .header("x-omniroute-base-url", "file:///etc/passwd")
-        .header("x-omniroute-key", "good-key")
-        .body(axum::body::Body::from(json!({ "messages": [{ "role": "user", "content": "Hi" }] }).to_string()))
-        .unwrap();
-    let (status, body) = send(&app_no_key, request).await;
+    // A non-HTTP base URL in the server config is rejected before any request leaves.
+    let bad_base = build_router(app_state(&TempDir::new().unwrap(), AiConfig::new("file:///etc/passwd", "good-key", "auto", 5)));
+    let (status, body) = send(&bad_base, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "invalid_base_url");
 }
@@ -294,20 +288,86 @@ async fn ai_proxy_never_sends_server_key_to_caller_chosen_url() {
         "the server's Omniroute key must never be sent to a caller-chosen base URL"
     );
 
-    // With the caller's own key, overriding the base URL and model is allowed.
+    // A caller key in a header is ignored too: only the server config is used.
     let request = axum::http::Request::builder()
         .method("POST")
         .uri("/api/ai/chat")
         .header("content-type", "application/json")
-        .header("x-omniroute-key", "good-key")
+        .header("x-omniroute-key", "caller-key")
         .header("x-omniroute-base-url", &attacker_base)
         .header("x-omniroute-model", "cc/test-model")
         .body(axum::body::Body::from(json!({ "messages": [{ "role": "user", "content": "Hi" }] }).to_string()))
         .unwrap();
     let (status, body) = send(&app, request).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(attacker_calls.lock().await.is_empty(), "caller headers must not redirect requests");
+}
+
+#[test]
+fn ai_config_json_parses_presets_and_rejects_bad_values() {
+    let config = AiConfig::from_json_str(r#"{ "provider": "openrouter", "api_key": "sk-test" }"#).unwrap();
+    assert_eq!(config.provider_label(), "OpenRouter");
+    assert_eq!(config.base_url, "https://openrouter.ai/api/v1");
+    assert!(config.model.starts_with("openai/"));
+    assert!(config.configured());
+
+    let custom = AiConfig::from_json_str(r#"{ "provider": "My Gateway", "base_url": "https://ai.example.com/v1/", "api_key": "k", "model": "smart", "timeout_seconds": 12 }"#).unwrap();
+    assert_eq!(custom.provider_label(), "My Gateway");
+    assert_eq!(custom.base_url, "https://ai.example.com/v1");
+    assert_eq!(custom.model, "smart");
+    assert_eq!(custom.timeout_seconds, 12);
+
+    let local = AiConfig::from_json_str(r#"{ "api_key": "k" }"#).unwrap();
+    assert_eq!(local.provider_label(), "Omniroute");
+    assert_eq!(local.base_url, "http://localhost:20128/v1");
+    assert_eq!(local.model, "auto");
+
+    assert!(AiConfig::from_json_str("not json").is_err());
+    assert!(AiConfig::from_json_str(r#"{ "provider": "unknown", "api_key": "k" }"#).is_err(), "unknown provider needs a base_url");
+    assert!(AiConfig::from_json_str(r#"{ "base_url": "file:///etc/passwd" }"#).is_err());
+}
+
+#[tokio::test]
+async fn ai_config_file_is_used_and_reloads_on_change() {
+    let (base, calls) = mock_omniroute().await;
+    let dir = TempDir::new().unwrap();
+    let config_path = dir.path().join("ai.config.json");
+    std::fs::write(
+        &config_path,
+        json!({ "provider": "custom", "base_url": base, "api_key": "good-key", "model": "first-model" }).to_string(),
+    )
+    .unwrap();
+    let state = AppState::new(dir.path().join("data"), dir.path().join("web"), no_ai()).with_ai_config_file(&config_path);
+    let app = build_router(state);
+
+    let (status, body) = send(&app, get("/api/health")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ai_configured"], true);
+    assert_eq!(body["ai_provider"], "custom");
+    assert_eq!(body["ai_model"], "first-model");
+
+    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["model"], "cc/test-model");
-    assert_eq!(attacker_calls.lock().await.len(), 1);
+    assert_eq!(calls.lock().await[0]["model"], "first-model");
+
+    // Editing ai.config.json switches the model without a restart.
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    std::fs::write(
+        &config_path,
+        json!({ "provider": "custom", "base_url": base, "api_key": "good-key", "model": "second-model" }).to_string(),
+    )
+    .unwrap();
+    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["model"], "second-model");
+    assert_eq!(calls.lock().await[1]["model"], "second-model");
+
+    // A broken edit keeps the last good settings working.
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    std::fs::write(&config_path, "{ broken").unwrap();
+    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["model"], "second-model");
 }
 
 #[tokio::test]

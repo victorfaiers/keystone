@@ -63,14 +63,12 @@ function messageHtml(msg: ChatMsg, index: number, studentName: string): string {
 export function renderTutor(app: App): string {
   const { ws, catalog, ui, serverInfo } = app;
   const profile = ws.profile!;
-  const ai = ui.aiSettings;
-  const configured = isAiConfigured(ai, serverInfo);
+  const configured = isAiConfigured(serverInfo);
   const tutor = ui.tutor;
   const subjects = subjectIds(profile).map((id) => subjectInfo(catalog, id));
   const activeSubject = tutor.subjectId ? subjectInfo(catalog, tutor.subjectId) : null;
-  const clientKey = Boolean(ai.apiKey.trim());
-  const model = clientKey ? ai.model || 'auto' : serverInfo?.ai_model || ai.model || 'auto';
-  const baseUrl = clientKey ? ai.baseUrl : serverInfo?.ai_base_url || ai.baseUrl;
+  const model = serverInfo?.ai_model || 'auto';
+  const provider = serverInfo?.ai_provider || 'AI';
   const hasAssistant = tutor.messages.some((m) => m.role === 'assistant' && !m.error && !m.streaming);
   const chatEmpty = tutor.messages.length === 0;
   const online = isOnline();
@@ -80,7 +78,7 @@ export function renderTutor(app: App): string {
   return `<div class="view tutor-view">
     <header class="view-head">
       <div>
-        <p class="eyebrow">Omniroute AI</p>
+        <p class="eyebrow">AI tutor</p>
         <h1 class="view-title">Your <em>study tutor.</em></h1>
         <p class="view-sub">Hints, examples, quizzes and essay plans for your subjects.</p>
       </div>
@@ -99,10 +97,10 @@ export function renderTutor(app: App): string {
     ${!configured ? `<div class="ai-banner" role="status">
       <span class="ai-banner-icon">${icon('sparkles')}</span>
       <div class="ai-banner-copy">
-        <strong>Connect Omniroute to switch on your AI tutor</strong>
-        <span>Use a local Omniroute instance or any OpenAI-compatible cloud endpoint. The key stays in this browser (or on your server) and is never synced.</span>
+        <strong>AI is not set up on this server yet</strong>
+        <span>The server owner adds one <code>ai.config.json</code> file with the provider, URL and key. Then the tutor, card generator and explanations work here for everyone automatically.</span>
       </div>
-      <button type="button" class="btn btn-primary btn-sm" data-action="open-ai-settings">${icon('plug')} Set up Omniroute</button>
+      <button type="button" class="btn btn-primary btn-sm" data-action="open-ai-settings">${icon('plug')} See AI setup</button>
     </div>` : ''}
 
     <div class="tutor-layout">
@@ -125,7 +123,7 @@ export function renderTutor(app: App): string {
           ${chatEmpty ? `<div class="chat-welcome">
             <div class="chat-welcome-icon">${icon('sparkles')}</div>
             <h2>What shall we work through?</h2>
-            <p>Pick a starting point or type your own question below. ${configured ? 'Your tutor knows your subjects and tiers.' : 'Connect Omniroute above to start chatting.'}</p>
+            <p>Pick a starting point or type your own question below. ${configured ? 'Your tutor knows your subjects and tiers.' : 'AI is not set up on this server yet.'}</p>
             <div class="suggestion-grid">
               ${SUGGESTIONS.map((s) => `<button type="button" class="suggestion-card" data-action="tutor-suggest" data-prompt="${esc(s.prompt)}">
                 <span class="suggestion-icon">${icon(s.icon)}</span>
@@ -140,7 +138,7 @@ export function renderTutor(app: App): string {
           </div>`}
         </div>
         <form class="chat-composer" data-form="tutor">
-          <textarea id="tutor-input" data-input="tutor-input" name="message" rows="1" maxlength="4000" placeholder="${!online ? 'You are offline — reconnect to ask the AI tutor…' : configured ? `Ask ${activeSubject ? activeSubject.short_name : 'your tutor'} anything…` : 'Set up Omniroute to start asking questions…'}" aria-label="Message your AI tutor">${esc(tutor.input)}</textarea>
+          <textarea id="tutor-input" data-input="tutor-input" name="message" rows="1" maxlength="4000" placeholder="${!online ? 'You are offline — reconnect to ask the AI tutor…' : configured ? `Ask ${activeSubject ? activeSubject.short_name : 'your tutor'} anything…` : 'AI is not set up on this server yet…'}" aria-label="Message your AI tutor">${esc(tutor.input)}</textarea>
           ${tutor.loading
             ? `<button type="button" class="send-btn stop-btn" data-action="tutor-cancel" aria-label="Stop answer">${icon('square')}</button>`
             : `<button type="submit" class="send-btn" ${!online ? 'disabled' : ''} aria-label="Send message">${icon('arrow-up')}</button>`}
@@ -177,14 +175,14 @@ export function renderTutor(app: App): string {
         <section class="panel side-panel ai-status-card">
           <div class="ai-status-top">
             <span class="chat-status-dot ${ready ? 'is-online' : ''}"></span>
-            <strong>${!online ? 'Offline — AI paused' : configured ? 'Omniroute ready' : 'Not connected'}</strong>
+            <strong>${!online ? 'Offline — AI paused' : configured ? 'AI ready' : 'Not set up'}</strong>
           </div>
           <dl class="ai-facts">
+            <div><dt>Provider</dt><dd>${esc(provider)}</dd></div>
             <div><dt>Model</dt><dd>${esc(model)}</dd></div>
-            <div><dt>Endpoint</dt><dd title="${esc(baseUrl)}">${esc(baseUrl.replace(/^https?:\/\//, ''))}</dd></div>
-            <div><dt>Key</dt><dd>${clientKey ? 'Saved in this browser' : configured ? 'Set on the server' : 'Not set'}</dd></div>
+            <div><dt>Managed by</dt><dd>${configured ? 'Your Keystone server' : 'Server owner'}</dd></div>
           </dl>
-          <button type="button" class="link-btn small" data-action="open-ai-settings">${icon('settings')} Manage AI settings</button>
+          <button type="button" class="link-btn small" data-action="open-ai-settings">${icon('settings')} AI details</button>
         </section>
       </aside>
     </div>

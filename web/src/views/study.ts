@@ -87,7 +87,7 @@ export function renderStudyOverlay(app: App): string {
           </div>` : ''}
           <div class="study-ai-row">
             <button type="button" class="btn btn-ghost btn-sm" data-action="study-explain" ${s.ai?.loading ? 'disabled' : ''}>${icon('sparkles')} ${s.ai?.text ? 'Explain again' : 'Explain with AI'}</button>
-            <span class="study-ai-hint">Uses your Omniroute tutor</span>
+            <span class="study-ai-hint">Uses your AI tutor</span>
           </div>
           <div class="rating-grid" role="group" aria-label="How well did you recall it?">
             ${RATING_META.map((r) => {

@@ -43,7 +43,9 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 if [ "${1:-}" != "--no-ai" ]; then
-  if ! curl -s -o /dev/null --max-time 2 "$AI_BASE"; then
+  if [ -f "ai.config.json" ]; then
+    echo "AI settings come from ai.config.json. The server loads the provider, URL and key automatically."
+  elif ! curl -s -o /dev/null --max-time 2 "$AI_BASE"; then
     if command -v npx >/dev/null 2>&1; then
       echo "Starting local Omniroute AI helper (background, log: $DATA_DIR/omniroute.log)..."
       npx --yes omniroute > "$DATA_DIR/omniroute.log" 2>&1 &
@@ -59,7 +61,7 @@ if [ "${1:-}" != "--no-ai" ]; then
       else
         echo "  Omniroute is still starting (check $DATA_DIR/omniroute.log). The app works without AI until it is ready."
       fi
-      echo "  Add your Omniroute key in Settings -> AI & Omniroute, or set OMNIROUTE_API_KEY in .env."
+      echo "  Add your AI key in ai.config.json (see ai.config.json.example), or set OMNIROUTE_API_KEY in .env."
     else
       echo "npx is not available, so the local AI helper was not started. The app still works without AI."
     fi

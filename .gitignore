@@ -10,6 +10,7 @@ apps/keystone-app/node_modules/
 # local data and secrets
 .env
 .env.local
+ai.config.json
 .keystone-data/
 *.keystone
 *.keystone-state.json

@@ -33,7 +33,7 @@ function items(app: App): PaletteItem[] {
     { action: 'new-card', title: 'New flashcard', sub: 'Add a basic or cloze card', icon: 'plus' },
     { action: 'open-task-modal', title: 'New task', sub: 'Add something to your plan', icon: 'list-checks' },
     { action: 'open-ai-cards', title: 'Generate flashcards with AI', sub: 'Turn a topic or notes into cards', icon: 'sparkles' },
-    { action: 'open-sync', title: 'Sync & devices', sub: 'Server, peer-to-peer and offline handoff', icon: 'cloud' },
+    { action: 'open-sync', title: 'Account & sync', sub: 'Account, cloud sync, backup and offline transfer', icon: 'cloud' },
     { action: 'open-vault', title: 'Obsidian vault', sub: 'Connect, import or export Markdown', icon: 'folder-sync' },
     { action: 'open-settings', title: 'Settings', sub: 'Profile, AI, timetable, data and updates', icon: 'settings' },
   ];

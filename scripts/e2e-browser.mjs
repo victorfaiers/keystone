@@ -10,11 +10,10 @@
 // Release Keystone workflow runs it for every build. Set KEYSTONE_URL to test
 // another address (default http://127.0.0.1:3000).
 // Every run uses brand-new random workspaces, so a test server's data is safe.
-// Clean-join against your own synced workspace is opt-in:
-//   E2E_JOIN_CODE=XXXX-XXXX-XXXX-XXXX node scripts/e2e-browser.mjs
 //
 // The AI tutor streaming checks run when the server reports an AI key
-// (OMNIROUTE_API_KEY); otherwise they are skipped with a clear message.
+// (ai.config.json or OMNIROUTE_API_KEY); otherwise they are skipped with a clear message.
+import fs from 'node:fs';
 import { chromium } from 'playwright';
 
 const BASE = (process.env.KEYSTONE_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
@@ -187,7 +186,7 @@ async function main() {
       }
       await page.click('.nav-item[data-route="home"]');
     } else {
-      console.log('SKIP  AI tutor streaming checks — this server has no AI key (set OMNIROUTE_API_KEY to include them)');
+      console.log('SKIP  AI tutor streaming checks — this server has no AI key (set it in ai.config.json or OMNIROUTE_API_KEY to include them)');
     }
     await addTask(page, 'Works offline');
     await context.setOffline(true);
@@ -202,21 +201,31 @@ async function main() {
     await context.close();
   }
 
-  // 3. Two devices merge on a throw-away share code; offline edit syncs on reconnect.
+  // 3. Accounts: two devices share one account; offline edit syncs on reconnect;
+  //    backup download and restore; opt out of server storage.
   {
-    const code = `E2E-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Date.now().toString(36).slice(-4).toUpperCase()}-TEST`;
+    const email = `e2e-${Date.now().toString(36)}@example.com`;
+    const password = 'e2e-password-123';
     const a = await newPage(browser);
     await a.page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
     await onboard(a.page, 'Device Alpha');
     await addTask(a.page, 'Alpha task');
     await a.page.click('.sync-pill');
-    await a.page.waitForSelector('.modal form[data-form="cloud-connect"]');
-    await a.page.fill('#sync-code', code);
-    await a.page.click('form[data-form="cloud-connect"] button[type="submit"]');
+    await a.page.waitForSelector('.modal form[data-form="account-auth"]');
+    await a.page.click('[data-action="auth-mode"][data-mode="register"]');
+    await a.page.waitForSelector('#auth-name');
+    await a.page.fill('#auth-name', 'Device Alpha');
+    await a.page.fill('#auth-email', email);
+    await a.page.fill('#auth-password', password);
+    await a.page.click('form[data-form="account-auth"] button[type="submit"]');
     await a.page.waitForFunction(() => {
-      try { return Boolean(JSON.parse(localStorage.getItem('keystone.sync.v1')).lastSyncAt); } catch { return false; }
+      try {
+        const meta = JSON.parse(localStorage.getItem('keystone.sync.v1'));
+        return Boolean(meta.connected && meta.lastSyncAt);
+      } catch { return false; }
     });
-    await a.page.waitForTimeout(600);
+    check('creating an account turns on cloud sync', Boolean(await a.page.$('.account-card')));
+    await a.page.waitForTimeout(500);
     await a.context.close();
 
     const b = await newPage(browser);
@@ -224,9 +233,10 @@ async function main() {
     await onboard(b.page, 'Device Beta');
     await addTask(b.page, 'Beta task');
     await b.page.click('.sync-pill');
-    await b.page.waitForSelector('.modal form[data-form="cloud-connect"]');
-    await b.page.fill('#sync-code', code);
-    await b.page.click('form[data-form="cloud-connect"] button[type="submit"]');
+    await b.page.waitForSelector('.modal form[data-form="account-auth"]');
+    await b.page.fill('#auth-email', email);
+    await b.page.fill('#auth-password', password);
+    await b.page.click('form[data-form="account-auth"] button[type="submit"]');
     await b.page.waitForFunction(() => {
       try {
         const state = JSON.parse(localStorage.getItem('keystone.state.v1'));
@@ -238,7 +248,7 @@ async function main() {
       const state = JSON.parse(localStorage.getItem('keystone.state.v1'));
       return { name: state.profile.name, titles: state.tasks.filter((t) => !t.deleted).map((t) => t.title) };
     });
-    check('merge keeps both devices\' tasks and the local profile', merged.titles.includes('Alpha task') && merged.titles.includes('Beta task') && merged.name === 'Device Beta');
+    check('signing in on a second device merges both devices\' tasks', merged.titles.includes('Alpha task') && merged.titles.includes('Beta task') && merged.name === 'Device Beta');
     if (await b.page.$('.modal')) await b.page.click('[data-action="close-modal"]');
     await b.context.setOffline(true);
     await b.page.evaluate(() => window.dispatchEvent(new Event('offline')));
@@ -251,14 +261,64 @@ async function main() {
       return el && !/Offline/.test(el.textContent) && /Synced|Connected|up to date/.test(el.textContent);
     }, null, { timeout: 15000 }).catch(() => {});
     await b.page.waitForTimeout(1200);
-    const pushed = await b.page.evaluate(async (c) => {
-      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`keystone-workspace-v1:${c.trim()}`));
-      const hex = Array.from(new Uint8Array(buf)).map((x) => x.toString(16).padStart(2, '0')).join('');
-      const response = await fetch('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workspace: hex, since: 0, records: [] }) });
+    const pushed = await b.page.evaluate(async () => {
+      const me = await (await fetch('/api/auth/me', { credentials: 'include' })).json();
+      const response = await fetch('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workspace: me.workspace, since: 0, records: [] }) });
       const data = await response.json();
       return (data.records || []).some((r) => r.kind === 'task' && !r.deleted && r.data.title === 'Offline task');
-    }, code);
+    });
     check('offline edit reaches the server after reconnecting', pushed);
+
+    // Backup download, then restore after a change.
+    await b.page.click('.sync-pill');
+    await b.page.waitForSelector('[data-action="account-backup"]');
+    const [download] = await Promise.all([b.page.waitForEvent('download'), b.page.click('[data-action="account-backup"]')]);
+    const backupPath = await download.path();
+    const backup = JSON.parse(fs.readFileSync(backupPath, 'utf8'));
+    check(
+      'Download my backup saves workspace, sync records and device data in one file',
+      backup.format === 'keystone-backup' && Array.isArray(backup.records) && backup.records.length > 0 && Boolean(backup.workspace) && backup.workspace.tasks.some((t) => !t.deleted && t.title === 'Alpha task'),
+    );
+    await b.page.click('[data-action="close-modal"]');
+    await addTask(b.page, 'Task after backup');
+    await b.page.click('.sync-pill');
+    await b.page.waitForSelector('#import-workspace-input', { state: 'attached' });
+    await b.page.setInputFiles('#import-workspace-input', backupPath);
+    await b.page.waitForFunction(() => {
+      try {
+        return !JSON.parse(localStorage.getItem('keystone.state.v1')).tasks.some((t) => !t.deleted && t.title === 'Task after backup');
+      } catch { return false; }
+    }, null, { timeout: 15000 });
+    const restored = await b.page.evaluate(() => JSON.parse(localStorage.getItem('keystone.state.v1')).tasks.some((t) => !t.deleted && t.title === 'Offline task'));
+    check('Restore a backup brings back the saved work on the device', restored);
+
+    // Opt out of server storage: the cloud copy is deleted and sync is refused.
+    await b.page.click('.sync-pill');
+    await b.page.waitForSelector('[data-change="cloud-sync"]');
+    const cloudBefore = await b.page.isChecked('[data-change="cloud-sync"]');
+    b.page.once('dialog', (dialog) => dialog.accept());
+    await b.page.click('[data-change="cloud-sync"]');
+    await b.page.waitForFunction(() => {
+      try { return JSON.parse(localStorage.getItem('keystone.sync.v1')).connected === false; } catch { return false; }
+    });
+    await b.page.waitForTimeout(300);
+    const optedOut = await b.page.evaluate(async () => {
+      const me = await (await fetch('/api/auth/me', { credentials: 'include' })).json();
+      const response = await fetch('/api/sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workspace: me.workspace, since: 0, records: [] }) });
+      const body = await response.json();
+      return {
+        setting: me.settings && me.settings.cloud_sync,
+        status: response.status,
+        error: body.error,
+        local: JSON.parse(localStorage.getItem('keystone.state.v1')).tasks.some((t) => !t.deleted && t.title === 'Offline task'),
+        pill: document.querySelector('.sync-pill')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      };
+    });
+    check(
+      'turning off cloud sync deletes the server copy and keeps local work',
+      cloudBefore && optedOut.setting === false && optedOut.status === 403 && optedOut.error === 'sync_disabled' && optedOut.local && /This device only/i.test(optedOut.pill),
+      JSON.stringify(optedOut).slice(0, 180),
+    );
     await b.context.close();
   }
 
@@ -1036,32 +1096,11 @@ async function main() {
     await context.close();
   }
 
-  // 5. Optional clean join against a real share code.
-  if (process.env.E2E_JOIN_CODE) {
-    const code = process.env.E2E_JOIN_CODE.trim().toUpperCase();
-    const { context, page } = await newPage(browser);
-    await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
-    await onboard(page, 'Join Tester');
-    await page.click('.sync-pill');
-    await page.waitForSelector('.modal form[data-form="cloud-connect"]');
-    check('new device defaults to clean join (replace)', await page.isChecked('input[name="joinMode"][value="replace"]'));
-    await page.fill('#sync-code', code);
-    await page.click('form[data-form="cloud-connect"] button[type="submit"]');
-    await page.waitForFunction(() => {
-      try { const state = JSON.parse(localStorage.getItem('keystone.state.v1')); return state.profile && state.profile.name !== 'Join Tester'; } catch { return false; }
-    }, null, { timeout: 15000 });
-    const joined = await page.evaluate(() => JSON.parse(localStorage.getItem('keystone.state.v1')).profile.name);
-    const backup = await page.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith('keystone.backup.v1.')));
-    check('clean join loads the remote profile and saves a local backup first', joined !== 'Join Tester' && backup, `profile: ${joined}`);
-    await context.close();
-  }
-
   check('no uncaught page errors during browser flows', pageErrors.length === 0, pageErrors.slice(0, 2).join(' | '));
   await browser.close();
   const passed = results.filter((r) => r.ok).length;
   console.log(`\n${passed}/${results.length} browser checks passed.`);
   if (failed > 0) process.exitCode = 1;
-  if (!process.env.E2E_JOIN_CODE) console.log('Tip: set E2E_JOIN_CODE to also check clean join against your synced workspace.');
 }
 
 main().catch((error) => {

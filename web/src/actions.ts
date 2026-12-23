@@ -1,9 +1,10 @@
 import type { App } from './app';
 import {
-  P2PClient, STORAGE, aiChat, buildMessages, command, createLocalBackup, fetchServerInfo, getCloudMeta, isAiConfigured,
-  isOnline, isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards, replaceEngineFromJson,
-  replaceWorkspaceFromRecords, restoreLocalBackup, saveAiSettings, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
+  P2PClient, STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, command, createLocalBackup,
+  fetchServerInfo, getCloudMeta, isAiConfigured, isOnline, isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards,
+  replaceEngineFromJson, replaceWorkspaceFromRecords, restoreLocalBackup, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
 } from './core';
+import { buildFullBackup, clearPendingRestore, parseBackup, restoreDeviceExtras, savePendingRestore } from './backup';
 import { activeCards, activeDecks, activeNotes, subjectIds, subjectInfo } from './derive';
 import { mountIcons } from './icons';
 import type {
@@ -127,9 +128,10 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         }
         break;
       case 'sync-tab': {
-        const tab = ds.tab as 'server' | 'p2p' | 'offline';
+        const tab = ds.tab === 'p2p' || ds.tab === 'offline' ? ds.tab : 'account';
         if (tab !== 'p2p' && app.ui.p2p.active) app.stopP2P();
         app.ui.syncTab = tab;
+        app.ui.authError = '';
         app.render();
         break;
       }
@@ -481,23 +483,14 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         break;
 
       // ---------- sync center ----------
-      case 'sync-generate':
-        app.ui.syncDraft.code = generateSyncCode();
+      case 'auth-mode':
+        app.ui.authMode = target.dataset.mode === 'register' ? 'register' : 'login';
+        app.ui.authError = '';
         app.render();
         break;
-      case 'sync-copy':
-        await copyWithToast(app, app.ui.syncDraft.code, 'Share code copied.');
+      case 'account-backup':
+        downloadFullBackup(app);
         break;
-      case 'cloud-disconnect': {
-        const meta = getCloudMeta();
-        if (!window.confirm('Disconnect this device from server sync? Your work stays saved here.')) break;
-        saveCloudMeta({ ...meta, connected: false, cursor: 0, lastSyncAt: null });
-        app.ui.cloudStatus = 'offline';
-        app.ui.cloudMessage = '';
-        app.toast('Disconnected. Everything is still saved on this device.', 'info');
-        app.render();
-        break;
-      }
       case 'p2p-generate':
         app.ui.syncDraft.p2pCode = generateSyncCode();
         app.render();
@@ -549,25 +542,14 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         break;
 
       // ---------- settings / data ----------
-      case 'ai-toggle-key':
-        app.ui.showAiKey = !app.ui.showAiKey;
-        app.render();
+      case 'ai-test':
+        await testAiConnection(app);
         break;
-      case 'ai-clear': {
-        const defaults = { baseUrl: 'http://localhost:20128/v1', apiKey: '', model: 'auto' };
-        saveAiSettings(defaults);
-        app.ui.aiSettings = defaults;
-        app.ui.aiTest = { loading: false, ok: null, message: app.serverInfo?.ai_configured ? 'Local AI settings cleared. The server still has its own Omniroute key.' : 'Local AI settings cleared.' };
-        app.render();
-        app.toast('Local AI settings cleared.', 'info');
-        break;
-      }
       case 'check-updates':
         await checkUpdates(app);
         break;
       case 'export-workspace':
-        downloadFile(`keystone-workspace-${todayKey()}.json`, stateJson(), 'application/json');
-        app.toast('Workspace backup downloaded.', 'success');
+        downloadFullBackup(app);
         break;
       case 'import-workspace': {
         const input = document.getElementById('import-workspace-input') as HTMLInputElement | null;
@@ -1141,8 +1123,8 @@ async function submitAiCards(app: App, form: HTMLFormElement): Promise<void> {
     app.render();
     return;
   }
-  if (!isAiConfigured(app.ui.aiSettings, app.serverInfo)) {
-    d.error = 'Connect Omniroute in Settings → AI & Omniroute first.';
+  if (!isAiConfigured(app.serverInfo)) {
+    d.error = 'AI is not set up on this server yet. Ask the server owner to add ai.config.json.';
     app.render();
     return;
   }
@@ -1281,8 +1263,8 @@ async function explainStudy(app: App): Promise<void> {
   if (!s || s.done) return;
   const card = s.queue[s.index];
   if (!card) return;
-  if (!isAiConfigured(app.ui.aiSettings, app.serverInfo)) {
-    s.ai = { loading: false, text: '', error: 'AI is not connected yet. Open Settings → AI & Omniroute to add your Omniroute key, then try again.' };
+  if (!isAiConfigured(app.serverInfo)) {
+    s.ai = { loading: false, text: '', error: 'AI is not set up on this server yet. Ask the server owner to add ai.config.json, then try again.' };
     app.render();
     return;
   }
@@ -1322,8 +1304,8 @@ export async function sendTutorMessage(app: App, text: string): Promise<void> {
     app.toast('You are offline. The AI tutor needs a connection — notes, cards, Smart Mix and tasks still work.', 'info');
     return;
   }
-  if (!isAiConfigured(app.ui.aiSettings, app.serverInfo)) {
-    app.toast('Connect Omniroute first — it takes about a minute.', 'info');
+  if (!isAiConfigured(app.serverInfo)) {
+    app.toast('AI is not set up on this server yet.', 'info');
     app.ui.modal = 'settings';
     app.ui.settingsTab = 'ai';
     app.render();
@@ -1632,15 +1614,16 @@ function onNoteFieldInput(app: App, fieldName: string, value: string): void {
 function openSync(app: App): void {
   const meta = getCloudMeta();
   app.ui.syncDraft = {
-    serverUrl: app.ui.syncDraft.serverUrl || meta.serverUrl,
-    code: app.ui.syncDraft.code || meta.code,
+    serverUrl: '',
+    code: app.ui.account?.code || app.ui.syncDraft.code || meta.code,
     autoSync: meta.autoSync,
-    p2pServerUrl: app.ui.syncDraft.p2pServerUrl || meta.serverUrl,
-    p2pCode: app.ui.syncDraft.p2pCode || meta.code,
+    p2pServerUrl: app.ui.syncDraft.p2pServerUrl || '',
+    p2pCode: app.ui.syncDraft.p2pCode || app.ui.account?.code || meta.code,
     joinMode: !meta.connected ? (isWorkspaceUntouched() ? 'replace' : 'merge') : app.ui.syncDraft.joinMode,
   };
+  app.ui.authError = '';
   app.ui.modal = 'sync';
-  app.ui.syncTab = 'server';
+  app.ui.syncTab = 'account';
   app.render();
 }
 
@@ -1653,79 +1636,129 @@ async function copyWithToast(app: App, value: string, okMessage: string): Promis
   app.toast(ok ? okMessage : 'Could not copy automatically — select the code and copy it.', ok ? 'success' : 'error');
 }
 
-async function submitCloudConnect(app: App, form: HTMLFormElement): Promise<void> {
-  const serverUrl = field(form, '#sync-server-url').trim().replace(/\/+$/, '');
-  const code = field(form, '#sync-code').trim().toUpperCase();
-  if (!code) {
-    app.toast('Generate or enter a share code first.', 'error');
+async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void> {
+  const mode = app.ui.authMode;
+  const email = field(form, '[name="email"]').trim();
+  const password = field(form, '[name="password"]');
+  const name = mode === 'register' ? field(form, '[name="name"]').trim() : '';
+  app.ui.authError = '';
+  if (mode === 'register' && name.length < 2) {
+    app.ui.authError = 'Enter your name (at least 2 characters).';
+    app.render();
     return;
   }
-  const old = getCloudMeta();
-  const same = old.code === code && (old.serverUrl || '') === serverUrl;
-  const checkedJoin = form.querySelector('input[name="joinMode"]:checked') as HTMLInputElement | null;
-  const joinMode = checkedJoin?.value === 'merge' ? 'merge' : checkedJoin?.value === 'replace' ? 'replace' : app.ui.syncDraft.joinMode;
-  app.ui.syncDraft.joinMode = joinMode;
-  // Clean join: a new device adopts the server's workspace instead of merging the starter notes and cards.
-  if (!old.connected && joinMode === 'replace') {
-    if (!isOnline()) {
-      app.toast('You are offline. Connect to the internet once to join a synced workspace.', 'info');
-      return;
-    }
-    try {
-      createLocalBackup('Before joining a synced workspace');
-      const remote = await syncTransport(serverUrl, workspaceIdFor(code), 0, []);
-      if (remote.records.length > 0) {
-        const ws = replaceWorkspaceFromRecords(remote.records);
-        app.ws = ws;
-        app.ui.notes.draft = null;
-        app.ui.notes.selectedId = null;
-        app.ensureNoteDraft(null, true);
-        app.refreshAnalytics();
-        saveCloudMeta({
-          serverUrl,
-          code,
-          autoSync: app.ui.syncDraft.autoSync,
-          connected: true,
-          cursor: remote.cursor,
-          lastSyncAt: Date.now(),
-        });
-        app.ui.syncDraft.serverUrl = serverUrl;
-        app.ui.syncDraft.code = code;
-        app.ui.syncDraft.p2pServerUrl = app.ui.syncDraft.p2pServerUrl || serverUrl;
-        app.ui.syncDraft.p2pCode = app.ui.syncDraft.p2pCode || code;
-        app.ui.cloudStatus = 'synced';
-        app.ui.cloudMessage = '';
-        app.ui.modal = null;
-        app.ui.onboarding = null;
-        app.ui.route = 'home';
-        setHash('home');
-        app.persistUi();
-        app.toast('Joined cleanly — your synced workspace is on this device.', 'success');
-        app.render();
-        return;
-      }
-      // Nothing stored on the server yet: fall through and push this device's workspace.
-    } catch (error) {
-      app.toast(`Could not join the workspace: ${errMsg(error)}`, 'error');
-      return;
-    }
+  if (!email || !password) {
+    app.ui.authError = 'Enter your email and password.';
+    app.render();
+    return;
   }
-  saveCloudMeta({
-    serverUrl,
-    code,
-    autoSync: app.ui.syncDraft.autoSync,
-    connected: true,
-    cursor: same ? old.cursor : 0,
-    lastSyncAt: same ? old.lastSyncAt : null,
-  });
-  app.ui.syncDraft.serverUrl = serverUrl;
-  app.ui.syncDraft.code = code;
-  app.ui.syncDraft.p2pServerUrl = app.ui.syncDraft.p2pServerUrl || serverUrl;
-  app.ui.syncDraft.p2pCode = app.ui.syncDraft.p2pCode || code;
-  app.ui.cloudStatus = 'offline';
-  app.ui.cloudMessage = '';
+  if (mode === 'register' && password.length < 8) {
+    app.ui.authError = 'Use a password with at least 8 characters.';
+    app.render();
+    return;
+  }
+  if (!isOnline()) {
+    app.ui.authError = 'You are offline. Connect to the internet to sign in or create an account.';
+    app.render();
+    return;
+  }
+  const submit = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+  if (submit) {
+    submit.disabled = true;
+    submit.textContent = mode === 'register' ? 'Creating your account…' : 'Signing in…';
+  }
+  try {
+    const data = await accountAuth(mode, mode === 'register' ? { name, email, password } : { email, password });
+    app.ui.authError = '';
+    const outcome = await app.applyAccountSession(data);
+    if (outcome === 'needs-sync') {
+      await app.syncCloud(false);
+      app.toast(mode === 'register' ? 'Account created — your work is saved to it.' : `Signed in as ${data.user.email}.`, 'success');
+    } else if (outcome === 'opted-out') {
+      app.toast('Signed in. Cloud sync is off for this account, so your work stays on this device.', 'info');
+    } else if (outcome === 'adopted') {
+      app.toast(`Signed in as ${data.user.email}.`, 'success');
+    }
+    app.ui.syncTab = 'account';
+    app.render();
+  } catch (error) {
+    app.ui.authError = errMsg(error);
+    app.render();
+  }
+}
+
+async function changeCloudSync(app: App, enabled: boolean): Promise<void> {
+  const account = app.ui.account;
+  if (!account) return;
+  if (!isOnline()) {
+    app.toast('Connect to the internet to change cloud sync.', 'info');
+    app.render();
+    return;
+  }
+  if (!enabled && !window.confirm('Turn off cloud sync? The copy stored on the server is deleted. Your work stays on this device and you can turn sync on again later.')) {
+    app.render();
+    return;
+  }
+  try {
+    const res = await accountSyncSettings(enabled);
+    app.ui.account = { ...account, settings: { cloud_sync: res.cloud_sync } };
+    const meta = getCloudMeta();
+    if (enabled) {
+      saveCloudMeta({ ...meta, serverUrl: '', code: account.code, connected: true, cursor: 0, lastSyncAt: null });
+      app.ui.syncDraft.code = account.code;
+      app.ui.cloudStatus = 'offline';
+      app.ui.cloudMessage = '';
+      app.toast('Cloud sync is on. Saving your work to your account…', 'info');
+      await app.syncCloud(false);
+    } else {
+      clearPendingRestore();
+      saveCloudMeta({ ...meta, serverUrl: '', code: account.code, connected: false, cursor: 0, lastSyncAt: null });
+      app.ui.cloudStatus = 'offline';
+      app.ui.cloudMessage = '';
+      app.toast('Cloud sync is off. The server copy is deleted; your work stays on this device.', 'success');
+    }
+    app.render();
+  } catch (error) {
+    app.toast(errMsg(error), 'error');
+    app.render();
+  }
+}
+
+function downloadFullBackup(app: App): void {
+  try {
+    const backup = buildFullBackup({ workspaceJson: stateJson(), version: app.version, account: app.ui.account });
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadFile(`keystone-backup-${stamp}.json`, JSON.stringify(backup), 'application/json');
+    app.toast('Backup downloaded. Keep it somewhere safe.', 'success');
+  } catch (error) {
+    app.toast(`Could not create the backup: ${errMsg(error)}`, 'error');
+  }
+}
+
+async function testAiConnection(app: App): Promise<void> {
+  if (!isOnline()) {
+    app.ui.aiTest = { loading: false, ok: false, message: 'You are offline. AI works again when you reconnect.' };
+    app.render();
+    return;
+  }
+  app.ui.aiTest = { loading: true, ok: null, message: 'Testing the AI connection through the Keystone server…' };
   app.render();
-  await app.syncCloud(true);
+  try {
+    const reply = await aiChat([{ role: 'user', content: 'Reply with exactly one word: ready' }]);
+    const first = reply.trim().split(/\s+/).slice(0, 6).join(' ').slice(0, 50);
+    const provider = app.serverInfo?.ai_provider || 'AI';
+    const model = app.serverInfo?.ai_model ? ` (${app.serverInfo.ai_model})` : '';
+    app.ui.aiTest = {
+      loading: false,
+      ok: true,
+      message: `Connected — ${provider}${model} replied${first ? `: “${first}”` : ''}. Your tutor, card generator and explanations are ready.`,
+    };
+    app.toast('AI connection works.', 'success');
+  } catch (error) {
+    app.ui.aiTest = { loading: false, ok: false, message: errMsg(error) };
+    app.toast('AI connection test failed.', 'error');
+  }
+  app.render();
 }
 
 async function submitP2PStart(app: App, form: HTMLFormElement): Promise<void> {
@@ -1744,7 +1777,7 @@ async function submitP2PStart(app: App, form: HTMLFormElement): Promise<void> {
     return;
   }
   if (!code) {
-    app.toast('Generate or enter a share code first.', 'error');
+    app.toast('Generate or enter a pairing code first.', 'error');
     return;
   }
   d.p2pCode = code;
@@ -2000,32 +2033,6 @@ async function submitDailyGoal(app: App, form: HTMLFormElement): Promise<void> {
   }
 }
 
-async function submitAiSettings(app: App, form: HTMLFormElement): Promise<void> {
-  const baseUrl = field(form, '[name="base_url"]').trim() || 'http://localhost:20128/v1';
-  const model = field(form, '[name="model"]').trim() || 'auto';
-  const apiKey = field(form, '[name="api_key"]').trim();
-  if (!/^https?:\/\//i.test(baseUrl)) {
-    app.ui.aiTest = { loading: false, ok: false, message: 'The base URL must start with http:// or https://' };
-    app.render();
-    return;
-  }
-  const settings = { baseUrl, apiKey, model };
-  saveAiSettings(settings);
-  app.ui.aiSettings = settings;
-  app.ui.aiTest = { loading: true, ok: null, message: 'Testing the connection through the Keystone server…' };
-  app.render();
-  try {
-    const reply = await aiChat([{ role: 'user', content: 'Reply with exactly one word: ready' }], settings);
-    const first = reply.trim().split(/\s+/).slice(0, 6).join(' ').slice(0, 50);
-    app.ui.aiTest = { loading: false, ok: true, message: `Connected — Omniroute (${model}) replied${first ? `: “${first}”` : ''}. Your tutor, card generator and explanations are ready.` };
-    app.toast('AI connection works.', 'success');
-  } catch (error) {
-    app.ui.aiTest = { loading: false, ok: false, message: errMsg(error) };
-    app.toast('AI connection test failed.', 'error');
-  }
-  app.render();
-}
-
 async function checkUpdates(app: App): Promise<void> {
   app.ui.updateCheck = { loading: true, message: 'Checking the Keystone server…', ok: null };
   app.render();
@@ -2050,11 +2057,30 @@ async function checkUpdates(app: App): Promise<void> {
   app.render();
 }
 
-async function processWorkspaceImport(app: App, file: File): Promise<void> {
+async function processBackupRestore(app: App, file: File): Promise<void> {
   try {
-    const text = await file.text();
-    if (app.ws.profile) createLocalBackup('Before restoring a workspace file');
-    const ws: Workspace = replaceEngineFromJson(text);
+    const parsed = parseBackup(await file.text());
+    const signedIn = app.ui.account;
+    const cloudOnNow = Boolean(signedIn && signedIn.settings.cloud_sync);
+    const backupEmail = parsed.kind === 'full' ? parsed.accountEmail : null;
+    if (signedIn && cloudOnNow && backupEmail && backupEmail.toLowerCase() !== signedIn.user.email.toLowerCase()) {
+      throw new Error(`This backup belongs to ${backupEmail}. Sign out first, then restore it on this device.`);
+    }
+    if (app.ws.profile) createLocalBackup('Before restoring a backup');
+    let ws: Workspace;
+    let records: SyncRecord[] | null = null;
+    let accountEmail: string | null = null;
+    if (parsed.kind === 'full') {
+      ws = replaceEngineFromJson(JSON.stringify(parsed.workspace));
+      restoreDeviceExtras(parsed.device);
+      records = parsed.records.length > 0 ? parsed.records : null;
+      accountEmail = parsed.accountEmail;
+    } else if (parsed.kind === 'account') {
+      ws = replaceWorkspaceFromRecords(parsed.records);
+      records = parsed.records;
+    } else {
+      ws = replaceEngineFromJson(JSON.stringify(parsed.workspace));
+    }
     app.ws = ws;
     app.ui.importErrorSettings = '';
     app.ui.notes.draft = null;
@@ -2062,18 +2088,39 @@ async function processWorkspaceImport(app: App, file: File): Promise<void> {
     app.ui.notes.tagFilter = '';
     app.ui.notes.search = '';
     app.refreshAnalytics();
-    if (ws.profile) {
-      app.ensureNoteDraft(null, true);
-      app.ui.modal = null;
-      app.ui.route = 'home';
-      setHash('home');
-      app.persistUi();
-      app.toast('Workspace restored from backup.', 'success');
-      app.scheduleCloudSync();
-    } else {
+    if (!ws.profile) {
       app.ui.onboarding = profileToDraft(null, false);
       app.focusAfter = '#ob-name';
       app.toast('Backup loaded — finish setup to use this workspace.', 'info');
+      app.render();
+      return;
+    }
+    app.ensureNoteDraft(null, true);
+    app.ui.modal = null;
+    app.ui.route = 'home';
+    setHash('home');
+    app.persistUi();
+    const account = app.ui.account;
+    const cloudOn = Boolean(account && account.settings.cloud_sync);
+    if (records && account && cloudOn) {
+      if (isOnline()) {
+        try {
+          await accountRestoreCloud(records);
+          clearPendingRestore();
+          saveCloudMeta({ ...getCloudMeta(), serverUrl: '', code: account.code, connected: true, cursor: 0, lastSyncAt: Date.now() });
+          app.toast('Backup restored on this device and in your account.', 'success');
+        } catch (error) {
+          savePendingRestore(accountEmail, records);
+          app.toast(`Backup restored on this device. The account copy could not be updated yet (${errMsg(error)}); it will retry when you sync.`, 'info');
+        }
+      } else {
+        savePendingRestore(accountEmail, records);
+        app.toast('Backup restored on this device. It will update your account copy when you are back online.', 'info');
+      }
+    } else if (account && cloudOn) {
+      app.toast('Backup restored on this device. Your account copy was not changed (this backup has no sync history).', 'info');
+    } else {
+      app.toast('Backup restored on this device.', 'success');
     }
     app.render();
   } catch (error) {
@@ -2132,10 +2179,9 @@ export async function handleForm(app: App, form: HTMLFormElement): Promise<void>
         await sendTutorMessage(app, text);
         break;
       }
-      case 'cloud-connect': await submitCloudConnect(app, form); break;
+      case 'account-auth': await submitAccountAuth(app, form); break;
       case 'p2p-start': await submitP2PStart(app, form); break;
       case 'daily-goal': await submitDailyGoal(app, form); break;
-      case 'ai-settings': await submitAiSettings(app, form); break;
       default:
         console.warn('Unhandled form', name);
     }
@@ -2225,15 +2271,6 @@ export function handleInput(app: App, el: HTMLInputElement | HTMLTextAreaElement
     return;
   }
 
-  if (target.id === 'ai-base-url' || target.id === 'ai-model' || target.id === 'ai-key') {
-    app.ui.aiSettings = {
-      ...app.ui.aiSettings,
-      baseUrl: (document.getElementById('ai-base-url') as HTMLInputElement | null)?.value ?? app.ui.aiSettings.baseUrl,
-      model: (document.getElementById('ai-model') as HTMLInputElement | null)?.value ?? app.ui.aiSettings.model,
-      apiKey: (document.getElementById('ai-key') as HTMLInputElement | null)?.value ?? app.ui.aiSettings.apiKey,
-    };
-    return;
-  }
   if (target.id === 'import-tsv-text') {
     app.ui.importText = target.value;
     return;
@@ -2264,7 +2301,7 @@ export async function handleChange(app: App, el: HTMLInputElement | HTMLTextArea
     if (target.id === 'import-workspace-input') {
       const file = target.files?.[0];
       target.value = '';
-      if (file) await processWorkspaceImport(app, file);
+      if (file) await processBackupRestore(app, file);
       return;
     }
     if (target.id === 'import-tsv-file') {
@@ -2345,6 +2382,10 @@ export async function handleChange(app: App, el: HTMLInputElement | HTMLTextArea
     switch (changeKind) {
       case 'sync-autosync':
         app.ui.syncDraft.autoSync = target.checked;
+        saveCloudMeta({ ...getCloudMeta(), autoSync: target.checked });
+        break;
+      case 'cloud-sync':
+        await changeCloudSync(app, target.checked);
         break;
       case 'sync-join-mode':
         if (target instanceof HTMLInputElement && target.checked) {

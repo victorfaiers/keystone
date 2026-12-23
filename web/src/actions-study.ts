@@ -993,6 +993,7 @@ async function signOut(app: App): Promise<void> {
   } catch {
     // Offline or server unreachable: sign out locally anyway.
   }
+  const optedOut = app.ui.account?.settings.cloud_sync === false;
   app.ui.account = null;
   app.ui.modal = null;
   lastRagRow = null;
@@ -1009,7 +1010,12 @@ async function signOut(app: App): Promise<void> {
   app.ui.cloudStatus = 'offline';
   app.ui.cloudMessage = '';
   app.refreshSyncPillDom();
-  app.toast('Signed out. Your latest changes could not be sent, so they stay on this device.', 'info');
+  app.toast(
+    optedOut
+      ? 'Signed out. Cloud sync was off, so your work stays on this device.'
+      : 'Signed out. Your latest changes could not be sent, so they stay on this device.',
+    'info',
+  );
   app.render();
 }
 

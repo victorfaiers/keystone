@@ -4,6 +4,7 @@
 //! website, web server and database all start with one command and need no
 //! separate database service.
 
+use keystone_core::sync::workspace_id as derive_workspace_id;
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -133,6 +134,17 @@ pub struct Account {
     pub email: String,
     /// The sync code for this account's workspace. Devices enter the same code in Sync & devices.
     pub code: String,
+    /// Hashed workspace id derived from `code`.
+    pub workspace: String,
+    /// When false the account opted out of server storage: no study data is kept on the server.
+    pub cloud_sync: bool,
+    /// Account creation time (ms since the Unix epoch).
+    pub created_at: i64,
+}
+
+fn account_from_row(id: String, name: String, email: String, code: String, workspace: String, cloud_sync: i64, created_at: i64) -> Account {
+    let workspace = if workspace.trim().is_empty() { derive_workspace_id(&code) } else { workspace };
+    Account { id, name, email, code, workspace, cloud_sync: cloud_sync != 0, created_at }
 }
 
 #[derive(Debug, Clone)]
@@ -194,7 +206,9 @@ impl Db {
                pass_hash TEXT NOT NULL,
                salt TEXT NOT NULL,
                code TEXT NOT NULL UNIQUE,
-               created_at INTEGER NOT NULL
+               created_at INTEGER NOT NULL,
+               workspace TEXT NOT NULL DEFAULT '',
+               cloud_sync INTEGER NOT NULL DEFAULT 1
              );
              CREATE TABLE IF NOT EXISTS sessions (
                token_hash TEXT PRIMARY KEY,
@@ -209,6 +223,22 @@ impl Db {
              );",
         )
         .map_err(|e| format!("Could not prepare the database: {e}"))?;
+        // Older databases were created before accounts had cloud-sync settings.
+        ensure_column(&conn, "users", "workspace", "TEXT NOT NULL DEFAULT ''")?;
+        ensure_column(&conn, "users", "cloud_sync", "INTEGER NOT NULL DEFAULT 1")?;
+        let missing: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, code FROM users WHERE workspace IS NULL OR workspace = ''")
+                .map_err(|e| format!("Could not read accounts: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| format!("Could not read accounts: {e}"))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        for (id, code) in missing {
+            let workspace = derive_workspace_id(&code);
+            let _ = conn.execute("UPDATE users SET workspace = ?1 WHERE id = ?2", params![workspace, id]);
+        }
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -252,14 +282,15 @@ impl Db {
         let pass_hash = hex(&pbkdf2_sha256(password.as_bytes(), &decode_hex(&salt).unwrap_or_default()));
         let id = format!("user-{}", hex(&random_bytes(10)));
         let code = generate_sync_code();
+        let workspace = derive_workspace_id(&code);
         let created = now_ms() as i64;
         let display_name = if name.is_empty() { email_local(&email) } else { name.clone() };
         conn.execute(
-            "INSERT INTO users (id, name, email, pass_hash, salt, code, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, display_name, email, pass_hash, salt, code, created],
+            "INSERT INTO users (id, name, email, pass_hash, salt, code, created_at, workspace, cloud_sync) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
+            params![id, display_name, email, pass_hash, salt, code, created, workspace],
         )
         .map_err(|e| AuthError::Internal(format!("Could not create the account: {e}")))?;
-        Ok(Account { id, name: name_or_default(name, &email), email, code })
+        Ok(Account { id, name: name_or_default(name, &email), email, code, workspace, cloud_sync: true, created_at: created })
     }
 
     pub fn login(&self, email: &str, password: &str) -> Result<Account, AuthError> {
@@ -268,21 +299,21 @@ impl Db {
             return Err(AuthError::BadRequest("Enter your email and password.".into()));
         }
         let conn = self.lock()?;
-        let row: Option<(String, String, String, String, String, String)> = conn
+        let row: Option<(String, String, String, String, String, String, String, i64, i64)> = conn
             .query_row(
-                "SELECT id, name, email, pass_hash, salt, code FROM users WHERE email = ?1",
+                "SELECT id, name, email, pass_hash, salt, code, workspace, cloud_sync, created_at FROM users WHERE email = ?1",
                 params![email],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
             )
             .optional()
             .map_err(|e| AuthError::Internal(format!("Could not read the account: {e}")))?;
-        let Some((id, name, email, pass_hash, salt, code)) = row else {
+        let Some((id, name, email, pass_hash, salt, code, workspace, cloud_sync, created_at)) = row else {
             return Err(AuthError::Unauthorized("That email and password do not match an account.".into()));
         };
         if !verify_password(password, &salt, &pass_hash) {
             return Err(AuthError::Unauthorized("That email and password do not match an account.".into()));
         }
-        Ok(Account { id, name, email, code })
+        Ok(account_from_row(id, name, email, code, workspace, cloud_sync, created_at))
     }
 
     /// Create a session for the account and return the raw token for the cookie.
@@ -307,16 +338,18 @@ impl Db {
         }
         let conn = self.lock()?;
         let now = now_ms() as i64;
-        let row: Option<(String, String, String, String, i64)> = conn
+        let row: Option<(String, String, String, String, String, i64, i64, i64)> = conn
             .query_row(
-                "SELECT u.id, u.name, u.email, u.code, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
+                "SELECT u.id, u.name, u.email, u.code, u.workspace, u.cloud_sync, u.created_at, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
                 params![hash_token(token)],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
             )
             .optional()
             .map_err(|e| AuthError::Internal(format!("Could not read the session: {e}")))?;
         match row {
-            Some((id, name, email, code, expires_at)) if expires_at > now => Ok(Some(Account { id, name, email, code })),
+            Some((id, name, email, code, workspace, cloud_sync, created_at, expires_at)) if expires_at > now => {
+                Ok(Some(account_from_row(id, name, email, code, workspace, cloud_sync, created_at)))
+            }
             Some(_) => {
                 let _ = conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash_token(token)]);
                 Ok(None)
@@ -330,6 +363,38 @@ impl Db {
         conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash_token(token)])
             .map_err(|e| AuthError::Internal(format!("Could not end the session: {e}")))?;
         Ok(())
+    }
+
+    /// Sign out every session of an account (used when the account data is restored).
+    pub fn delete_sessions_for_user(&self, user_id: &str) -> Result<(), AuthError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])
+            .map_err(|e| AuthError::Internal(format!("Could not close the sessions: {e}")))?;
+        Ok(())
+    }
+
+    /// Turn cloud storage on or off for an account. Turning it off deletes the server copy of the work.
+    pub fn set_cloud_sync(&self, account: &Account, enabled: bool) -> Result<bool, AuthError> {
+        let conn = self.lock()?;
+        conn.execute("UPDATE users SET cloud_sync = ?1 WHERE id = ?2", params![if enabled { 1 } else { 0 }, account.id])
+            .map_err(|e| AuthError::Internal(format!("Could not save the sync setting: {e}")))?;
+        let mut purged = false;
+        if !enabled {
+            let removed = conn
+                .execute("DELETE FROM workspaces WHERE id = ?1", params![account.workspace])
+                .map_err(|e| AuthError::Internal(format!("Could not delete the cloud copy: {e}")))?;
+            purged = removed > 0;
+        }
+        Ok(purged)
+    }
+
+    /// Does an account own this workspace? `None` means no account owns it (a legacy share code).
+    pub fn workspace_sync_allowed(&self, workspace: &str) -> Result<Option<bool>, String> {
+        let conn = self.conn.lock().map_err(|_| "The database is busy.".to_string())?;
+        conn.query_row("SELECT cloud_sync FROM users WHERE workspace = ?1", params![workspace], |r| r.get::<_, i64>(0))
+            .optional()
+            .map(|row| row.map(|v| v != 0))
+            .map_err(|e| format!("Could not check the account: {e}"))
     }
 
     /// Read a stored workspace sync log (JSON) if present.
@@ -351,6 +416,20 @@ impl Db {
         .map_err(|e| format!("Could not save the workspace: {e}"))?;
         Ok(())
     }
+}
+
+fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> Result<(), String> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})")).map_err(|e| format!("Could not read the database layout: {e}"))?;
+    let exists = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| format!("Could not read the database layout: {e}"))?
+        .filter_map(|r| r.ok())
+        .any(|name| name == column);
+    if !exists {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+            .map_err(|e| format!("Could not update the database layout: {e}"))?;
+    }
+    Ok(())
 }
 
 fn email_local(email: &str) -> String {

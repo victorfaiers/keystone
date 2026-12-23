@@ -55,7 +55,7 @@ function stepOne(app: App): string {
     ${d.error ? `<p class="form-error" role="alert">${icon('circle-alert')} ${esc(d.error)}</p>` : ''}
     ${d.editing ? '' : `<div class="ob-sync-alt">
       <span class="ob-sync-icon">${icon('cloud')}</span>
-      <div><strong>Already use Keystone on another device?</strong><small>Enter your server and share code and this device will fill itself with your subjects, cards and notes.</small></div>
+      <div><strong>Already use Keystone on another device?</strong><small>Sign in with your account and this device will fill itself with your subjects, cards and notes.</small></div>
       <button type="button" class="btn btn-secondary btn-sm" data-action="ob-sync">${icon('refresh-cw')} Sync instead</button>
     </div>`}
   </div>`;
@@ -248,9 +248,9 @@ export function renderOnboarding(app: App): string {
       <ul class="ob-features">
         <li><span>${icon('brain-circuit')}</span><div><strong>Recall that adapts</strong><small>Spaced repetition schedules every card for you.</small></div></li>
         <li><span>${icon('notebook-tabs')}</span><div><strong>Notes that sync with Obsidian</strong><small>Plain Markdown with wikilinks you can take anywhere.</small></div></li>
-        <li><span>${icon('shield-check')}</span><div><strong>Yours, on every device</strong><small>Server sync, encrypted peer-to-peer or offline handoff files.</small></div></li>
+        <li><span>${icon('shield-check')}</span><div><strong>Yours, on every device</strong><small>One account with cloud sync, offline files and encrypted device-to-device sync.</small></div></li>
       </ul>
-      <div class="ob-brand-foot">${icon('sparkles')} Built-in AI tutor via Omniroute · works offline first</div>
+      <div class="ob-brand-foot">${icon('sparkles')} Built-in AI tutor · works offline first</div>
       <div class="ob-brand-orbit orbit-one"></div>
       <div class="ob-brand-orbit orbit-two"></div>
     </aside>

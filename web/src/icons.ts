@@ -14,7 +14,7 @@ import {
   FolderOpen, ArrowLeft, CirclePlus, CloudUpload, BookMarked, NotebookTabs, SquarePen, ArrowDown, ArrowUp, Volume2,
   VolumeX, PartyPopper, Grid2x2, Map, Workflow, BookOpenCheck, UserPlus, Trash, Minus, Moon, Sun,
   KeyRound, Unplug, Database, Terminal, Puzzle, List, Plug, CornerDownLeft, Brackets, Heart, Square, LogOut,
-  PenTool, Box,
+  PenTool, Box, LogIn,
 } from 'lucide';
 
 /** Only icons actually used are included, which keeps the JS bundle small. */
@@ -33,7 +33,7 @@ export const ICONS: Record<string, unknown> = {
   FolderOpen, ArrowLeft, CirclePlus, CloudUpload, BookMarked, NotebookTabs, SquarePen, ArrowDown, ArrowUp, Volume2,
   VolumeX, PartyPopper, Grid2x2, Map, Workflow, BookOpenCheck, UserPlus, Trash, Minus, Moon, Sun,
   KeyRound, Unplug, Database, Terminal, Puzzle, List, Plug, CornerDownLeft, Brackets, Heart, Square, LogOut,
-  PenTool, Box,
+  PenTool, Box, LogIn,
 };
 
 /** Replace <i data-lucide="..."> placeholders with inline SVGs. Safe to call after partial DOM updates. */

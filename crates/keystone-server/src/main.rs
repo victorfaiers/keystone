@@ -3,7 +3,7 @@
 use clap::{Args, Parser, Subcommand};
 use keystone_core::sync::{export_bundle_json, import_bundle_json, records_from_workspace, merge_records};
 use keystone_core::{plan_vault_sync, VaultFile, VaultPlan, Workspace};
-use keystone_server::{build_router, http_sync, AiConfig, AppState};
+use keystone_server::{backup as server_backup, build_router, http_sync, AiConfig, AppState};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -25,6 +25,33 @@ enum Commands {
     VaultSync(VaultSyncArgs),
     /// Create or merge offline handoff bundles.
     Bundle(BundleArgs),
+    /// Back up all accounts, sessions and synced workspaces into one file. Safe while the server runs.
+    Backup(BackupArgs),
+    /// Restore the whole database from a backup file after a bad update or bug. Stop the server first.
+    Restore(RestoreArgs),
+}
+
+#[derive(Args, Debug)]
+struct BackupArgs {
+    /// Where to write the backup. Default: <data-dir>/backups/keystone-backup-<timestamp>.db
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Keystone data directory (holds keystone.db).
+    #[arg(long, env = "KEYSTONE_DATA_DIR", default_value = ".keystone-data")]
+    data_dir: PathBuf,
+}
+
+#[derive(Args, Debug)]
+struct RestoreArgs {
+    /// Backup file to restore (made by `keystone backup`).
+    #[arg(long)]
+    from: PathBuf,
+    /// Keystone data directory (holds keystone.db).
+    #[arg(long, env = "KEYSTONE_DATA_DIR", default_value = ".keystone-data")]
+    data_dir: PathBuf,
+    /// Restore even if a server PID file exists. Use only after the server has stopped.
+    #[arg(long)]
+    force: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -47,6 +74,9 @@ struct ServeArgs {
     /// GitHub repository (owner/name) whose latest release supplies the Android and Windows downloads.
     #[arg(long, env = "KEYSTONE_GITHUB_REPO", default_value = "victorfaiers/keystone")]
     github_repo: String,
+    /// AI provider settings file (provider, base_url, api_key, model). Reloaded when it changes.
+    #[arg(long, env = "KEYSTONE_AI_CONFIG", default_value = "ai.config.json")]
+    ai_config: PathBuf,
 }
 
 #[derive(Args, Debug)]
@@ -261,6 +291,58 @@ async fn run_vault_sync(args: VaultSyncArgs) -> Result<(), String> {
     Ok(())
 }
 
+fn load_ai_config(path: &Path) -> AiConfig {
+    if path.is_file() {
+        match fs::read_to_string(path)
+            .map_err(|e| format!("Could not read {}: {e}", path.display()))
+            .and_then(|text| AiConfig::from_json_str(&text))
+        {
+            Ok(config) => return config,
+            Err(message) => eprintln!("Warning: {message}. Using OMNIROUTE_* from .env instead."),
+        }
+    }
+    AiConfig::new(
+        env_or("OMNIROUTE_BASE_URL", "http://localhost:20128/v1"),
+        env_or("OMNIROUTE_API_KEY", ""),
+        env_or("OMNIROUTE_MODEL", "auto"),
+        env_or("OMNIROUTE_TIMEOUT_SECONDS", "60").parse::<u64>().unwrap_or(60),
+    )
+}
+
+fn run_backup(args: BackupArgs) -> Result<(), String> {
+    let path = server_backup::create_backup(&args.data_dir, "keystone-backup", args.out.as_deref())?;
+    let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    println!("Backup written to {} ({:.1} KB).", path.display(), size as f64 / 1024.0);
+    println!("It holds every account, session and synced workspace in one file.");
+    println!("Restore it later with: keystone restore --from \"{}\"", path.display());
+    Ok(())
+}
+
+fn run_restore(args: RestoreArgs) -> Result<(), String> {
+    server_backup::validate_backup(&args.from)?;
+    let pid_path = args.data_dir.join("keystone.pid");
+    if !args.force {
+        if let Ok(raw) = fs::read_to_string(&pid_path) {
+            let pid = raw.trim().to_string();
+            if !pid.is_empty() {
+                return Err(format!(
+                    "Keystone is running (pid {pid}). Stop the server first (Ctrl+C in its window), then run restore again. Use --force only when the server is already stopped."
+                ));
+            }
+        }
+    }
+    let safety = server_backup::restore_backup(&args.data_dir, &args.from)?;
+    if args.force {
+        let _ = fs::remove_file(&pid_path);
+    }
+    println!("Restored {} over {}.", args.from.display(), server_backup::db_path(&args.data_dir).display());
+    if let Some(path) = safety {
+        println!("The database from before the restore was saved to {}.", path.display());
+    }
+    println!("Start Keystone again with: npm start");
+    Ok(())
+}
+
 fn run_bundle(args: BundleArgs) -> Result<(), String> {
     let now = now_ms();
     match args.action {
@@ -303,13 +385,15 @@ async fn shutdown_signal() {
 }
 
 async fn run_serve(args: ServeArgs) -> Result<(), String> {
-    let ai = AiConfig::new(
-        env_or("OMNIROUTE_BASE_URL", "http://localhost:20128/v1"),
-        env_or("OMNIROUTE_API_KEY", ""),
-        env_or("OMNIROUTE_MODEL", "auto"),
-        env_or("OMNIROUTE_TIMEOUT_SECONDS", "60").parse::<u64>().unwrap_or(60),
-    );
+    let ai = load_ai_config(&args.ai_config);
+    // Keep a daily automatic copy of the whole database, before it is opened or migrated.
+    match server_backup::auto_backup_on_start(&args.data_dir) {
+        Ok(Some(path)) => println!("  Backup    : {} (automatic)", path.display()),
+        Ok(None) => {}
+        Err(message) => eprintln!("Warning: automatic database backup failed: {message}"),
+    }
     let state = AppState::new(&args.data_dir, &args.web_dir, ai.clone())
+        .with_ai_config_file(&args.ai_config)
         .with_downloads(&args.downloads_dir)
         .with_github_repo(&args.github_repo);
     let app = build_router(state);
@@ -322,10 +406,16 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
     println!("Keystone v{}", keystone_core::VERSION);
     println!("  App + API : http://localhost:{}", args.port);
     println!("  Web dir   : {}", args.web_dir.display());
-    println!("  Data dir  : {} (database: keystone.db)", args.data_dir.display());
+    println!("  Data dir  : {} (database: keystone.db, backups: backups/)", args.data_dir.display());
     println!("  Downloads : {}", args.downloads_dir.display());
     println!("  Releases  : {}", if args.github_repo.trim().is_empty() { "local files only".to_string() } else { format!("https://github.com/{}/releases", args.github_repo.trim()) });
-    println!("  AI proxy  : {} (model {}, key {})", ai.base_url, ai.model, if ai.configured() { "configured" } else { "not set" });
+    println!(
+        "  AI        : {} ({}, model {}, key {})",
+        if args.ai_config.is_file() { args.ai_config.display().to_string() } else { "environment / .env".into() },
+        ai.provider_label(),
+        ai.model,
+        if ai.configured() { "configured" } else { "not set" }
+    );
     axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await.map_err(|e| format!("Server error: {e}"))?;
     let _ = std::fs::remove_file(&pid_path);
     Ok(())
@@ -346,9 +436,12 @@ async fn main() -> Result<(), String> {
         web_dir: PathBuf::from(env_or("KEYSTONE_WEB_DIR", "web/dist")),
         downloads_dir: PathBuf::from(env_or("KEYSTONE_DOWNLOADS_DIR", "downloads")),
         github_repo: env_or("KEYSTONE_GITHUB_REPO", "victorfaiers/keystone"),
+        ai_config: PathBuf::from(env_or("KEYSTONE_AI_CONFIG", "ai.config.json")),
     })) {
         Commands::Serve(args) => run_serve(args).await,
         Commands::VaultSync(args) => run_vault_sync(args).await,
         Commands::Bundle(args) => run_bundle(args),
+        Commands::Backup(args) => run_backup(args),
+        Commands::Restore(args) => run_restore(args),
     }
 }

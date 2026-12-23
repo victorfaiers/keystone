@@ -9,7 +9,7 @@ import init, {
   workspaceId,
 } from './wasm/keystone_wasm.js';
 import type {
-  AiSettings, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, ServerInfo, Subject,
+  AccountPayload, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, ServerInfo, Subject,
   SyncRecord, VaultFile, VaultPlan, Workspace,
 } from './types';
 import { generateDeviceId, loadJson, randomNonceHex, saveJson, uid } from './ui';
@@ -17,7 +17,6 @@ import { generateDeviceId, loadJson, randomNonceHex, saveJson, uid } from './ui'
 export const STORAGE = {
   state: 'keystone.state.v1',
   device: 'keystone.device.v1',
-  ai: 'keystone.ai.v1',
   sync: 'keystone.sync.v1',
   ui: 'keystone.ui.v1',
   /** '0' while the workspace is still the starter copy made by onboarding. */
@@ -256,7 +255,7 @@ export function restoreLocalBackup(id: string): Workspace {
  * Used when a student signs out on a shared computer, so the next student starts clean.
  */
 export function clearDeviceWorkspace(): void {
-  const drop = new Set<string>([STORAGE.state, STORAGE.sync, STORAGE.ui, STORAGE.touched]);
+  const drop = new Set<string>([STORAGE.state, STORAGE.sync, STORAGE.ui, STORAGE.touched, 'keystone.ai.v1', 'keystone.pending-restore.v1']);
   try {
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i);
@@ -296,21 +295,74 @@ export function workspaceIdFor(code: string): string {
   return workspaceId(code.trim());
 }
 
+// ----------------------------- account API -----------------------------
+
+/** True when the Keystone server has AI configured in ai.config.json. */
+export function isAiConfigured(serverInfo: ServerInfo | null): boolean {
+  return Boolean(serverInfo?.ai_configured);
+}
+
+/** Fetch a same-origin (or desktop sidecar) API path with the account session cookie. */
+export function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const base = localApiBase();
+  return fetch(base ? `${base}${path}` : path, { credentials: 'include', ...init });
+}
+
+async function apiJson(res: Response): Promise<Record<string, unknown>> {
+  try {
+    return (await res.json()) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+function apiMessage(data: Record<string, unknown>, fallback: string): string {
+  return typeof data.message === 'string' && data.message.trim() ? data.message : fallback;
+}
+
+/** Create an account or sign in. The server sets the session cookie in the reply. */
+export async function accountAuth(mode: 'login' | 'register', input: { name?: string; email: string; password: string }): Promise<AccountPayload> {
+  let res: Response;
+  try {
+    res = await apiFetch(`/api/auth/${mode}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+  } catch {
+    throw new Error('Could not reach the Keystone server. Check your connection and try again.');
+  }
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, mode === 'register' ? 'Could not create the account.' : 'Could not sign in.'));
+  return data as unknown as AccountPayload;
+}
+
+/** Turn server storage on or off for the signed-in account. */
+export async function accountSyncSettings(cloudSync: boolean): Promise<{ cloud_sync: boolean; purged: boolean }> {
+  const res = await apiFetch('/api/account/sync-settings', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ cloud_sync: cloudSync }),
+  });
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not save the sync setting.'));
+  const settings = (data.settings || {}) as { cloud_sync?: boolean };
+  return { cloud_sync: settings.cloud_sync !== false, purged: Boolean(data.purged) };
+}
+
+/** Replace the signed-in account's cloud copy with the records from a backup file. */
+export async function accountRestoreCloud(records: SyncRecord[]): Promise<{ cursor: number }> {
+  const res = await apiFetch('/api/account/restore', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ format: 'keystone-account-backup', version: 1, records }),
+  });
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not update the cloud copy from this backup.'));
+  return { cursor: typeof data.cursor === 'number' ? data.cursor : 0 };
+}
+
 // ----------------------------- AI -----------------------------
-
-export const DEFAULT_AI_BASE = 'http://localhost:20128/v1';
-
-export function getAiSettings(): AiSettings {
-  return loadJson<AiSettings>(STORAGE.ai, { baseUrl: DEFAULT_AI_BASE, apiKey: '', model: 'auto' });
-}
-
-export function saveAiSettings(settings: AiSettings): void {
-  saveJson(STORAGE.ai, settings);
-}
-
-export function isAiConfigured(ai: AiSettings, serverInfo: ServerInfo | null): boolean {
-  return Boolean(ai.apiKey.trim()) || Boolean(serverInfo?.ai_configured);
-}
 
 export class AiRequestError extends Error {
   code: string;
@@ -333,26 +385,16 @@ export function isAbortError(error: unknown): boolean {
 }
 
 function friendlyAiError(status: number, payload: Record<string, unknown>): string {
-  if (status === 401 || status === 403) return 'Omniroute rejected the API key. Check the key in Settings → AI & Omniroute.';
-  if (status === 429) return 'Omniroute is busy or you reached its rate limit. Wait a moment and try again.';
-  if (status === 502 || status === 503 || status === 504) return 'The AI service is not reachable right now. Check Omniroute and your connection, then try again.';
   const message = typeof payload.message === 'string' ? payload.message : '';
+  if (status === 401 || status === 403) return 'The AI service rejected the server key. Check ai.config.json on the Keystone server.';
+  if (status === 429) return 'The AI service is busy or you reached its rate limit. Wait a moment and try again.';
+  if (status === 502 || status === 503 || status === 504) return message || 'The AI service is not set up or not reachable right now. Check ai.config.json on the Keystone server and your connection, then try again.';
   return message || 'The AI request failed. Try again.';
 }
 
-/** Call the Keystone AI proxy. Keys in browser settings override server env vars. */
-export async function aiChat(messages: ChatMsg[], settings?: AiSettings, options: AiChatOptions = {}): Promise<string> {
-  const ai = settings ?? getAiSettings();
+/** Call the Keystone AI proxy. The server's ai.config.json supplies the provider, key and model. */
+export async function aiChat(messages: ChatMsg[], options: AiChatOptions = {}): Promise<string> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (ai.apiKey.trim()) {
-    headers['x-omniroute-key'] = ai.apiKey.trim();
-    // Only send overrides that differ from Keystone's defaults, so a server-wide
-    // Omniroute base URL/model still applies when the user only pastes a key.
-    const baseUrl = (ai.baseUrl || '').trim().replace(/\/+$/, '');
-    if (baseUrl && baseUrl !== DEFAULT_AI_BASE) headers['x-omniroute-base-url'] = baseUrl;
-    const model = (ai.model || '').trim();
-    if (model && model !== 'auto') headers['x-omniroute-model'] = model;
-  }
   const wantsStream = Boolean(options.onDelta);
   let response: Response;
   try {
@@ -424,6 +466,7 @@ export async function aiChat(messages: ChatMsg[], settings?: AiSettings, options
   if (typeof payload.content !== 'string') throw new AiRequestError('The AI proxy returned an empty answer.', 'empty');
   return payload.content;
 }
+
 
 export function buildMessages(kind: 'tutor' | 'cards' | 'explain', payload: Record<string, unknown>): ChatMsg[] {
   return JSON.parse(buildAiMessages(kind, JSON.stringify(payload))) as ChatMsg[];

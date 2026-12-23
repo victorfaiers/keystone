@@ -1,5 +1,6 @@
 //! Keystone server: accounts, SQLite database, sync storage, encrypted P2P relay, AI proxy, website host.
 
+pub mod backup;
 pub mod db;
 
 use crate::db::{Account, AuthError, Db, SESSION_COOKIE};
@@ -19,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{mpsc, Mutex};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{Any, CorsLayer};
@@ -31,26 +32,123 @@ use uuid::Uuid;
 pub const MAX_SYNC_RECORDS: usize = 10_000;
 const MAX_WS_RELAY_BYTES: usize = 32_000_000;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AiConfig {
+    /// Display name of the provider, e.g. "Omniroute", "OpenAI", "OpenRouter", "Ollama".
+    #[serde(default)]
+    pub provider: String,
+    /// OpenAI-compatible API root, e.g. https://api.openai.com/v1 (no /chat/completions).
+    #[serde(default, alias = "baseUrl")]
     pub base_url: String,
+    #[serde(default, alias = "apiKey", alias = "key")]
     pub api_key: String,
+    #[serde(default)]
     pub model: String,
+    #[serde(default, alias = "timeoutSeconds")]
     pub timeout_seconds: u64,
+}
+
+/// Known providers: label, default base URL, default model. Any other provider needs a base_url.
+fn provider_preset(key: &str) -> (&'static str, &'static str, &'static str) {
+    match key {
+        "omniroute" => ("Omniroute", "http://localhost:20128/v1", "auto"),
+        "openai" => ("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
+        "openrouter" => ("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
+        "groq" => ("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+        "gemini" | "google" => ("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.0-flash"),
+        "deepseek" => ("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+        "mistral" => ("Mistral", "https://api.mistral.ai/v1", "mistral-small-latest"),
+        "xai" => ("xAI", "https://api.x.ai/v1", "grok-3-mini"),
+        "ollama" => ("Ollama", "http://localhost:11434/v1", "llama3.1"),
+        _ => ("", "", "auto"),
+    }
 }
 
 impl AiConfig {
     pub fn new(base_url: impl Into<String>, api_key: impl Into<String>, model: impl Into<String>, timeout_seconds: u64) -> Self {
         Self {
+            provider: "Omniroute".into(),
             base_url: base_url.into(),
             api_key: api_key.into(),
             model: model.into(),
             timeout_seconds: timeout_seconds.max(5),
         }
     }
+
+    /// Read one `ai.config.json` document. Only `api_key` and `provider`/`base_url` are needed;
+    /// the provider fills in a sensible URL and model when they are left out.
+    pub fn from_json_str(text: &str) -> Result<Self, String> {
+        let value: Value = serde_json::from_str(text).map_err(|e| format!("ai.config.json is not valid JSON: {e}"))?;
+        if !value.is_object() {
+            return Err("ai.config.json must be a JSON object with provider, base_url, api_key and model.".into());
+        }
+        let field = |key: &str| value.get(key).and_then(|v| v.as_str()).map(str::trim).unwrap_or("").to_string();
+        let raw_provider = field("provider");
+        let provider_key = raw_provider.to_lowercase();
+        let provider_key = if provider_key.is_empty() { "omniroute".to_string() } else { provider_key };
+        let (preset_label, preset_base, preset_model) = provider_preset(&provider_key);
+        let label = if !preset_label.is_empty() { preset_label.to_string() } else { raw_provider.clone() };
+        let mut base_url = field("base_url");
+        if base_url.is_empty() {
+            base_url = field("baseUrl");
+        }
+        if base_url.is_empty() {
+            base_url = preset_base.to_string();
+        }
+        let base_url = base_url.trim_end_matches('/').to_string();
+        if base_url.is_empty() {
+            return Err(format!("ai.config.json: provider '{provider_key}' needs a base_url (for example https://api.openai.com/v1)."));
+        }
+        if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+            return Err("ai.config.json: base_url must start with http:// or https://.".into());
+        }
+        let mut api_key = field("api_key");
+        if api_key.is_empty() {
+            api_key = field("apiKey");
+        }
+        if api_key.is_empty() {
+            api_key = field("key");
+        }
+        let mut model = field("model");
+        if model.is_empty() {
+            model = preset_model.to_string();
+        }
+        let timeout = value
+            .get("timeout_seconds")
+            .or_else(|| value.get("timeoutSeconds"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(60)
+            .max(5);
+        Ok(Self { provider: label, base_url, api_key, model, timeout_seconds: timeout })
+    }
+
+    pub fn provider_label(&self) -> &str {
+        let name = self.provider.trim();
+        if name.is_empty() {
+            "Omniroute"
+        } else {
+            name
+        }
+    }
+
     pub fn configured(&self) -> bool {
         !self.api_key.trim().is_empty()
     }
+}
+
+fn read_ai_file(path: &FsPath) -> Result<(AiConfig, SystemTime), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let config = AiConfig::from_json_str(&text)?;
+    Ok((config, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)))
+}
+
+#[derive(Clone)]
+struct AiRuntime {
+    config: AiConfig,
+    /// `ai.config.json` to watch for changes. When it is edited the server reloads it without a restart.
+    file: Option<PathBuf>,
+    modified: Option<SystemTime>,
 }
 
 #[derive(Clone)]
@@ -63,7 +161,7 @@ pub struct AppState {
     pub github_repo: String,
     /// Cached answer from GitHub: when it was fetched and the release (or `None` on failure).
     github_cache: Arc<Mutex<Option<(Instant, Option<Value>)>>>,
-    pub ai: Arc<AiConfig>,
+    ai: Arc<StdMutex<AiRuntime>>,
     pub http: reqwest::Client,
     /// Embedded SQLite database for accounts, sessions and synced workspaces.
     pub db: Arc<Db>,
@@ -88,12 +186,69 @@ impl AppState {
             downloads_dir,
             github_repo: String::new(),
             github_cache: Arc::new(Mutex::new(None)),
-            ai: Arc::new(ai),
+            ai: Arc::new(StdMutex::new(AiRuntime { config: ai, file: None, modified: None })),
             http,
             db: Arc::new(db),
             store: Arc::new(Mutex::new(SyncStore::default())),
             rooms: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Point the server at an `ai.config.json` file. A missing file is watched too, so adding
+    /// one later switches AI on without a restart. Edits to the file reload automatically.
+    pub fn with_ai_config_file(mut self, path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let runtime = if path.exists() {
+            match read_ai_file(&path) {
+                Ok((config, modified)) => AiRuntime { config, file: Some(path), modified: Some(modified) },
+                Err(message) => {
+                    eprintln!("Warning: {message}. Using the environment AI settings instead.");
+                    let mut rt = AiRuntime { config: AiConfig::new("", "", "auto", 60), file: None, modified: None };
+                    if let Ok(guard) = self.ai.lock() {
+                        rt.config = guard.config.clone();
+                    }
+                    rt
+                }
+            }
+        } else {
+            let mut rt = AiRuntime { config: AiConfig::new("", "", "auto", 60), file: Some(path), modified: None };
+            if let Ok(guard) = self.ai.lock() {
+                rt.config = guard.config.clone();
+            }
+            rt
+        };
+        self.ai = Arc::new(StdMutex::new(runtime));
+        self
+    }
+
+    /// Current AI settings. Re-reads `ai.config.json` when the file changed.
+    pub fn ai_config(&self) -> AiConfig {
+        if let Ok(mut rt) = self.ai.lock() {
+            if let Some(file) = rt.file.clone() {
+                let current = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+                let changed = match (&current, &rt.modified) {
+                    (Some(now), Some(before)) => now != before,
+                    (Some(_), None) => true,
+                    _ => false,
+                };
+                if changed {
+                    if let Some(modified) = current {
+                        match read_ai_file(&file) {
+                            Ok((config, modified)) => {
+                                rt.config = config;
+                                rt.modified = Some(modified);
+                            }
+                            Err(message) => {
+                                eprintln!("Warning: {message}. Keeping the previous AI settings.");
+                                rt.modified = Some(modified);
+                            }
+                        }
+                    }
+                }
+            }
+            return rt.config.clone();
+        }
+        AiConfig::new("", "", "auto", 60)
     }
 
     /// Set the folder that holds downloadable app builds (default: `<data_dir>/downloads`).
@@ -187,21 +342,28 @@ fn persist_log(state: &AppState, workspace: &str, log: &WorkspaceLog) -> Result<
 
 /// Health, version and AI setup status.
 pub async fn health(State(state): State<AppState>) -> Json<Value> {
+    let ai = state.ai_config();
     Json(json!({
         "status": "ok",
         "name": "keystone",
         "version": keystone_core::VERSION,
-        "ai_configured": state.ai.configured(),
-        "ai_base_url": state.ai.base_url,
-        "ai_model": state.ai.model,
+        "ai_configured": ai.configured(),
+        "ai_provider": ai.provider_label(),
+        "ai_base_url": ai.base_url,
+        "ai_model": ai.model,
         "sync": "ready",
         "time": chrono::Utc::now().to_rfc3339(),
     }))
 }
 
+fn valid_record(rec: &SyncRecord) -> bool {
+    !rec.key.is_empty() && rec.key.len() <= 300 && rec.kind.len() <= 40 && rec.id.len() <= 160
+}
+
 /// Push records and pull everything changed after `since`.
 pub async fn sync(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<SyncRequest>,
 ) -> Result<Json<SyncResponse>, Response> {
     if !valid_workspace(&req.workspace) {
@@ -211,8 +373,27 @@ pub async fn sync(
         return Err(error_json(StatusCode::PAYLOAD_TOO_LARGE, "too_many_records", format!("A sync can carry at most {MAX_SYNC_RECORDS} records.")));
     }
     for rec in &req.records {
-        if rec.key.is_empty() || rec.key.len() > 300 || rec.kind.len() > 40 || rec.id.len() > 160 {
+        if !valid_record(rec) {
             return Err(error_json(StatusCode::BAD_REQUEST, "invalid_record", "A sync record has an invalid key or id."));
+        }
+    }
+    // Accounts can opt out of server storage. Their workspace is deleted and stays private to each device.
+    let owned = match state.db.workspace_sync_allowed(&req.workspace) {
+        Ok(Some(false)) => {
+            return Err(error_json(
+                StatusCode::FORBIDDEN,
+                "sync_disabled",
+                "Cloud sync is off for this account. Turn it on in Account & sync to store your work on the server.",
+            ));
+        }
+        Ok(value) => value,
+        Err(message) => return Err(error_json(StatusCode::INTERNAL_SERVER_ERROR, "server_error", message)),
+    };
+    // A workspace owned by an account only accepts writes from that account's signed-in session.
+    if owned == Some(true) && !req.records.is_empty() {
+        let account = require_account(&state, &headers)?;
+        if account.workspace != req.workspace {
+            return Err(error_json(StatusCode::FORBIDDEN, "workspace_forbidden", "This workspace belongs to another account."));
         }
     }
 
@@ -372,12 +553,8 @@ async fn handle_socket(socket: WebSocket, workspace: String, state: AppState) {
     broadcast_presence(&state, &workspace).await;
 }
 
-fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
-}
-
 fn extract_ai_content(value: &Value) -> Result<String, String> {
-    let choice = value.get("choices").and_then(|v| v.as_array()).and_then(|a| a.first()).ok_or("Omniroute returned no choices.")?;
+    let choice = value.get("choices").and_then(|v| v.as_array()).and_then(|a| a.first()).ok_or("The AI service returned no choices.")?;
     if let Some(content) = choice.pointer("/message/content") {
         if let Some(text) = content.as_str() {
             if !text.trim().is_empty() { return Ok(text.to_string()); }
@@ -390,13 +567,13 @@ fn extract_ai_content(value: &Value) -> Result<String, String> {
     if let Some(text) = choice.get("text").and_then(|v| v.as_str()) {
         if !text.trim().is_empty() { return Ok(text.to_string()); }
     }
-    Err("Omniroute returned no text.".into())
+    Err("The AI service returned no text.".into())
 }
 
-/// OpenAI-compatible Omniroute proxy. Keys from headers take precedence over server env.
+/// OpenAI-compatible AI proxy. Always uses the server's `ai.config.json` (or environment fallback),
+/// so every signed-in user gets AI without entering keys or URLs. Caller headers are ignored.
 pub async fn ai_chat(
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(req): Json<AiChatRequest>,
 ) -> Result<Response, Response> {
     if req.messages.is_empty() || req.messages.len() > 40 {
@@ -416,35 +593,27 @@ pub async fn ai_chat(
         return Err(error_json(StatusCode::PAYLOAD_TOO_LARGE, "prompt_too_large", "This conversation is too long. Start a new chat."));
     }
 
-    // SECURITY: the server's own Omniroute key is only ever sent to the server-configured base URL.
-    // A caller-supplied base URL or model is honoured only together with the caller's own key,
-    // so an untrusted request cannot redirect the server key to another host.
-    let (key, base, model) = match header_string(&headers, "x-omniroute-key") {
-        Some(caller_key) => {
-            let base = header_string(&headers, "x-omniroute-base-url").unwrap_or_else(|| state.ai.base_url.trim().to_string());
-            let model = header_string(&headers, "x-omniroute-model").unwrap_or_else(|| "auto".to_string());
-            (caller_key, base, model)
-        }
-        None => {
-            let base = state.ai.base_url.trim().to_string();
-            let model = if state.ai.model.trim().is_empty() { "auto".to_string() } else { state.ai.model.trim().to_string() };
-            (state.ai.api_key.trim().to_string(), base, model)
-        }
-    };
+    // SECURITY: the server's key is only ever sent to the server-configured base URL.
+    // No request header can change the key, the URL or the model.
+    let ai = state.ai_config();
+    let label = ai.provider_label().to_string();
+    let key = ai.api_key.trim().to_string();
+    let base = ai.base_url.trim().trim_end_matches('/').to_string();
+    let model = if ai.model.trim().is_empty() { "auto".to_string() } else { ai.model.trim().to_string() };
     if key.is_empty() {
         return Err(error_json(
             StatusCode::SERVICE_UNAVAILABLE,
             "omniroute_not_configured",
-            "Omniroute is not connected. Add your API key in Settings → AI & Omniroute, or set OMNIROUTE_API_KEY on the server.",
+            format!("{label} is not connected. Add your API key to ai.config.json on the Keystone server."),
         ));
     }
     if !(base.starts_with("http://") || base.starts_with("https://")) {
-        return Err(error_json(StatusCode::BAD_REQUEST, "invalid_base_url", "The Omniroute base URL must start with http:// or https://."));
+        return Err(error_json(StatusCode::BAD_REQUEST, "invalid_base_url", "The AI base URL in ai.config.json must start with http:// or https://."));
     }
-    let endpoint = if base.trim_end_matches('/').ends_with("/chat/completions") {
-        base.trim_end_matches('/').to_string()
+    let endpoint = if base.ends_with("/chat/completions") {
+        base.clone()
     } else {
-        format!("{}/chat/completions", base.trim_end_matches('/'))
+        format!("{base}/chat/completions")
     };
 
     let mut body = json!({
@@ -462,6 +631,7 @@ pub async fn ai_chat(
         .post(&endpoint)
         .bearer_auth(&key)
         .header("content-type", "application/json")
+        .timeout(Duration::from_secs(ai.timeout_seconds))
         .json(&body)
         .send()
         .await;
@@ -469,13 +639,13 @@ pub async fn ai_chat(
     let res = match upstream {
         Ok(r) => r,
         Err(e) if e.is_timeout() => {
-            return Err(error_json(StatusCode::GATEWAY_TIMEOUT, "omniroute_timeout", "Omniroute timed out. Try again or use a smaller prompt."));
+            return Err(error_json(StatusCode::GATEWAY_TIMEOUT, "omniroute_timeout", format!("{label} timed out. Try again or use a smaller prompt.")));
         }
         Err(_) => {
             return Err(error_json(
                 StatusCode::BAD_GATEWAY,
                 "omniroute_unreachable",
-                format!("Could not reach Omniroute at {}. Check that it is running and the base URL is correct.", base),
+                format!("Could not reach {label} at {base}. Check that the AI service is running and the base URL in ai.config.json is correct."),
             ));
         }
     };
@@ -504,7 +674,7 @@ pub async fn ai_chat(
     let payload: Value = match res.json::<Value>().await {
         Ok(v) => v,
         Err(_) => {
-            return Err(error_json(StatusCode::BAD_GATEWAY, "omniroute_bad_response", "Omniroute returned a response that was not JSON."));
+            return Err(error_json(StatusCode::BAD_GATEWAY, "omniroute_bad_response", format!("{label} returned a response that was not JSON.")));
         }
     };
     if !status.is_success() {
@@ -517,8 +687,8 @@ pub async fn ai_chat(
             .take(400)
             .collect::<String>();
         let friendly = match status.as_u16() {
-            401 | 403 => "Omniroute rejected the API key. Check the key in Settings → AI & Omniroute.".to_string(),
-            429 => "Omniroute is rate-limiting requests. Wait a moment and try again.".to_string(),
+            401 | 403 => "The AI service rejected the API key. Check the key in ai.config.json on the Keystone server.".to_string(),
+            429 => "The AI service is rate-limiting requests. Wait a moment and try again.".to_string(),
             _ => upstream_message,
         };
         return Err(error_json(StatusCode::BAD_GATEWAY, "omniroute_error", friendly));
@@ -593,7 +763,8 @@ fn auth_payload(account: &Account) -> Value {
         "authenticated": true,
         "user": { "id": account.id, "name": account.name, "email": account.email },
         "code": account.code,
-        "workspace": derive_workspace_id(&account.code),
+        "workspace": account.workspace,
+        "settings": { "cloud_sync": account.cloud_sync },
     })
 }
 
@@ -659,6 +830,110 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
         Ok(None) => Json(json!({ "authenticated": false })).into_response(),
         Err(e) => auth_error(e),
     }
+}
+
+fn require_account(state: &AppState, headers: &HeaderMap) -> Result<Account, Response> {
+    let Some(token) = session_token(headers) else {
+        return Err(error_json(StatusCode::UNAUTHORIZED, "unauthorized", "Sign in to your account first."));
+    };
+    match state.db.account_for_session(&token) {
+        Ok(Some(account)) => Ok(account),
+        Ok(None) => Err(error_json(StatusCode::UNAUTHORIZED, "unauthorized", "Your session has ended. Sign in again.")),
+        Err(e) => Err(auth_error(e)),
+    }
+}
+
+#[derive(Deserialize, Debug)]
+pub struct SyncSettingsRequest {
+    cloud_sync: bool,
+}
+
+/// Turn server storage on or off for the signed-in account. Turning it off deletes the server
+/// copy of the work; the data on each device stays. Turning it on again accepts a fresh upload.
+pub async fn account_sync_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<SyncSettingsRequest>,
+) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(response) => return response,
+    };
+    match state.db.set_cloud_sync(&account, req.cloud_sync) {
+        Ok(purged) => {
+            if !req.cloud_sync {
+                // Drop the cached copy too, so no request can read the old log from memory.
+                let mut store = state.store.lock().await;
+                store.logs.remove(&account.workspace);
+                store.loaded.remove(&account.workspace);
+            }
+            Json(json!({
+                "ok": true,
+                "settings": { "cloud_sync": req.cloud_sync },
+                "purged": purged,
+            }))
+            .into_response()
+        }
+        Err(e) => auth_error(e),
+    }
+}
+
+#[derive(Deserialize, Debug)]
+pub struct AccountRestoreRequest {
+    #[serde(default)]
+    format: String,
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    records: Vec<SyncRecord>,
+}
+
+/// Replace the signed-in account's server copy with a backup file's records.
+/// The app sends the same records it has restored on the device, so both sides match again.
+pub async fn account_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AccountRestoreRequest>,
+) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(response) => return response,
+    };
+    if req.format != "keystone-account-backup" || req.version != 1 {
+        return error_json(StatusCode::BAD_REQUEST, "invalid_backup", "That file is not a Keystone account backup.");
+    }
+    if req.records.len() > MAX_SYNC_RECORDS {
+        return error_json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_many_records",
+            format!("A backup can carry at most {MAX_SYNC_RECORDS} records."),
+        );
+    }
+    let mut log = WorkspaceLog::default();
+    for rec in req.records {
+        if !valid_record(&rec) {
+            return error_json(StatusCode::BAD_REQUEST, "invalid_record", "The backup has a record with an invalid key or id.");
+        }
+        log.cursor = log.cursor.saturating_add(1);
+        let seq = log.cursor;
+        log.records.insert(rec.key.clone(), StoredRecord { seq, record: rec });
+    }
+    let mut store = state.store.lock().await;
+    if let Err(message) = persist_log(&state, &account.workspace, &log) {
+        return error_json(StatusCode::INTERNAL_SERVER_ERROR, "persist_failed", message);
+    }
+    if let Err(e) = state.db.set_cloud_sync(&account, true) {
+        return auth_error(e);
+    }
+    store.logs.insert(account.workspace.clone(), log.clone());
+    store.loaded.insert(account.workspace.clone());
+    Json(json!({
+        "ok": true,
+        "cursor": log.cursor,
+        "restored": log.records.len(),
+        "settings": { "cloud_sync": true },
+    }))
+    .into_response()
 }
 
 // ----------------------------- downloads -----------------------------
@@ -899,6 +1174,8 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/me", get(me))
+        .route("/api/account/sync-settings", post(account_sync_settings))
+        .route("/api/account/restore", post(account_restore))
         .route("/api/downloads", get(downloads))
         .route("/downloads/{file}", get(download_file))
         .route("/api/sync", post(sync))

@@ -122,7 +122,7 @@ export function renderDeckModal(app: App): string {
 export function renderAiCardsModal(app: App): string {
   const d = app.ui.aiCards;
   if (!d) return '';
-  const configured = isAiConfigured(app.ui.aiSettings, app.serverInfo);
+  const configured = isAiConfigured(app.serverInfo);
   const profile = app.ws.profile!;
   const decks = activeDecks(app.ws);
   const subjects = subjectIds(profile).map((id) => subjectInfo(app.catalog, id));
@@ -131,8 +131,8 @@ export function renderAiCardsModal(app: App): string {
     return backdrop('Generate flashcards', `${header}
       <div class="modal-body"><div class="empty-state compact">
         <span class="empty-art">${icon('sparkles')}</span>
-        <h3>Connect Omniroute first</h3>
-        <p>Card generation uses your Omniroute tutor. Add a base URL, model and API key in AI settings — it takes about a minute.</p>
+        <h3>AI is not set up yet</h3>
+        <p>Card generation uses the AI on your Keystone server. Ask the server owner to add ai.config.json, then try again.</p>
         <div class="empty-actions">
           <button type="button" class="btn btn-primary" data-action="open-ai-settings">${icon('settings')} Open AI settings</button>
           <button type="button" class="btn btn-ghost" data-action="close-modal">Not now</button>
@@ -186,7 +186,7 @@ export function renderAiCardsModal(app: App): string {
       </div>
       ${d.error ? `<p class="form-error" role="alert">${icon('circle-alert')} ${esc(d.error)}</p>` : ''}
     </form>
-    ${d.loading ? `<div class="ai-generating"><div class="ai-generating-orb">${icon('sparkles')}</div><strong>Drafting cards from your ${d.topic ? 'topic' : 'notes'}…</strong><span>Omniroute is choosing the key facts and writing clear prompts. Usually 5–20 seconds.</span></div>` : ''}
+    ${d.loading ? `<div class="ai-generating"><div class="ai-generating-orb">${icon('sparkles')}</div><strong>Drafting cards from your ${d.topic ? 'topic' : 'notes'}…</strong><span>The AI is choosing the key facts and writing clear prompts. Usually 5–20 seconds.</span></div>` : ''}
     ${d.cards.length > 0 && !d.loading ? `<div class="ai-preview">
       <div class="ai-preview-head">
         <div><h3>${plural(d.cards.length, 'card')} ready to review</h3><p>Remove anything you do not want, or regenerate with a different topic. Cards are added to <strong>${esc(deck?.title || 'the chosen deck')}</strong>.</p></div>

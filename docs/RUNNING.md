@@ -8,13 +8,14 @@ same build works for any school.
 
 | Service | What it does | Default address |
 | --- | --- | --- |
-| Keystone server (`keystone serve`) | Serves the public website (`/`), the web app (`/app/`), download files, the sync API, accounts and SQLite database, the P2P relay and the AI proxy | `http://localhost:3000` |
-| Omniroute (AI helper) | OpenAI-compatible endpoint for the AI tutor, card generator and explanations | `http://localhost:20128/v1` |
-| Web app (PWA) | Works offline in the browser after the first visit; syncs with the server when online | `/app/` |
+| Keystone server (`keystone serve`) | Serves the public website (`/`), the web app (`/app/`), download files, accounts, cloud sync, backups, the P2P relay and the AI proxy | `http://localhost:3000` |
+| AI provider (optional) | Any OpenAI-compatible endpoint set in `ai.config.json` (Omniroute, OpenAI, OpenRouter, Groq, Gemini, DeepSeek, Mistral, xAI, Ollama…) for the AI tutor, card generator and explanations | `http://localhost:20128/v1` when using local Omniroute |
+| Web app (PWA) | Works offline in the browser after the first visit; syncs with the account when online | `/app/` |
 
-The website, web app, sync server and AI proxy are all hosted by one Keystone
-process. The only extra service is Omniroute (or another OpenAI-compatible
-endpoint) for AI answers. Everything except AI works without it.
+The website, web app, account system, cloud sync, backups and AI proxy are all
+hosted by one Keystone process with one SQLite database (`keystone.db`). AI needs
+one optional provider, set once on the server in `ai.config.json` (or the older
+`OMNIROUTE_*` variables in `.env`). Everything except AI works without it.
 
 ## 2. First-time setup
 
@@ -29,7 +30,12 @@ npm run setup        # installs web packages, builds WASM engine, web app and re
 ```
 
 `scripts/setup.sh` creates `.env` from `.env.example` when missing. Edit `.env`
-to change the port, data folder, downloads folder or Omniroute settings.
+to change the port, data folder or downloads folder. For AI, copy the example
+config and add your key:
+
+```bash
+cp ai.config.json.example ai.config.json   # edit provider, base_url, api_key, model
+```
 
 ## 3. Start everything
 
@@ -41,11 +47,13 @@ npm start -- --no-ai   # server only, without trying to start Omniroute
 `scripts/start.sh`:
 
 1. Checks that the build exists.
-2. Checks whether an AI endpoint already answers on `OMNIROUTE_BASE_URL`. If not,
+2. If `ai.config.json` exists, AI comes from it and no helper is started. Otherwise
+   it checks whether an AI endpoint already answers on `OMNIROUTE_BASE_URL`; if not,
    it starts `npx --yes omniroute` in the background and logs it to
    `.keystone-data/omniroute.log`.
 3. Starts the Keystone server in the foreground. Press Ctrl+C to stop it (the
-   helper it started is stopped too).
+   helper it started is stopped too). On start the server prints the AI provider,
+   model and whether a key is configured, and makes a daily database backup.
 4. If Keystone is already running on the port, it tells you and exits instead of
    failing with a port error.
 
@@ -53,9 +61,25 @@ Open the website at `http://localhost:3000`, the app at
 `http://localhost:3000/app/`, and the server health check at
 `http://localhost:3000/api/health`.
 
-To use AI, put `OMNIROUTE_API_KEY` in `.env` (server-wide) or paste a key in the
-app under **Settings → AI & Omniroute**. Any OpenAI-compatible endpoint works:
-set `OMNIROUTE_BASE_URL` to its `/v1` root.
+**AI, once for everyone:** put `ai.config.json` in the project folder (next to
+`npm start`). Users never enter a key or URL; everyone who signs in gets the AI
+tutor, card generator and explanations. Example:
+
+```json
+{
+  "provider": "openrouter",
+  "base_url": "https://openrouter.ai/api/v1",
+  "api_key": "your-key",
+  "model": "openai/gpt-4o-mini"
+}
+```
+
+Supported providers: `omniroute`, `openai`, `openrouter`, `groq`, `gemini`,
+`deepseek`, `mistral`, `xai`, `ollama`, or any name with your own `base_url`. Known
+providers fill in a default URL and model. The server reloads the file when it
+changes (no restart needed). If the file is missing, `OMNIROUTE_BASE_URL` and
+`OMNIROUTE_API_KEY` in `.env` are used instead. Check **Settings → AI → Test AI
+connection** in the app, or `curl http://localhost:3000/api/health`.
 
 ## 4. Version system
 
@@ -172,12 +196,14 @@ If GitHub cannot be reached, the download page falls back to files in `downloads
 | `KEYSTONE_GITHUB_REPO` | `victorfaiers/keystone` | Repository whose latest release supplies the download cards |
 | `KEYSTONE_GITHUB_TOKEN` | empty | Token for a private repository or higher GitHub API limits |
 | `KEYSTONE_RELEASES_URL` | empty | Overrides the Releases link (default: the repository's Releases page) |
-| `OMNIROUTE_BASE_URL` | `http://localhost:20128/v1` | OpenAI-compatible endpoint root |
-| `OMNIROUTE_API_KEY` | empty | Server-wide AI key |
-| `OMNIROUTE_MODEL` | `auto` | Model name sent to the endpoint |
-| `OMNIROUTE_TIMEOUT_SECONDS` | `60` | AI request timeout |
+| `KEYSTONE_AI_CONFIG` | `ai.config.json` | Path to the AI provider config file |
+| `OMNIROUTE_BASE_URL` | `http://localhost:20128/v1` | Fallback AI endpoint root when `ai.config.json` is missing |
+| `OMNIROUTE_API_KEY` | empty | Fallback server-wide AI key |
+| `OMNIROUTE_MODEL` | `auto` | Fallback model name |
+| `OMNIROUTE_TIMEOUT_SECONDS` | `60` | Fallback AI request timeout |
 
-Never commit `.env`: it can contain your AI key.
+Never commit `.env` or `ai.config.json`: they contain your AI key. Both are listed
+in `.gitignore`.
 
 ## 8. Updating the Windows and Android apps
 
@@ -221,7 +247,8 @@ when a server binary exists. Install Playwright with
 - The school timetable is not bundled. Students import their own school calendar
   (`.ics`) in Settings → Timetable; the imported events and the revision plan are
   stored in this browser's local storage (`keystone.calendar.v1` and
-  `keystone.revision.v1`), not on the sync server.
+  `keystone.revision.v1`), not in the cloud workspace. They are included in the
+  user's **Download my backup** file.
 - Current content totals: 48 subjects, 1,598 RAG subtopics, 281 topics, 281
   knowledge organisers, 482 practice questions and 56 official paper links.
 - To add or edit a subject: change the data file, run
@@ -235,5 +262,31 @@ when a server binary exists. Install Playwright with
 | Port 3000 already in use | Set another `KEYSTONE_PORT` in `.env`, or stop the old server with the PID in `.keystone-data/keystone.pid` |
 | `The website and web app are not built yet` | Run `npm run setup` |
 | Server did not answer after update | Read `.keystone-data/server.log`, then run `npm start` |
-| AI says Omniroute is not connected | Add `OMNIROUTE_API_KEY` in `.env` or in Settings, and check `OMNIROUTE_BASE_URL` |
+| AI says it is not set up | Add `ai.config.json` with `api_key` and `base_url` (see section 3), or set `OMNIROUTE_API_KEY` in `.env`. The server prints a warning if the file is not valid JSON |
+| Sync says cloud sync is off | The account turned off **Store my work on this server**. Turn it on again in **Account & sync** |
+| Forgot password / bad account data after an update | Restore the server database from `.keystone-data/backups/` with `npm run restore -- --from <file>` (stop the server first) |
 | Version did not change | Run `node scripts/version.mjs --show`; builds bump only when `KEYSTONE_SKIP_VERSION_BUMP` is not `1` |
+
+## 12. Backups for the whole server
+
+Every account, session and synced workspace lives in one SQLite file:
+`.keystone-data/keystone.db` (or the Docker `/data` volume).
+
+- **Automatic:** the server makes one daily backup before it opens the database:
+  `.keystone-data/backups/auto-YYYYMMDD-HHMMSS.db` (newest 12 kept).
+- **Before an update:** `npm run update` and `scripts/update.ps1` run a backup before
+  rebuilding and report the file path. If the backup fails, the update continues with
+  a warning. (The first update from a build older than 0.1.8 uses the old binary,
+  which has no `backup` command yet, so it only prints the warning.)
+- **Manual backup (safe while running):** `npm run backup` writes
+  `.keystone-data/backups/keystone-backup-<time>.db`. Use `--out <file>` for another
+  place: `bash scripts/backup.sh --out D:/backups/keystone.db`.
+- **Restore:** stop Keystone (Ctrl+C), then `npm run restore -- --from <file>`. The
+  command checks the file is a healthy Keystone database, saves the current database
+  as `backups/pre-restore-<time>.db`, replaces `keystone.db`, and asks you to run
+  `npm start` again. If the PID file still exists, it stops with a message; pass
+  `--force` only after you have stopped the server yourself.
+- **Users' own backups:** each user can download one JSON file with their workspace,
+  sync records, calendar and revision plan from **Account & sync → Download my
+  backup**, and restore it on any device. If they are signed in with cloud sync on,
+  restoring also replaces their account copy on the server.

@@ -156,11 +156,26 @@ export interface AuthUser {
   email: string;
 }
 
+export interface AccountSettings {
+  /** When false the account opted out of server storage: the server keeps no study data. */
+  cloud_sync: boolean;
+}
+
 export interface AccountState {
   authenticated: true;
   user: AuthUser;
   code: string;
   workspace: string;
+  settings: AccountSettings;
+}
+
+/** Reply from /api/auth/register, /api/auth/login and /api/auth/me. */
+export interface AccountPayload {
+  authenticated: true;
+  user: AuthUser;
+  code: string;
+  workspace?: string;
+  settings?: Partial<AccountSettings>;
 }
 
 export interface ReviewLog {
@@ -273,17 +288,12 @@ export interface GeneratedCard {
   card_type: 'basic' | 'cloze';
 }
 
-export interface AiSettings {
-  baseUrl: string;
-  apiKey: string;
-  model: string;
-}
-
 export interface ServerInfo {
   status: string;
   name: string;
   version: string;
   ai_configured: boolean;
+  ai_provider?: string;
   ai_base_url: string;
   ai_model: string;
   sync: string;

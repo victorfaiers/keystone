@@ -18,11 +18,6 @@ node scripts/version.mjs --bump
 if ($LASTEXITCODE -ne 0) { throw "Version bump failed." }
 $newVersion = (node scripts/version.mjs --show).Trim()
 
-Write-Host "== Rebuilding engine, website, web app and server ==" -ForegroundColor Green
-$env:KEYSTONE_SKIP_VERSION_BUMP = "1"
-bash scripts/setup.sh
-if ($LASTEXITCODE -ne 0) { throw "Build failed." }
-
 # Read port and data dir from .env (fall back to defaults).
 $port = "3000"
 $dataDir = ".keystone-data"
@@ -32,6 +27,21 @@ if (Test-Path ".env") {
     if ($line -match '^\s*KEYSTONE_DATA_DIR\s*=\s*(.+?)\s*$') { $dataDir = $Matches[1].Trim('"').Trim("'") }
   }
 }
+
+# Back up all accounts and workspaces before rebuilding, so a bad update can be undone.
+$backupBin = "target\release\keystone.exe"
+if (-not (Test-Path $backupBin)) { $backupBin = "target\debug\keystone.exe" }
+if ((Test-Path (Join-Path $dataDir "keystone.db")) -and (Test-Path $backupBin)) {
+  Write-Host "== Backing up all accounts before the update ==" -ForegroundColor Green
+  & $backupBin backup --data-dir $dataDir
+  if ($LASTEXITCODE -ne 0) { Write-Host "Warning: automatic backup failed. Continuing with the update." -ForegroundColor Yellow }
+}
+
+Write-Host "== Rebuilding engine, website, web app and server ==" -ForegroundColor Green
+$env:KEYSTONE_SKIP_VERSION_BUMP = "1"
+bash scripts/setup.sh
+if ($LASTEXITCODE -ne 0) { throw "Build failed." }
+
 $pidFile = Join-Path $dataDir "keystone.pid"
 $healthUrl = "http://127.0.0.1:$port/api/health"
 

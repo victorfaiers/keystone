@@ -107,61 +107,73 @@ docker run -d --name keystone -p 3000:3000 -v keystone-data:/data keystone
 ```
 
 Put it behind HTTPS (Caddy, Nginx, Cloudflare Tunnel) before using it on the public
-internet. The website has user accounts (email + password, hashed with PBKDF2, and an
-HttpOnly session cookie) and each account gets a private sync code that links its
-devices and browser sessions. The sync API still keys workspaces by share code, so
-anyone who knows a code can sync that workspace, and workspace data is **not encrypted
-on the server**. Use Peer-to-peer or handoff files when the server must not hold your
-notes. For a public host, use HTTPS plus a firewall or reverse-proxy rules.
+internet. The website and app share one account system (email + password, hashed with
+PBKDF2, and an HttpOnly session cookie). Signed-in devices sync their workspace to
+the server's SQLite database, and the same database holds the sessions. Workspace
+data is **not encrypted on the server**; use **Device to device**, **Offline
+transfer**, or turn off cloud sync when the server must not hold the notes. For a
+public host, use HTTPS plus a firewall or reverse-proxy rules.
 
 **Development mode** (hot reload): `npm run dev` runs the API on `:3000` and Vite on
 <http://localhost:5173>.
 
-## 2. Connect Omniroute (AI)
+## 2. Set up AI once with `ai.config.json`
 
-Keystone talks to any OpenAI-compatible endpoint. The default is a local Omniroute:
+AI is configured on the Keystone server, not in each browser. Every account and every
+device then gets the AI Tutor, flashcard generator and answer explanations
+automatically — users never enter a key or URL.
+
+Copy the example and edit it in the folder you start Keystone from:
 
 ```bash
-npx omniroute          # listens on http://localhost:20128/v1
+cp ai.config.json.example ai.config.json
 ```
 
-Create a key in the Omniroute dashboard, then either:
+```json
+{
+  "provider": "openrouter",
+  "base_url": "https://openrouter.ai/api/v1",
+  "api_key": "your-key",
+  "model": "openai/gpt-4o-mini"
+}
+```
 
-- put it in `.env` as `OMNIROUTE_API_KEY=...` (server-wide, also works for the Docker
-  image and the Windows app), then restart Keystone; or
-- open **Settings → AI & Omniroute**, paste the key and press **Save & test**.
+- `provider` — `omniroute`, `openai`, `openrouter`, `groq`, `gemini`, `deepseek`,
+  `mistral`, `xai`, `ollama`, or any name with your own `base_url`. Known providers
+  fill in a default URL and model when you leave them out.
+- `base_url` — OpenAI-compatible root ending in `/v1` (no `/chat/completions`).
+- `api_key` — your key for that provider. For a local Ollama server put any text,
+  for example `"ollama"`.
+- `model` — the model id. `omniroute` uses `auto` by default.
+- `timeout_seconds` — optional, default 60.
 
-The browser-stored key is kept in that device's local storage and sent only to your
-Keystone server when an AI request runs. It is never written into synced records.
-When you paste only a key, Keystone still uses the server's configured Omniroute
-base URL and model. The server's own key is only ever sent to the server-configured
-Omniroute URL; a different base URL is used only with a key supplied by the caller.
-Changing `OMNIROUTE_BASE_URL` lets you use a hosted Omniroute or any compatible API.
-Without a key, everything else still works; the AI screens show a setup banner.
+The server reloads `ai.config.json` when the file changes, so no restart is needed.
+Keystone only ever sends the key to the URL in this file; request headers from
+browsers cannot change the key, URL or model. If the file is missing, the older
+`OMNIROUTE_*` values in `.env` are used as a fallback. Without a key, everything else
+still works and the AI screens say AI is not set up yet. In the app,
+**Settings → AI** shows the provider and model and has a **Test AI connection**
+button. `npm start` starts a local Omniroute helper with `npx omniroute` only when
+there is no `ai.config.json`.
 
-## 3. Sync between devices
+## 3. Accounts, sync, backups and offline use
 
-Open **Sync & devices** from the sidebar (or the sync pill) on both devices.
+Open **Account & sync** from the sidebar (or the sync pill).
 
-| Method | Best for | How it works |
-| --- | --- | --- |
-| **Server sync** | Everyday multi-device sync | Press **Generate** for a share code, connect, then enter the same server URL and code on the other device. Changes (and deletions) merge per item, newest wins. |
-| **Peer-to-peer** | No copy of your data on the server | Both devices open the **Peer-to-peer** tab, enter the same share code and start a session. Snapshots are encrypted on-device with ChaCha20-Poly1305 and swapped through the relay, which stores nothing. Both devices must be online with the window open. |
-| **Offline handoff** | No network at all | **Create handoff file** downloads a `.keystone` file containing the whole workspace. Move it by Bluetooth, USB cable, AirDrop or a USB stick; open **Receive changes** on the other device. If both sides changed things, make a file back and open it on the first device. |
+| Feature | How it works |
+| --- | --- |
+| **Account** | Create an account or sign in inside the app (or on the welcome page at `/`). Passwords are stored hashed (PBKDF2) on your server, and the browser gets an HttpOnly session cookie. Your work is stored in the same SQLite database (`keystone.db`), so it is safe if a device is lost. |
+| **Cloud sync** | On by default. Every device signed in to the same account shows the same profile, cards, notes, tasks, RAG colours and review history. Changes merge per item, newest wins. |
+| **Offline and reconnect** | Everything works offline and saves on the device. The sync pill shows **Offline mode**, and changes sync by themselves when you reconnect. |
+| **Opt out of server storage** | Turn off **Store my work on this server** in the account tab. The server deletes the cloud copy, keeps only your name, email and password hash, and refuses further sync for that account until you turn it back on. Your work stays on the device. |
+| **User backup** | **Download my backup** saves one JSON file with the workspace, sync records and device-only data (school calendar, revision plan, Pomodoro settings, past-paper results). **Restore a backup** loads it on this device and, when signed in with cloud sync on, replaces the account copy too. Older workspace-only JSON exports still restore. |
+| **Offline transfer** | **Create handoff file** saves a `.keystone` file with the whole workspace. Copy it by USB cable, Bluetooth, AirDrop or a USB stick; open **Open handoff file** on the other device. Changes merge. Handoff files are not encrypted. |
+| **Device to device** | Both devices open the **Device to device** tab, enter the same pairing code and start a session. Snapshots are encrypted with ChaCha20-Poly1305 and relayed through the server, which stores nothing. Both devices must be online with the window open. |
 
-On a fresh second device choose **“Sync instead”** on the welcome screen and enter
-your share code (or open the handoff file). Keystone fills the device with your
-existing workspace instead of creating a duplicate profile.
-
-If you set the app up first and connect later, the **Server sync** tab asks how to
-join on this first connection:
-
-- **Join cleanly — use the server's workspace** (the default on a new device with no
-  edits yet) removes this device's starter notes, cards and sample tasks, saves a
-  local backup first, then loads your synced workspace.
-- **Merge both workspaces** keeps everything already on this device and adds the
-  server's items. Use it if you have written your own notes or cards here. It is the
-  default once this device has edits.
+You can use Keystone without an account: everything stays on the device. Create an
+account later and the device's work is merged into the account. If a shared computer
+holds a different account's work, signing in to another account replaces it with that
+account's workspace instead of uploading one student's work into the other account.
 
 If you are offline when changes are made, Keystone keeps working and saves everything
 here. It shows **Offline mode** in the sync pill and syncs automatically when the
@@ -169,10 +181,10 @@ connection returns; AI and sync buttons also show clear offline messages.
 
 Notes:
 - Server sync stores workspace records on **your** server. Use HTTPS in public, and
-  use Peer-to-peer or handoff files if you do not want the server to hold your data.
-- P2P and handoff files work even when the Sync screen was opened without a share
-  code first — generate one on the first device.
-- Offline handoff files are **not encrypted**. Share them only with your own devices.
+  use **Offline transfer** or **Device to device** if you do not want the server to
+  hold your data, or turn off cloud sync for the account.
+- Accounts keep the copy on the server safe; users can withdraw it at any time with
+  one switch, and can download or restore their own backup file.
 - Auto-sync pushes edits shortly after every change while the app is open.
 
 ## 4. Obsidian notes
@@ -223,9 +235,10 @@ keystone vault-sync --vault "C:\Users\you\Vault" --state "C:\Users\you\.keystone
 ```
 
 The CLI keeps its own state file (`--state`). Without `--server` and `--code` it only
-mirrors the vault into that local file. To sync the same notes you see in the apps,
-pass the same server and share code as your devices (or set `KEYSTONE_SERVER_URL` and
-`KEYSTONE_SYNC_CODE`). `keystone` is built at `target/release/keystone` (on Windows
+mirrors the vault into that local file. To sync an older share-code workspace, pass
+the server and its sync code (or set `KEYSTONE_SERVER_URL` and `KEYSTONE_SYNC_CODE`).
+Account workspaces are tied to the signed-in session, so the app uses **Account &
+sync** for them instead. `keystone` is built at `target/release/keystone` (on Windows
 `keystone.exe`). Example scheduled task:
 
 ```powershell
@@ -257,12 +270,12 @@ npm run build:desktop
 ```
 
 Installers land in `apps/keystone-app/src-tauri/target/release/bundle/`
-(NSIS `.exe` / MSI, plus AppImage/deb on Linux or `.app`/dmg on macOS). For the app
-to reach Omniroute on first launch, set `OMNIROUTE_API_KEY` (and optionally
-`OMNIROUTE_BASE_URL`) as a Windows environment variable, or paste your key in
-**Settings → AI & Omniroute**. On Android, online sync/AI uses the server URL you
-enter; on Windows the built-in server is used unless you type a different server URL
-in **Sync & devices**.
+(NSIS `.exe` / MSI, plus AppImage/deb on Linux or `.app`/dmg on macOS). The desktop
+app runs its own built-in server. For AI in it, set `OMNIROUTE_API_KEY` (and
+optionally `OMNIROUTE_BASE_URL`) or `KEYSTONE_AI_CONFIG` as environment variables,
+or put `ai.config.json` in the folder the app starts from. For the same account, AI
+and cloud sync as your other devices, use the web app at your Keystone server's
+address (for example `http://192.168.1.29:3000/app/`).
 
 ## 6. Android app
 
@@ -283,10 +296,12 @@ run `cd apps/keystone-app && npx tauri android dev`.
 On Android the app is fully usable **offline** from bundled assets: onboarding,
 Smart Mix, flashcards, notes, tasks, exam sprint, local backups, handoff files and
 progress tracking. It shows offline mode in the sync pill and keeps local changes
-until you reconnect. For AI, server sync and P2P, open **Sync & devices** and enter
-the URL of your Keystone server (your PC on the same Wi-Fi, or your HTTPS server).
-The Android app can import Markdown files, but it cannot connect a live vault folder
-— that option is disabled there; use server sync to move notes between devices. Sign
+until you reconnect. For the same account and AI as your other devices, open the web
+app at your Keystone server's address (for example `http://192.168.1.29:3000/app/`)
+in the phone browser, or add it to the home screen. The Android shell keeps its own
+in-process server; use **Account & sync → Offline transfer** or a backup file to move
+work between the shell and your main server. The Android app can import Markdown
+files, but it cannot connect a live vault folder — that option is disabled there. Sign
 release APKs with your own keystore before sharing them (`tauri android build --apk`
 prompts for signing setup).
 
@@ -300,8 +315,9 @@ build; `setup.sh` does the same unless a parent script already bumped.
 
 - **Script/server install:** `npm run update` (or `bash scripts/update.sh`). On
   Windows PowerShell: `powershell -ExecutionPolicy Bypass -File scripts\update.ps1`.
-  It pulls the latest code when the folder is a git clone, bumps the version,
-  rebuilds the WASM engine, web app and server, stops the old server (from
+  It pulls the latest code when the folder is a git clone, backs up all accounts
+  first (see the admin backup commands below), bumps the version, rebuilds the WASM
+  engine, web app and server, stops the old server (from
   `.keystone-data/keystone.pid`), starts the new build, waits for `/api/health` and
   prints the live version. You do not need to restart it by hand.
 - **Check the new version:** `/api/health` returns `version`. The website footer
@@ -325,15 +341,40 @@ build; `setup.sh` does the same unless a parent script already bumped.
   `git tag v0.1.4 && git push origin v0.1.4`. The welcome page reads the latest
   release through `/api/downloads` (repository from `KEYSTONE_GITHUB_REPO`), so the
   Android and Windows cards always link to the newest published builds.
-- **Start all services:** `npm start` starts the server (website + web app + sync
-  API + SQLite + P2P relay + AI proxy) and, when nothing answers on
-  `OMNIROUTE_BASE_URL`, starts a local Omniroute helper with `npx omniroute`.
-  `npm start -- --no-ai` starts the server only. Details: [docs/RUNNING.md](docs/RUNNING.md).
+- **Start all services:** `npm start` starts the server (website + web app + account
+  API + SQLite + P2P relay + AI proxy). AI settings come from `ai.config.json`. When
+  that file is missing and nothing answers on `OMNIROUTE_BASE_URL`, it starts a local
+  Omniroute helper with `npx omniroute`. `npm start -- --no-ai` starts the server
+  only. Details: [docs/RUNNING.md](docs/RUNNING.md).
 
 Your data is never deleted by an update: server workspaces live in `.keystone-data/`
 (or the Docker volume), device workspaces in the browser/app storage, and vault notes
-in your own Obsidian folder. Use **Settings → Data & updates → Export workspace** or
-**On-device backups → Back up now** before big changes.
+in your own Obsidian folder. Use **Settings → Data & updates → Download my backup**
+or **On-device backups → Back up now** before big changes.
+
+### Backups for the whole server (admin)
+
+Every account, session and synced workspace lives in `.keystone-data/keystone.db`.
+Keystone keeps automatic daily backups in `.keystone-data/backups/auto-YYYYMMDD-HHMMSS.db`
+(newest 12) and makes one before each `npm run update` rebuild. (The first update
+from a build older than 0.1.8 uses the old binary, which has no `backup` command yet,
+so it only prints a warning.)
+
+```bash
+npm run backup                               # backup now -> .keystone-data/backups/keystone-backup-<time>.db
+npm run restore -- --from <backup file>      # stop Keystone first (Ctrl+C), then restore
+```
+
+- Backups are safe while the server runs (SQLite `VACUUM INTO` snapshot).
+- Restore checks the file, saves the current database first as
+  `backups/pre-restore-<time>.db`, then puts the backup in place. Start Keystone
+  again with `npm start`.
+- If the server is still running, restore stops with a message. `--force` overrides
+  the PID check only after you have stopped the server.
+- You can also run the binary directly: `target/release/keystone backup --out my-backup.db`
+  and `target/release/keystone restore --from my-backup.db`.
+- Use these if an update or bug damages accounts or workspaces. Users can also keep
+  their own backup file from **Account & sync → Download my backup**.
 
 ## 8. Tests and checks
 
@@ -354,11 +395,12 @@ knowledge organisers and 482 practice questions (37 option subjects).
 The Rust test suite covers curriculum, scheduling, notes, vault sync including trash
 backup, sync/CRDT, RAG marks, AI parsing, knowledge context and crypto, plus server
 API integration tests (health, sync merge, workspace isolation, the AI proxy
-contract, error handling and the key-scope guard) and website tests (welcome page,
-`/app/`, `/downloads` listing, APK download and accounts). The web client calls the
-real Rust core through WebAssembly.
+contract, `ai.config.json` presets and live reload, error handling and the key-scope
+guard), server backup/restore tests, and website tests (welcome page, `/app/`,
+`/downloads` listing, APK download, accounts, cloud sync opt-out and account backup
+restore). The web client calls the real Rust core through WebAssembly.
 
-**Automated browser tests:** `scripts/e2e-browser.mjs` drives the app on `/app/` in headless Chromium against a running server. It checks onboarding, the focus trap, backups, exam sprint, offline mode with a service-worker reload, streaming AI answers with Cancel (when the server has an AI key), two-device sync and offline reconnect, and the study desk: the 11 default timetable subjects (565 subtopics across 80 topics, with Paper 1 and Paper 2 for the sciences), RAG rating and filters, the RAG-to-practice and RAG-to-organiser links, the 80 default knowledge organisers with search and actions, every default past-paper subject and paper tab (171 questions), a complete self-marked practice set, the Calendar with a generated school `.ics` import (lessons shown, school weeks, holiday weeks, non-overlapping 20-minute revision blocks, linking a block to a subtopic and the settings switch) and the Pomodoro timer. It also checks the redesigned flow: the vault subject rail, note creation in a subject folder, live Markdown block rendering and the source toggle, the subject page tabs (with Combined Science science sheets), and a revision task with a subtopic that starts the timer on the subtopic page, writes its note and adds a flashcard to the subject deck. Any failed check, mismatch or uncaught page error makes the script exit with code 1.
+**Automated browser tests:** `scripts/e2e-browser.mjs` drives the app on `/app/` in headless Chromium against a running server. It checks onboarding, the focus trap, backups, exam sprint, offline mode with a service-worker reload, streaming AI answers with Cancel (when the server has an AI key), creating an account, signing in on a second device and merging both, offline reconnect, downloading and restoring a backup, opting out of cloud storage, and the study desk: the 11 default timetable subjects (565 subtopics across 80 topics, with Paper 1 and Paper 2 for the sciences), RAG rating and filters, the RAG-to-practice and RAG-to-organiser links, the 80 default knowledge organisers with search and actions, every default past-paper subject and paper tab (171 questions), a complete self-marked practice set, the Calendar with a generated school `.ics` import (lessons shown, school weeks, holiday weeks, non-overlapping 20-minute revision blocks, linking a block to a subtopic and the settings switch) and the Pomodoro timer. It also checks the redesigned flow: the vault subject rail, note creation in a subject folder, live Markdown block rendering and the source toggle, the subject page tabs (with Combined Science science sheets), and a revision task with a subtopic that starts the timer on the subtopic page, writes its note and adds a flashcard to the subject deck. Any failed check, mismatch or uncaught page error makes the script exit with code 1.
 
 It needs Playwright, which is not bundled with the app:
 
@@ -368,14 +410,14 @@ npx playwright install --with-deps chromium
 npm run test:e2e
 ```
 
-`npm test` runs the browser checks automatically when Playwright is installed and starts its own temporary server; set `KEYSTONE_REQUIRE_E2E=1` to make a missing Playwright install fail instead of skip. The `Release Keystone` workflow (`.github/workflows/release.yml`) installs Chromium and runs the same checks on every build. Set `KEYSTONE_URL` to test another address, and `E2E_JOIN_CODE` to also check clean join against your own synced workspace. Every other run uses throw-away workspaces.
+`npm test` runs the browser checks automatically when Playwright is installed and starts its own temporary server; set `KEYSTONE_REQUIRE_E2E=1` to make a missing Playwright install fail instead of skip. The `Release Keystone` workflow (`.github/workflows/release.yml`) installs Chromium and runs the same checks on every build. Set `KEYSTONE_URL` to test another address. Every run creates throw-away accounts and workspaces.
 
 ## 9. Project layout
 
 ```
 crates/keystone-core      Pure-Rust study engine (no platform dependencies)
 crates/keystone-wasm      JSON-command bridge that runs the core in the browser
-crates/keystone-server    Website, accounts (SQLite), sync API, P2P relay, AI proxy, downloads, CLI (binary: keystone)
+crates/keystone-server    Website, accounts and sync settings (SQLite), backups, sync API, P2P relay, AI proxy (ai.config.json), downloads, CLI (binary: keystone)
 web/                      Welcome website (landing.html) + web client (TypeScript + Vite) and PWA assets
 downloads/                App builds offered on the welcome page (Android .apk, Windows .exe/.msi)
 .github/workflows/        Release workflow: website + server, Windows installer, Android APK
@@ -423,13 +465,15 @@ Keystone is offline-first on all three platforms:
   in-process server while it is open). It swaps full encrypted snapshots; nothing is
   stored on the relay. A snapshot must fit in one relay message of 32 MB; for very
   large workspaces use server sync or an offline handoff file.
-- **Server security**: the website has accounts and login, and account passwords are
-  stored only as PBKDF2 hashes. The sync API itself has no per-request login: it is
-  keyed by the sync code, and workspace records are stored as plain JSON in the SQLite
-  database, so whoever runs the server can read them. Run a public server behind HTTPS
-  with a firewall or reverse proxy, and use Peer-to-peer or offline handoff files if
-  the server must not hold your data. The AI proxy never forwards the server's
-  Omniroute key to a URL chosen by the caller.
+- **Server security**: the website and app have accounts and login, and account
+  passwords are stored only as PBKDF2 hashes. Cloud sync uses the signed-in session
+  cookie (or the account's sync code for older clients) and workspace records are
+  stored as plain JSON in the SQLite database, so whoever runs the server can read
+  them unless the account turns off cloud storage. Run a public server behind HTTPS
+  with a firewall or reverse proxy, and use **Device to device**, **Offline
+  transfer** or cloud-sync opt-out if the server must not hold the data. The AI proxy
+  uses only the server's `ai.config.json`: browser requests cannot change the key,
+  base URL or model.
 - **Native builds**: the Windows and Android shells share the web client and talk to
   the same Rust engine and API. Build them on a machine with the matching toolchains
   (Windows build tools/WebView2, or Android Studio SDK/NDK); a Linux machine cannot
@@ -439,8 +483,12 @@ Keystone is offline-first on all three platforms:
   tier you are entered for.
 - **AI output** can be wrong. Generated cards are shown for review before you add
   them; the AI proxy only forwards requests and does not store prompts or answers.
-- **Backups**: offline handoff files and **Export workspace** are full JSON backups of
-  one device. Obsidian vaults are ordinary folders, so any backup tool works on them.
+- **Backups**: **Account & sync → Download my backup** saves the workspace, sync
+  records and device data (calendar, revision plan, Pomodoro, paper results) in one
+  file; **Restore a backup** loads it again. Offline handoff files move work between
+  devices. On the server, `npm run backup` and `npm run restore` copy or restore
+  every account at once (section 7). Obsidian vaults are ordinary folders, so any
+  backup tool works on them.
 
 ## 12. Website, accounts, downloads and GitHub releases
 

@@ -32,13 +32,21 @@ echo "== Bumping the version (+0.01) =="
 node scripts/version.mjs --bump
 NEW_VERSION="$(node scripts/version.mjs --show)"
 
-echo "== Rebuilding engine, website, web app and server =="
-KEYSTONE_SKIP_VERSION_BUMP=1 bash scripts/setup.sh
-
 PORT="$(grep -E '^[[:space:]]*(export[[:space:]]+)?KEYSTONE_PORT=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d ' "'"'"'' || true)"
 PORT="${PORT:-3000}"
 DATA_DIR="$(grep -E '^[[:space:]]*(export[[:space:]]+)?KEYSTONE_DATA_DIR=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d ' "'"'"'' || true)"
 DATA_DIR="${DATA_DIR:-.keystone-data}"
+
+OLD_BIN=target/release/keystone
+[ -x "$OLD_BIN" ] || OLD_BIN=target/release/keystone.exe
+if [ -f "$DATA_DIR/keystone.db" ] && [ -x "$OLD_BIN" ]; then
+  echo "== Backing up all accounts before the update =="
+  "$OLD_BIN" backup --data-dir "$DATA_DIR" || echo "Warning: automatic backup failed. Continuing with the update." >&2
+fi
+
+echo "== Rebuilding engine, website, web app and server =="
+KEYSTONE_SKIP_VERSION_BUMP=1 bash scripts/setup.sh
+
 PID_FILE="$DATA_DIR/keystone.pid"
 HEALTH_URL="http://127.0.0.1:${PORT}/api/health"
 

@@ -40,7 +40,7 @@ export function renderMoreMenu(app: App): string {
           <button type="button" class="btn btn-ghost btn-sm" data-action="account-signout">${icon('log-out')} Sign out</button>
         </div>` : `<div class="sheet-account sheet-guest">
           <span class="sheet-avatar">${icon('user-round')}</span>
-          <div><strong>Local mode</strong><small>Data stays on this device. Sign in on the website to sync.</small></div>
+          <div><strong>Local mode</strong><small>Data stays on this device. Create an account or sign in to sync.</small></div>
         </div>`}
         ${groups.map((g) => `<section class="sheet-group">
           <h3>${esc(g)}</h3>
@@ -55,7 +55,7 @@ export function renderMoreMenu(app: App): string {
         <section class="sheet-group">
           <h3>App</h3>
           <div class="sheet-list">
-            <button type="button" class="sheet-item" data-action="open-sync"><span class="sheet-item-icon">${icon('folder-sync')}</span><span class="sheet-item-text"><strong>Sync &amp; devices</strong><small>${app.ui.account ? `Signed in as ${esc(app.ui.account.user.email)}` : 'Connect devices or your account'}</small></span>${icon('chevron-right')}</button>
+            <button type="button" class="sheet-item" data-action="open-sync"><span class="sheet-item-icon">${icon('folder-sync')}</span><span class="sheet-item-text"><strong>Account &amp; sync</strong><small>${app.ui.account ? `Signed in as ${esc(app.ui.account.user.email)}` : 'Sign in, sync or restore a backup'}</small></span>${icon('chevron-right')}</button>
             <button type="button" class="sheet-item" data-action="open-settings"><span class="sheet-item-icon">${icon('settings')}</span><span class="sheet-item-text"><strong>Settings</strong><small>Profile, AI, timetable and data</small></span>${icon('chevron-right')}</button>
             <button type="button" class="sheet-item" data-action="open-palette"><span class="sheet-item-icon">${icon('search')}</span><span class="sheet-item-text"><strong>Search everything</strong><small>Jump to a view, subject or action</small></span><kbd>Ctrl K</kbd></button>
           </div>

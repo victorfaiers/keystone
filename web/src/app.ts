@@ -1,12 +1,13 @@
 import {
-  P2PClient, STORAGE, clearDeviceWorkspace, command, ensureDailyLocalBackup, fetchServerInfo, getAiSettings, getCloudMeta, initCore,
-  isAbortError, isAiConfigured, isOnline, isWorkspaceUntouched, localApiBase, markWorkspaceTouched, replaceWorkspaceFromRecords,
-  resolveServerBase, saveCloudMeta, setConnectivity, stateJson, syncTransport, workspaceIdFor,
+  P2PClient, STORAGE, accountRestoreCloud, apiFetch, clearDeviceWorkspace, command, ensureDailyLocalBackup, fetchServerInfo,
+  getCloudMeta, initCore, isAbortError, isAiConfigured, isOnline, isWorkspaceUntouched, markWorkspaceTouched,
+  replaceWorkspaceFromRecords, resolveServerBase, saveCloudMeta, setConnectivity, stateJson, syncTransport, workspaceIdFor,
 } from './core';
+import { clearPendingRestore, loadPendingRestore } from './backup';
 import { emptyAnalytics, activeDecks, activeNotes, examSprint, subjectIds, subjectInfo } from './derive';
 import { mountIcons } from './icons';
 import type {
-  AccountState, Analytics, Card, ChatMsg, MergeSummary, Note, NoteLinks, Profile, Route, ServerInfo, Subject,
+  AccountPayload, AccountState, Analytics, Card, ChatMsg, MergeSummary, Note, NoteLinks, Profile, Route, ServerInfo, Subject,
   SyncRecord, VaultPlan, Workspace,
 } from './types';
 import {
@@ -83,7 +84,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.7';
+  version = '0.1.8';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -227,7 +228,7 @@ export class App {
       onboarding: null,
       modal: null,
       settingsTab: 'profile',
-      syncTab: 'server',
+      syncTab: 'account',
       subjectModalId: null,
       syncDraft: {
         serverUrl: meta.serverUrl,
@@ -240,7 +241,8 @@ export class App {
       p2p: { status: 'idle', message: '', peers: 0, active: false },
       cloudStatus: 'offline',
       cloudMessage: '',
-      aiSettings: getAiSettings(),
+      authMode: 'login',
+      authError: '',
       aiTest: { loading: false, ok: null, message: '' },
       aiCards: null,
       cardDraft: null,
@@ -276,7 +278,6 @@ export class App {
       account: null,
       vaultResult: null,
       toasts: [],
-      showAiKey: false,
       confirmText: '',
       updateCheck: { loading: false, message: '', ok: null },
       importErrorSettings: '',
@@ -504,10 +505,12 @@ export class App {
 
   syncPillHtml(): string {
     const meta = getCloudMeta();
+    const account = this.ui.account;
+    const cloudOn = Boolean(account?.settings.cloud_sync);
     let tone = 'offline';
     let iconName = 'cloud-off';
-    let title = 'Offline ready';
-    let sub = 'Saved on this device';
+    let title = 'Local only';
+    let sub = 'Sign in to sync';
     if (this.ui.p2p.active && this.ui.p2p.status === 'synced') {
       tone = 'peer';
       iconName = 'shield-check';
@@ -517,7 +520,12 @@ export class App {
       tone = 'offline';
       iconName = 'cloud-off';
       title = 'Offline mode';
-      sub = meta.connected && meta.code ? 'Saved here · syncs when online' : 'Saved on this device';
+      sub = cloudOn && meta.connected && meta.code ? 'Saved here · syncs when online' : 'Saved on this device';
+    } else if (account && !account.settings.cloud_sync) {
+      tone = 'offline';
+      iconName = 'cloud-off';
+      title = 'This device only';
+      sub = 'Cloud sync is off';
     } else if (this.ui.cloudStatus === 'syncing') {
       tone = 'syncing';
       iconName = 'loader-circle';
@@ -528,26 +536,33 @@ export class App {
         tone = 'error';
         iconName = 'circle-alert';
         title = 'Sync needs attention';
-        sub = 'Open Sync Center';
+        sub = 'Open account & sync';
       } else if (this.ui.cloudStatus === 'synced') {
         tone = 'synced';
         iconName = 'cloud-upload';
         title = 'Synced';
-        sub = `Server · ${fmtRelative(meta.lastSyncAt)}`;
+        sub = `Account · ${fmtRelative(meta.lastSyncAt)}`;
       } else {
         tone = 'connected';
         iconName = 'cloud';
         title = 'Connected';
-        sub = 'Server sync is on';
+        sub = 'Account sync is on';
       }
+    } else if (account && account.settings.cloud_sync) {
+      tone = 'offline';
+      iconName = 'cloud-off';
+      title = 'Cloud sync paused';
+      sub = 'Open account & sync';
     }
     return `<span class="sync-pill-icon tone-${tone}">${icon(iconName, tone === 'syncing' ? 'spin' : '')}</span><span class="sync-pill-text"><strong>${esc(title)}</strong><small>${esc(sub)}</small></span><span class="sync-pill-dot tone-${tone}"></span>`;
   }
 
   syncPillIconName(): string {
     const meta = getCloudMeta();
+    const account = this.ui.account;
     if (this.ui.p2p.active && this.ui.p2p.status === 'synced') return 'shield-check';
     if (!isOnline()) return 'cloud-off';
+    if (account && !account.settings.cloud_sync) return 'cloud-off';
     if (this.ui.cloudStatus === 'syncing') return 'loader-circle';
     if (meta.connected && meta.code) return this.ui.cloudStatus === 'error' ? 'circle-alert' : this.ui.cloudStatus === 'synced' ? 'cloud-upload' : 'cloud';
     return 'cloud-off';
@@ -581,7 +596,7 @@ export class App {
         </button>
         <nav class="nav" aria-label="Main navigation">${sideNav}</nav>
         <div class="sidebar-spacer"></div>
-        <button type="button" class="sync-pill" data-action="open-sync" data-sync-pill aria-label="Open Sync and devices">${this.syncPillHtml()}</button>
+        <button type="button" class="sync-pill" data-action="open-sync" data-sync-pill aria-label="Open account and sync">${this.syncPillHtml()}</button>
         <button type="button" class="profile-mini" data-action="open-settings">
           <span class="avatar">${esc(initials(profile.name))}</span>
           <span class="profile-mini-text"><strong>${esc(profile.name)}</strong><small>${esc(profile.year_group)} · ${esc(profile.exam_date.slice(0, 4))}</small></span>
@@ -878,7 +893,7 @@ export class App {
   async syncCloud(manual = true): Promise<void> {
     const meta = getCloudMeta();
     if (!meta.connected || !meta.code) {
-      if (manual) this.toast('Enter a share code and connect first.', 'info');
+      if (manual) this.toast('Sign in and turn on cloud sync first.', 'info');
       return;
     }
     if (!isOnline()) {
@@ -907,14 +922,23 @@ export class App {
     let restored = false;
     try {
       const recordsRes = command<{ records: SyncRecord[] }>('sync_records');
-      const response = await syncTransport(meta.serverUrl, workspaceIdFor(meta.code), meta.cursor, recordsRes.data.records);
+      let since = meta.cursor;
+      const pending = this.ui.account && this.ui.account.settings.cloud_sync ? loadPendingRestore() : null;
+      if (pending && this.ui.account && (!pending.accountEmail || pending.accountEmail === this.ui.account.user.email)) {
+        // A backup was restored while offline: put those records on the server before syncing.
+        await accountRestoreCloud(pending.records);
+        clearPendingRestore();
+        since = 0;
+        saveCloudMeta({ ...meta, cursor: 0, connected: true });
+      }
+      const response = await syncTransport(meta.serverUrl, workspaceIdFor(meta.code), since, recordsRes.data.records);
       const mergeRes = command<{ summary: MergeSummary }>('merge_records', { records: response.records });
       this.applyState(mergeRes.state);
       applied = mergeRes.data.summary.applied;
       const next = { ...meta, cursor: response.cursor, lastSyncAt: Date.now(), connected: true };
       saveCloudMeta(next);
       this.ui.cloudStatus = 'synced';
-      this.ui.cloudMessage = `Synced ${fmtRelative(next.lastSyncAt)} · cursor ${next.cursor}`;
+      this.ui.cloudMessage = `Synced ${fmtRelative(next.lastSyncAt)}`;
       if (applied > 0) {
         this.refreshAnalytics();
         if (this.ui.notes.draft && !this.ui.notes.draft.dirty) this.ensureNoteDraft(this.ui.notes.draft.id, true);
@@ -1127,36 +1151,86 @@ export class App {
   /** Read the signed-in account from the website server, when Keystone is served over HTTP. */
   async loadAccount(): Promise<void> {
     try {
-      const res = await fetch(`${localApiBase()}/api/auth/me`, { credentials: 'include', cache: 'no-store' });
+      const res = await apiFetch('/api/auth/me', { cache: 'no-store' });
       if (!res.ok) return;
-      const data = (await res.json()) as { authenticated?: boolean; user?: AccountState['user']; code?: string; workspace?: string };
+      const data = (await res.json()) as Partial<AccountPayload> & { authenticated?: boolean };
       if (!data.authenticated || !data.user || !data.code) return;
-      this.ui.account = { authenticated: true, user: data.user, code: data.code, workspace: data.workspace || '' };
-      const meta = getCloudMeta();
-      if (meta.connected && meta.code === data.code) return;
-      if (!isOnline()) return;
-      if (meta.code && meta.code !== data.code && this.ws.profile) {
-        // Another Keystone account's workspace is on this device (for example a shared school PC).
-        // Never upload one student's work into another student's account.
-        await this.adoptAccountWorkspace(data.code);
-        return;
-      }
-      // The account's sync code links every device and browser the student signs in on:
-      // a fresh browser pulls the account's work, and local-only work is merged on the first sync.
-      saveCloudMeta({
-        serverUrl: '',
-        code: data.code,
-        autoSync: meta.autoSync !== false,
-        connected: true,
-        cursor: 0,
-        lastSyncAt: null,
-      });
-      this.ui.syncDraft.code = data.code;
-      this.ui.syncDraft.serverUrl = '';
-      window.setTimeout(() => void this.syncCloud(false), 300);
+      const outcome = await this.applyAccountSession(data as AccountPayload);
+      if (outcome === 'needs-sync') window.setTimeout(() => void this.syncCloud(false), 300);
     } catch {
       // Local-only shell or offline: Keystone keeps working on this device.
     }
+  }
+
+  /**
+   * Apply an account reply from /api/auth/*: store who is signed in and decide how this device
+   * should sync. Returns 'needs-sync' when the caller should start a sync.
+   */
+  async applyAccountSession(data: AccountPayload): Promise<'adopted' | 'needs-sync' | 'opted-out'> {
+    const cloudSync = data.settings?.cloud_sync !== false;
+    this.ui.account = {
+      authenticated: true,
+      user: data.user,
+      code: data.code,
+      workspace: data.workspace || '',
+      settings: { cloud_sync: cloudSync },
+    };
+    const meta = getCloudMeta();
+    if (!cloudSync) {
+      // The account opted out of server storage: keep everything on this device.
+      if (meta.connected && meta.code === data.code) {
+        saveCloudMeta({ ...meta, connected: false, cursor: 0, lastSyncAt: null });
+      }
+      this.ui.syncDraft.code = data.code;
+      this.ui.syncDraft.serverUrl = '';
+      this.ui.cloudStatus = 'offline';
+      this.ui.cloudMessage = '';
+      return 'opted-out';
+    }
+    if (meta.code && meta.code !== data.code && this.ws.profile) {
+      // Another Keystone account's workspace is on this device (for example a shared school PC).
+      // Never upload one student's work into another student's account.
+      await this.adoptAccountWorkspace(data.code);
+      return 'adopted';
+    }
+    // The account's sync code links every device and browser the student signs in on:
+    // a fresh browser pulls the account's work, and local-only work is merged on the first sync.
+    const same = meta.code === data.code && meta.connected;
+    if (!same && this.ws.profile && isWorkspaceUntouched()) {
+      // This device still has only the starter workspace. When the account already has work,
+      // join cleanly and open the account's copy instead of merging duplicates into it.
+      try {
+        const remote = await syncTransport('', workspaceIdFor(data.code), 0, []);
+        if (remote.records.length > 0) {
+          this.ws = replaceWorkspaceFromRecords(remote.records);
+          this.ui.notes.draft = null;
+          this.ui.notes.selectedId = null;
+          this.ensureNoteDraft(null, true);
+          this.refreshAnalytics();
+          saveCloudMeta({ serverUrl: '', code: data.code, autoSync: meta.autoSync !== false, connected: true, cursor: remote.cursor, lastSyncAt: Date.now() });
+          this.ui.syncDraft.code = data.code;
+          this.ui.syncDraft.serverUrl = '';
+          this.ui.cloudStatus = 'synced';
+          this.ui.cloudMessage = '';
+          markWorkspaceTouched();
+          this.persistUi();
+          return 'adopted';
+        }
+      } catch {
+        // Could not reach the server yet: fall through and merge on the next sync.
+      }
+    }
+    saveCloudMeta({
+      serverUrl: '',
+      code: data.code,
+      autoSync: meta.autoSync !== false,
+      connected: true,
+      cursor: same ? meta.cursor : 0,
+      lastSyncAt: same ? meta.lastSyncAt : null,
+    });
+    this.ui.syncDraft.code = data.code;
+    this.ui.syncDraft.serverUrl = '';
+    return 'needs-sync';
   }
 
   /**
@@ -1230,8 +1304,8 @@ export class App {
       if (!isOnline()) {
         throw new Error('You are offline. The AI tutor needs a connection — notes, cards, Smart Mix and tasks still work.');
       }
-      if (!isAiConfigured(this.ui.aiSettings, this.serverInfo)) {
-        throw new Error('Connect Omniroute in Settings → AI & Omniroute first.');
+      if (!isAiConfigured(this.serverInfo)) {
+        throw new Error('AI is not set up on this server yet. Ask the server owner to add ai.config.json.');
       }
       const subject = tutor.subjectId ? subjectInfo(this.catalog, tutor.subjectId) : null;
       const history: ChatMsg[] = tutor.messages.filter((m) => !m.error && !m.streaming && m.role !== 'system').slice(-20);
@@ -1253,7 +1327,7 @@ export class App {
       const live: ChatMsg = { role: 'assistant', content: '', streaming: true, sources: sources.length ? sources : undefined };
       tutor.messages = [...tutor.messages.filter((m) => !m.error && !m.streaming), live];
       this.render();
-      const content = await aiChatProxy(apiMessages, undefined, {
+      const content = await aiChatProxy(apiMessages, {
         signal: controller.signal,
         onDelta: (chunk: string) => {
           live.content += chunk;

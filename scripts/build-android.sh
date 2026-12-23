@@ -82,5 +82,5 @@ if [ -n "$APK" ]; then
 fi
 echo
 echo "APK files are in apps/keystone-app/src-tauri/gen/android/app/build/outputs/apk/"
-echo "Note: on Android the app works offline out of the box. For AI, server sync and P2P,"
-echo "enter your Keystone server URL in Sync & devices (the desktop app or server hosts one)."
+echo "Note: on Android the app works offline out of the box. For the same account, AI and sync as"
+echo "your other devices, open the web app at your Keystone server address in the phone browser."
