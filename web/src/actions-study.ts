@@ -5,7 +5,7 @@
 
 import type { App } from './app';
 import { openAiCards, sendTutorMessage } from './actions';
-import { clearDeviceWorkspace, command, getCloudMeta, isAiConfigured, isOnline, localApiBase, saveCloudMeta } from './core';
+import { apiFetch, clearAuthToken, clearDeviceWorkspace, command, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta } from './core';
 import { activeDecks, activeNotes, subjectIds } from './derive';
 import { KNOWLEDGE } from './data/ko';
 import { PAPER_QUESTIONS } from './data/papers';
@@ -1936,10 +1936,11 @@ async function signOut(app: App): Promise<void> {
     synced = app.ui.cloudStatus === 'synced' && Boolean(getCloudMeta().lastSyncAt);
   }
   try {
-    await fetch(`${localApiBase()}/api/auth/logout`, { method: 'POST', credentials: 'include' });
+    await apiFetch('/api/auth/logout', { method: 'POST' });
   } catch {
     // Offline or server unreachable: sign out locally anyway.
   }
+  clearAuthToken();
   const optedOut = app.ui.account?.settings.cloud_sync === false;
   app.ui.account = null;
   app.ui.modal = null;

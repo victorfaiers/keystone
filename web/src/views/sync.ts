@@ -1,5 +1,5 @@
 import type { App } from '../app';
-import { getCloudMeta, isOnline } from '../core';
+import { defaultMobileServer, getCloudMeta, isOnline } from '../core';
 import type { VaultPlan } from '../types';
 import { esc, fmtRelative, icon, initials, plural } from '../ui';
 import { browserCanPickFolder, getVaultInfo, isMobileShell, isTauri, vaultEmbedded } from '../vault';
@@ -51,6 +51,7 @@ function accountTab(app: App): string {
           <button type="button" class="account-auth-tab ${mode === 'register' ? 'is-active' : ''}" data-action="auth-mode" data-mode="register" role="tab" aria-selected="${mode === 'register'}">${icon('user-plus')} Create account</button>
         </div>
         <form class="modal-form" data-form="account-auth">
+          ${isMobileShell() ? `<div class="field"><label class="field-label" for="sync-server-url">Keystone server</label><input class="input" id="sync-server-url" data-sync-field="serverUrl" type="url" inputmode="url" placeholder="${esc(defaultMobileServer() || 'http://192.168.1.29:3000')}" value="${esc(d.serverUrl || defaultMobileServer())}" autocomplete="off" spellcheck="false" /><p class="field-help">${icon('server')} <span>The computer on your network that runs Keystone. Keep the suggested address if you are not sure.</span></p></div>` : ''}
           ${mode === 'register' ? `<div class="field"><label class="field-label" for="auth-name">Name</label><input class="input" id="auth-name" name="name" type="text" autocomplete="name" placeholder="Your name" maxlength="60" required /></div>` : ''}
           <div class="field"><label class="field-label" for="auth-email">Email</label><input class="input" id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required /></div>
           <div class="field"><label class="field-label" for="auth-password">Password</label><input class="input" id="auth-password" name="password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" placeholder="${mode === 'register' ? 'At least 8 characters' : 'Your password'}" minlength="8" required /></div>

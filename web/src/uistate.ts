@@ -195,6 +195,19 @@ export interface VaultResult {
   error?: boolean;
 }
 
+export interface AppUpdateUi {
+  checking: boolean;
+  installing: boolean;
+  available: boolean;
+  latestVersion: string;
+  size: number;
+  url: string;
+  message: string;
+  error: string;
+  dismissedVersion: string;
+  lastCheckedAt: number | null;
+}
+
 export type ModalKind =
   | 'settings'
   | 'sync'
@@ -210,6 +223,7 @@ export type ModalKind =
   | 'menu'
   | 'paper-import'
   | 'help'
+  | 'app-update'
   | 'confirm-reset';
 
 export interface UIState {
@@ -284,6 +298,8 @@ export interface UIState {
   toasts: Toast[];
   confirmText: string;
   updateCheck: { loading: boolean; message: string; ok: boolean | null };
+  /** Android in-app update state. */
+  appUpdate: AppUpdateUi;
   importErrorSettings: string;
   noteLinks: NoteLinks | null;
   handoffMessage: string;

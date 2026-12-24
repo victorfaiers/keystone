@@ -1,8 +1,9 @@
 import type { App } from './app';
 import {
   P2PClient, STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, command, createLocalBackup,
-  fetchServerInfo, getCloudMeta, isAiConfigured, isOnline, isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards,
-  replaceEngineFromJson, replaceWorkspaceFromRecords, restoreLocalBackup, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
+  defaultMobileServer, fetchAppUpdate, fetchServerInfo, getCloudMeta, installAndroidUpdate, isAiConfigured, isNewerVersion, isOnline,
+  isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards, replaceEngineFromJson, replaceWorkspaceFromRecords,
+  restoreLocalBackup, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
 } from './core';
 import { buildFullBackup, clearPendingRestore, parseBackup, restoreDeviceExtras, savePendingRestore } from './backup';
 import { cardsToCsv, csvToTsv, hasUnquotedTab } from './csv';
@@ -552,6 +553,21 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       case 'check-updates':
         await checkUpdates(app);
         break;
+      case 'app-update-install':
+        await installAppUpdate(app);
+        break;
+      case 'open-app-update':
+        app.ui.modal = 'app-update';
+        app.render();
+        break;
+      case 'app-update-dismiss': {
+        const version = app.ui.appUpdate.latestVersion;
+        app.ui.appUpdate.dismissedVersion = version;
+        try { if (version) localStorage.setItem(UPDATE_DISMISSED_KEY, version); } catch { /* ignore */ }
+        app.ui.modal = null;
+        app.render();
+        break;
+      }
       case 'export-workspace':
         downloadFullBackup(app);
         break;
@@ -1642,7 +1658,7 @@ function onNoteFieldInput(app: App, fieldName: string, value: string): void {
 function openSync(app: App): void {
   const meta = getCloudMeta();
   app.ui.syncDraft = {
-    serverUrl: '',
+    serverUrl: meta.serverUrl || defaultMobileServer(),
     code: app.ui.account?.code || app.ui.syncDraft.code || meta.code,
     autoSync: meta.autoSync,
     p2pServerUrl: app.ui.syncDraft.p2pServerUrl || '',
@@ -1696,6 +1712,10 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
     submit.textContent = mode === 'register' ? 'Creating your account…' : 'Signing in…';
   }
   try {
+    // On the phone app the Keystone server address can be changed before signing in.
+    const wantedServer = (app.ui.syncDraft.serverUrl || '').trim().replace(/\/+$/, '');
+    const currentMeta = getCloudMeta();
+    if (wantedServer !== (currentMeta.serverUrl || '')) saveCloudMeta({ ...currentMeta, serverUrl: wantedServer });
     const data = await accountAuth(mode, mode === 'register' ? { name, email, password } : { email, password });
     app.ui.authError = '';
     const outcome = await app.applyAccountSession(data);
@@ -1732,7 +1752,7 @@ async function changeCloudSync(app: App, enabled: boolean): Promise<void> {
     app.ui.account = { ...account, settings: { cloud_sync: res.cloud_sync } };
     const meta = getCloudMeta();
     if (enabled) {
-      saveCloudMeta({ ...meta, serverUrl: '', code: account.code, connected: true, cursor: 0, lastSyncAt: null });
+      saveCloudMeta({ ...meta, serverUrl: meta.serverUrl || '', code: account.code, connected: true, cursor: 0, lastSyncAt: null });
       app.ui.syncDraft.code = account.code;
       app.ui.cloudStatus = 'offline';
       app.ui.cloudMessage = '';
@@ -1740,7 +1760,7 @@ async function changeCloudSync(app: App, enabled: boolean): Promise<void> {
       await app.syncCloud(false);
     } else {
       clearPendingRestore();
-      saveCloudMeta({ ...meta, serverUrl: '', code: account.code, connected: false, cursor: 0, lastSyncAt: null });
+      saveCloudMeta({ ...meta, serverUrl: meta.serverUrl || '', code: account.code, connected: false, cursor: 0, lastSyncAt: null });
       app.ui.cloudStatus = 'offline';
       app.ui.cloudMessage = '';
       app.toast('Cloud sync is off. The server copy is deleted; your work stays on this device.', 'success');
@@ -2061,11 +2081,140 @@ async function submitDailyGoal(app: App, form: HTMLFormElement): Promise<void> {
   }
 }
 
+const UPDATE_DISMISSED_KEY = 'keystone.update.dismissed';
+const UPDATE_CHECKED_KEY = 'keystone.update.checkedAt';
+
+/** Ask the Keystone server (or GitHub) for a newer Android build and offer it. */
+export async function checkAppUpdate(app: App, options: { manual?: boolean } = {}): Promise<void> {
+  if (!isMobileShell()) return;
+  app.ui.appUpdate.checking = true;
+  app.ui.appUpdate.error = '';
+  if (options.manual) {
+    app.ui.appUpdate.message = '';
+    app.render();
+  }
+  try {
+    const info = await fetchAppUpdate(app.version);
+    const available = Boolean(info.available && isNewerVersion(info.latest_version, app.version));
+    const checkedAt = Date.now();
+    app.ui.appUpdate = {
+      ...app.ui.appUpdate,
+      checking: false,
+      installing: false,
+      available,
+      latestVersion: info.latest_version,
+      url: info.url,
+      size: info.size || 0,
+      message: available ? '' : `You are running the newest Keystone app (v${app.version}).`,
+      error: '',
+      lastCheckedAt: checkedAt,
+    };
+    try { localStorage.setItem(UPDATE_CHECKED_KEY, String(checkedAt)); } catch { /* ignore */ }
+    if (available) {
+      const dismissed = app.ui.appUpdate.dismissedVersion === info.latest_version;
+      const canOpen = app.ui.modal === null || app.ui.modal === 'app-update' || app.ui.modal === 'settings';
+      if (!dismissed && canOpen && !app.ui.onboarding) {
+        app.ui.modal = 'app-update';
+        app.render();
+        return;
+      }
+    }
+    if (app.ui.modal === 'app-update' || app.ui.modal === 'settings') {
+      if (!app.isTyping()) app.render();
+    }
+  } catch (error) {
+    const raw = errMsg(error);
+    const server = getCloudMeta().serverUrl || defaultMobileServer() || window.location.origin;
+    const network = /failed to fetch|networkerror|load failed|network request failed|abort/i.test(raw) || /Could not reach/i.test(raw);
+    app.ui.appUpdate = {
+      ...app.ui.appUpdate,
+      checking: false,
+      available: false,
+      message: '',
+      error: !isOnline()
+        ? 'You are offline. Keystone checks for app updates when you reconnect.'
+        : network
+          ? `Could not check for app updates (${server}). Check your connection and server address.`
+          : raw,
+    };
+    if (options.manual || app.ui.modal === 'settings' || app.ui.modal === 'app-update') {
+      if (!app.isTyping()) app.render();
+    }
+  }
+}
+
+/** Background check when the app starts or returns to the foreground (at most every 30 minutes). */
+export async function maybeAutoCheckAppUpdate(app: App): Promise<void> {
+  if (!isMobileShell() || !isOnline()) return;
+  if (!app.ui || !app.ws.profile || app.ui.onboarding) return;
+  if (app.ui.appUpdate.checking || app.ui.appUpdate.installing) return;
+  let last = 0;
+  try { last = Number(localStorage.getItem(UPDATE_CHECKED_KEY) || 0); } catch { /* ignore */ }
+  if (Number.isFinite(last) && Date.now() - last < 30 * 60 * 1000) return;
+  await checkAppUpdate(app);
+}
+
+/** Download the newest APK in the Android shell and open the system installer. */
+async function installAppUpdate(app: App): Promise<void> {
+  const upd = app.ui.appUpdate;
+  if (upd.installing) return;
+  if (!upd.url) {
+    app.toast('No update link is available. Check for an update again.', 'error');
+    return;
+  }
+  upd.installing = true;
+  upd.error = '';
+  upd.message = 'Downloading the new Keystone app…';
+  app.render();
+  try {
+    if (!isMobileShell()) throw new Error('Open the Android app to install an update.');
+    await installAndroidUpdate(upd.url);
+    upd.installing = false;
+    upd.message = 'The Android installer opened. Tap Install to finish.';
+    app.render();
+  } catch (error) {
+    upd.installing = false;
+    upd.message = '';
+    upd.error = errMsg(error);
+    app.render();
+  }
+}
+
 async function checkUpdates(app: App): Promise<void> {
   app.ui.updateCheck = { loading: true, message: 'Checking the Keystone server…', ok: null };
   app.render();
   const info = await fetchServerInfo();
   app.serverInfo = info;
+  if (isMobileShell()) {
+    await checkAppUpdate(app, { manual: true });
+    const upd = app.ui.appUpdate;
+    if (upd.available) {
+      app.ui.updateCheck = {
+        loading: false,
+        ok: true,
+        message: `A new Android app is ready: v${upd.latestVersion} (you have v${app.version}). Press Update app to install it.`,
+      };
+    } else if (upd.error) {
+      app.ui.updateCheck = { loading: false, ok: false, message: upd.error };
+    } else if (info) {
+      const aligned = info.version === app.version;
+      app.ui.updateCheck = {
+        loading: false,
+        ok: true,
+        message: aligned
+          ? `You are running Keystone v${app.version} and the server is healthy. You are up to date.`
+          : `The app is running v${app.version} but the server reports v${info.version}. Press Update app when a newer build is offered.`,
+      };
+    } else {
+      app.ui.updateCheck = {
+        loading: false,
+        ok: false,
+        message: upd.message || 'Could not reach the Keystone server. Check your connection and server address.',
+      };
+    }
+    app.render();
+    return;
+  }
   if (info) {
     const aligned = info.version === app.version;
     app.ui.updateCheck = {
@@ -2135,7 +2284,7 @@ async function processBackupRestore(app: App, file: File): Promise<void> {
         try {
           await accountRestoreCloud(records);
           clearPendingRestore();
-          saveCloudMeta({ ...getCloudMeta(), serverUrl: '', code: account.code, connected: true, cursor: 0, lastSyncAt: Date.now() });
+          saveCloudMeta({ ...getCloudMeta(), serverUrl: getCloudMeta().serverUrl || '', code: account.code, connected: true, cursor: 0, lastSyncAt: Date.now() });
           app.toast('Backup restored on this device and in your account.', 'success');
         } catch (error) {
           savePendingRestore(accountEmail, records);
@@ -2172,6 +2321,7 @@ async function performReset(app: App): Promise<void> {
     localStorage.removeItem(STORAGE.sync);
     localStorage.removeItem(STORAGE.ui);
     localStorage.removeItem(STORAGE.touched);
+    localStorage.removeItem(STORAGE.snapshot);
     // Calendar import and revision plan are device-local too.
     localStorage.removeItem('keystone.calendar.v1');
     localStorage.removeItem('keystone.revision.v1');

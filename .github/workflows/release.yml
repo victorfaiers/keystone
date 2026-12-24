@@ -128,7 +128,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -150,31 +150,16 @@ jobs:
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
       - name: Build the Android APK
-        run: bash scripts/build-android.sh
-      - name: Sign or collect the APK
+        run: bash scripts/build-android.sh --target aarch64
+      - name: Collect the signed APK
         run: |
           mkdir -p release
-          APK=$(find apps/keystone-app/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | sort | head -n 1)
-          if [ -z "$APK" ]; then echo "No APK was built." >&2; exit 1; fi
+          if [ ! -f downloads/Keystone-android.apk ]; then echo "No signed APK was built." >&2; exit 1; fi
           BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
           APKSIGNER="$ANDROID_HOME/build-tools/$BT/apksigner"
-          if "$APKSIGNER" verify "$APK" >/dev/null 2>&1; then
-            cp "$APK" release/Keystone-android.apk
-          elif [ -n "${{ secrets.KEYSTONE_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.KEYSTONE_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/keystone.keystore"
-            "$APKSIGNER" sign --ks "$RUNNER_TEMP/keystone.keystore" \
-              --ks-pass "pass:${{ secrets.KEYSTONE_KEYSTORE_PASSWORD }}" \
-              --key-pass "pass:${{ secrets.KEYSTONE_KEY_PASSWORD }}" \
-              --out release/Keystone-android.apk "$APK"
-          else
-            keytool -genkeypair -keystore "$RUNNER_TEMP/keystone.keystore" -alias keystone \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass keystone123 -keypass keystone123 -dname "CN=Keystone, O=Keystone"
-            "$APKSIGNER" sign --ks "$RUNNER_TEMP/keystone.keystore" \
-              --ks-pass pass:keystone123 --key-pass pass:keystone123 \
-              --out release/Keystone-android.apk "$APK"
-          fi
-          "$APKSIGNER" verify release/Keystone-android.apk
+          "$APKSIGNER" verify downloads/Keystone-android.apk
+          cp downloads/Keystone-android.apk release/Keystone-android.apk
+          cp downloads/.android-release.json release/Keystone-android-release.json
           ls -lh release
       - uses: actions/upload-artifact@v4
         with:

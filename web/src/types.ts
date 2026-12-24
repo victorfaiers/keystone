@@ -183,6 +183,8 @@ export interface AccountPayload {
   code: string;
   workspace?: string;
   settings?: Partial<AccountSettings>;
+  /** Session token for native apps (browsers use the HttpOnly cookie). */
+  token?: string;
 }
 
 export interface ReviewLog {
@@ -305,6 +307,21 @@ export interface ServerInfo {
   ai_model: string;
   sync: string;
   time: string;
+}
+
+/** Reply from /api/app/update or the GitHub releases fallback. */
+export interface AppUpdateInfo {
+  ok: boolean;
+  platform: string;
+  latest_version: string;
+  current_version: string;
+  available: boolean;
+  file?: string;
+  url: string;
+  size?: number;
+  updated?: number;
+  sha256?: string;
+  message?: string;
 }
 
 export interface CloudMeta {

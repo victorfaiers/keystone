@@ -1,5 +1,5 @@
 import { strToU8, zipSync } from 'fflate';
-import { command, previewVaultPlan, replaceEngineFromJson, stateJson } from './core';
+import { command, isMobileShell, previewVaultPlan, replaceEngineFromJson, stateJson } from './core';
 import type { VaultFile, VaultPlan, Workspace } from './types';
 import { downloadFile, plural, todayKey } from './ui';
 
@@ -61,9 +61,7 @@ export function isTauri(): boolean {
 }
 
 /** True inside the Android/iOS Tauri shell. */
-export function isMobileShell(): boolean {
-  return typeof window !== 'undefined' && (window as unknown as { __KEYSTONE_MOBILE__?: boolean }).__KEYSTONE_MOBILE__ === true;
-}
+export { isMobileShell };
 
 /** True when Keystone is shown inside an embedded preview iframe, where folder pickers are blocked. */
 export function vaultEmbedded(): boolean {

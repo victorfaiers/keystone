@@ -4,7 +4,7 @@ import { subjectIds, subjectInfo } from '../derive';
 import { esc, examCountdown, fmtDateKeyLong, fmtRelative, icon, initials, plural, tint } from '../ui';
 import { loadCalendar } from '../revision';
 import { loadPrefs } from '../examStore';
-import { isTauri } from '../vault';
+import { isMobileShell, isTauri } from '../vault';
 import { modalHeader } from './sync';
 
 function profilePanel(app: App): string {
@@ -180,9 +180,19 @@ function aiPanel(app: App): string {
 function dataPanel(app: App): string {
   const server = app.serverInfo;
   const check = app.ui.updateCheck;
+  const mobile = isMobileShell();
+  const upd = app.ui.appUpdate;
+  const busy = check.loading || upd.checking;
   const online = isOnline();
   const backups = listLocalBackups();
   const shell = isTauri() ? 'This app' : 'This browser copy';
+  const updatesText = mobile
+    ? upd.available
+      ? `Version ${upd.latestVersion} is ready. Press Update app to install it. Your work stays on this device.`
+      : `Keystone checks for a newer app when it starts and when you return to it. You have v${app.version}.`
+    : 'Every build bumps the version by +0.01. Run <code>npm run update</code> (or <code>scripts/update.ps1</code> on Windows) to pull, rebuild and restart the server automatically, then reload this page.';
+  const updatesError = mobile ? upd.error || (check.ok === false ? check.message : '') : '';
+  const updatesOk = mobile ? (upd.available ? '' : upd.message && !upd.error ? upd.message : '') : '';
   return `<div class="settings-section">
     <div class="settings-intro">
       <h3>${icon('database')} Data &amp; updates</h3>
@@ -198,10 +208,15 @@ function dataPanel(app: App): string {
       <div class="version-card"><span class="version-label">Your workspace</span><strong>${plural(app.ws.cards.filter((c) => !c.deleted).length, 'card')}</strong><small>${plural(app.ws.notes.filter((n) => !n.deleted).length, 'note')} · ${plural(app.ws.tasks.filter((t) => !t.deleted).length, 'task')}</small></div>
     </div>
     <div class="update-row">
-      <div><strong>${icon('refresh-cw')} Updates</strong><span>Every build bumps the version by +0.01. Run <code>npm run update</code> (or <code>scripts/update.ps1</code> on Windows) to pull, rebuild and restart the server automatically, then reload this page.</span></div>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="check-updates" ${check.loading ? 'disabled' : ''}>${icon(check.loading ? 'loader-circle' : 'refresh-cw')} ${check.loading ? 'Checking…' : 'Check now'}</button>
+      <div><strong>${icon('refresh-cw')} Updates</strong><span>${updatesText}</span></div>
+      <div class="head-actions" style="width:auto">
+        ${mobile && upd.available ? `<button type="button" class="btn btn-primary btn-sm" data-action="app-update-install" ${upd.installing ? 'disabled' : ''}>${icon(upd.installing ? 'loader-circle' : 'download', upd.installing ? 'spin' : '')} ${upd.installing ? 'Downloading…' : 'Update app'}</button>` : ''}
+        <button type="button" class="btn btn-secondary btn-sm" data-action="check-updates" ${busy ? 'disabled' : ''}>${icon(busy ? 'loader-circle' : 'refresh-cw', busy ? 'spin' : '')} ${busy ? 'Checking…' : 'Check now'}</button>
+      </div>
     </div>
-    ${check.message ? `<div class="ai-test-result ${check.ok === true ? 'is-ok' : check.ok === false ? 'is-error' : ''}">${icon(check.ok === true ? 'circle-check' : check.ok === false ? 'circle-alert' : 'info')} <span>${esc(check.message)}</span></div>` : ''}
+    ${mobile && updatesError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(updatesError)}</span></div>` : ''}
+    ${mobile && updatesOk ? `<div class="ai-test-result is-ok">${icon('circle-check')} <span>${esc(updatesOk)}</span></div>` : ''}
+    ${check.message && !mobile ? `<div class="ai-test-result ${check.ok === true ? 'is-ok' : check.ok === false ? 'is-error' : ''}">${icon(check.ok === true ? 'circle-check' : check.ok === false ? 'circle-alert' : 'info')} <span>${esc(check.message)}</span></div>` : ''}
     <div class="data-grid">
       <div class="data-card">
         <span class="data-icon">${icon('download')}</span>

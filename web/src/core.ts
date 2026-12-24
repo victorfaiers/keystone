@@ -8,8 +8,9 @@ import init, {
   sealP2p,
   workspaceId,
 } from './wasm/keystone_wasm.js';
+import { DEFAULT_SERVER_URL, GITHUB_REPO } from './serverConfig';
 import type {
-  AccountPayload, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, ServerInfo, Subject,
+  AccountPayload, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, ServerInfo, Subject,
   SyncRecord, VaultFile, VaultPlan, Workspace,
 } from './types';
 import { generateDeviceId, loadJson, randomNonceHex, saveJson, uid } from './ui';
@@ -21,6 +22,10 @@ export const STORAGE = {
   ui: 'keystone.ui.v1',
   /** '0' while the workspace is still the starter copy made by onboarding. */
   touched: 'keystone.touched.v1',
+  /** Session token for native apps (browser pages use the HttpOnly cookie). */
+  authToken: 'keystone.auth.token',
+  /** Last rendered screen, shown for an instant first paint before the app starts. */
+  snapshot: 'keystone.snapshot.v1',
 } as const;
 
 const BACKUP_PREFIX = 'keystone.backup.v1.';
@@ -255,7 +260,7 @@ export function restoreLocalBackup(id: string): Workspace {
  * Used when a student signs out on a shared computer, so the next student starts clean.
  */
 export function clearDeviceWorkspace(): void {
-  const drop = new Set<string>([STORAGE.state, STORAGE.sync, STORAGE.ui, STORAGE.touched, 'keystone.ai.v1', 'keystone.pending-restore.v1', 'keystone.ui.prefs.v1', 'keystone.ui.notices.v1']);
+  const drop = new Set<string>([STORAGE.state, STORAGE.sync, STORAGE.ui, STORAGE.touched, STORAGE.snapshot, 'keystone.ai.v1', 'keystone.pending-restore.v1', 'keystone.ui.prefs.v1', 'keystone.ui.notices.v1']);
   try {
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i);
@@ -302,10 +307,46 @@ export function isAiConfigured(serverInfo: ServerInfo | null): boolean {
   return Boolean(serverInfo?.ai_configured);
 }
 
-/** Fetch a same-origin (or desktop sidecar) API path with the account session cookie. */
+function storedAuthToken(): string {
+  try {
+    return localStorage.getItem(STORAGE.authToken) || '';
+  } catch {
+    return '';
+  }
+}
+
+/** Save the session token returned when signing in or creating an account. */
+export function saveAuthToken(token: string | undefined | null): void {
+  if (!token) return;
+  try {
+    localStorage.setItem(STORAGE.authToken, token);
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+/** Forget the stored session token on sign-out. */
+export function clearAuthToken(): void {
+  try {
+    localStorage.removeItem(STORAGE.authToken);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Add the Bearer token (native app) and omit cookies in native apps (cookies are blocked cross-origin). */
+export function withAuthHeaders(init: RequestInit = {}): RequestInit {
+  const token = storedAuthToken();
+  const headers = new Headers(init.headers || {});
+  if (token && !headers.has('authorization')) headers.set('authorization', `Bearer ${token}`);
+  const credentials: RequestCredentials = token || isMobileShell() ? 'omit' : 'include';
+  return { ...init, headers, credentials };
+}
+
+/** Fetch an API path with the stored session (Bearer token in native apps, cookie in browsers). */
 export function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
-  const base = localApiBase();
-  return fetch(base ? `${base}${path}` : path, { credentials: 'include', ...init });
+  const base = apiBase();
+  return fetchWithTimeout(base ? `${base}${path}` : path, withAuthHeaders(init), 15000);
 }
 
 async function apiJson(res: Response): Promise<Record<string, unknown>> {
@@ -334,6 +375,7 @@ export async function accountAuth(mode: 'login' | 'register', input: { name?: st
   }
   const data = await apiJson(res);
   if (!res.ok) throw new Error(apiMessage(data, mode === 'register' ? 'Could not create the account.' : 'Could not sign in.'));
+  saveAuthToken(typeof data.token === 'string' ? data.token : '');
   return data as unknown as AccountPayload;
 }
 
@@ -398,12 +440,12 @@ export async function aiChat(messages: ChatMsg[], options: AiChatOptions = {}): 
   const wantsStream = Boolean(options.onDelta);
   let response: Response;
   try {
-    response = await fetch(apiUrl('/api/ai/chat'), {
+    response = await fetch(apiUrl('/api/ai/chat'), withAuthHeaders({
       method: 'POST',
       headers,
       body: JSON.stringify({ messages: messages.map((m) => ({ role: m.role, content: m.content })), stream: wantsStream }),
       signal: options.signal,
-    });
+    }));
   } catch (error) {
     if (isAbortError(error)) throw error;
     if (!isOnline()) throw new AiRequestError('You are offline. AI features need a connection — notes, cards, Smart Mix and tasks still work.', 'offline');
@@ -480,7 +522,18 @@ declare global {
   interface Window {
     /** Injected by the Tauri desktop shell with the port of its in-process API server. */
     __KEYSTONE_LOCAL_API__?: string;
+    /** Injected by the Android shell with the Keystone server address used for this build. */
+    __KEYSTONE_DEFAULT_SERVER__?: string;
+    /** Injected by the Android shell so the web client knows it runs inside the mobile app. */
+    __KEYSTONE_MOBILE__?: boolean;
   }
+}
+
+/** True inside the Android/iOS Tauri shell. */
+export function isMobileShell(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.__KEYSTONE_MOBILE__ === true) return true;
+  return '__TAURI_INTERNALS__' in window && typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
 }
 
 /** Base URL of the local API server bundled into the desktop app (empty in a browser). */
@@ -489,24 +542,152 @@ export function localApiBase(): string {
   return String(window.__KEYSTONE_LOCAL_API__ || '').trim().replace(/\/+$/, '');
 }
 
-/** Where AI and health requests go: the local sidecar when present, else a configured Keystone server. */
+/** Server address compiled into the Android app, used when the user has not set one. */
+export function defaultMobileServer(): string {
+  if (!isMobileShell()) return '';
+  const injected = String(window.__KEYSTONE_DEFAULT_SERVER__ || '').trim().replace(/\/+$/, '');
+  return injected || DEFAULT_SERVER_URL.trim().replace(/\/+$/, '');
+}
+
+/** Base for API calls: desktop sidecar, then the saved Keystone server, then the Android default. */
+export function apiBase(): string {
+  const local = localApiBase();
+  if (local) return local;
+  const configured = (getCloudMeta().serverUrl || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+  return defaultMobileServer();
+}
+
+/** Where AI and health requests go: the local sidecar, saved server, Android default or same origin. */
 function apiUrl(path: string): string {
-  let base = localApiBase();
-  if (!base) {
-    const meta = getCloudMeta();
-    base = (meta.connected && meta.serverUrl ? meta.serverUrl : '').trim().replace(/\/+$/, '');
-  }
+  const base = apiBase();
   return base ? `${base}${path}` : path;
 }
 
 export async function fetchServerInfo(): Promise<ServerInfo | null> {
   try {
-    const response = await fetch(apiUrl('/api/health'), { cache: 'no-store' });
+    const response = await fetchWithTimeout(apiUrl('/api/health'), { cache: 'no-store' }, 5000);
     if (!response.ok) return null;
     return (await response.json()) as ServerInfo;
   } catch {
     return null;
   }
+}
+
+// ----------------------------- app updates -----------------------------
+
+/** Compare two dotted version strings (for example 0.1.13 > 0.1.12). */
+export function isNewerVersion(latest: string, current: string): boolean {
+  const parse = (value: string) =>
+    value
+      .trim()
+      .replace(/^v/i, '')
+      .split(/[^0-9]+/)
+      .filter(Boolean)
+      .slice(0, 3)
+      .map((part) => Number(part) || 0);
+  const a = parse(latest);
+  const b = parse(current);
+  if (a.length === 0) return false;
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff !== 0) return diff > 0;
+  }
+  return false;
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    return await fetch(url, controller ? { ...init, signal: controller.signal } : init);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+/** Ask the Keystone server for the newest Android build, with GitHub as a fallback. */
+export async function fetchAppUpdate(version: string): Promise<AppUpdateInfo> {
+  if (!isOnline()) throw new Error('You are offline. Keystone will check for app updates when you reconnect.');
+  const base = apiBase();
+  let serverError = '';
+  if (base || typeof window === 'undefined' || !/tauri\.localhost$/i.test(window.location.hostname)) {
+    try {
+      const response = await fetchWithTimeout(
+        `${base}/api/app/update?platform=android&version=${encodeURIComponent(version)}`,
+        { cache: 'no-store' },
+        8000,
+      );
+      if (response.ok) {
+        const data = (await response.json()) as Partial<AppUpdateInfo> & { ok?: boolean; message?: string };
+        if (data.ok && data.latest_version && data.url) {
+          const url = data.url.startsWith('http') ? data.url : `${base}${data.url}`;
+          return {
+            ok: true,
+            platform: data.platform || 'android',
+            latest_version: data.latest_version,
+            current_version: data.current_version || version,
+            available: Boolean(data.available && isNewerVersion(data.latest_version, version)),
+            file: typeof data.file === 'string' ? data.file : undefined,
+            url,
+            size: Number(data.size) || 0,
+            updated: Number(data.updated) || 0,
+            sha256: typeof data.sha256 === 'string' ? data.sha256 : '',
+          };
+        }
+        if (data.message) serverError = data.message;
+      } else {
+        serverError = `The update server returned ${response.status}. Check the server address and try again.`;
+      }
+    } catch {
+      serverError = base ? `Could not reach the Keystone server at ${base}.` : 'The update server could not be reached.';
+    }
+  } else {
+    serverError = 'Enter your Keystone server URL in Account & sync to check for app updates.';
+  }
+  // Fallback: ask GitHub directly, so updates still work away from the Keystone server.
+  try {
+    const response = await fetchWithTimeout(
+      `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
+      { headers: { Accept: 'application/vnd.github+json' }, cache: 'no-store' },
+      8000,
+    );
+    if (response.ok) {
+      const release = (await response.json()) as {
+        tag_name?: string;
+        published_at?: string;
+        assets?: { name?: string; browser_download_url?: string; size?: number }[];
+      };
+      const latest = String(release.tag_name || '').trim().replace(/^v/i, '');
+      const asset = (release.assets || []).find((a) => /\.apk$/i.test(String(a.name || '')) && /keystone/i.test(String(a.name || '')));
+      if (latest && asset?.browser_download_url) {
+        const parsed = Date.parse(String(release.published_at || ''));
+        return {
+          ok: true,
+          platform: 'android',
+          latest_version: latest,
+          current_version: version,
+          available: isNewerVersion(latest, version),
+          file: asset.name,
+          url: asset.browser_download_url,
+          size: Number(asset.size) || 0,
+          updated: Number.isFinite(parsed) ? parsed : 0,
+          sha256: '',
+        };
+      }
+    }
+  } catch {
+    /* GitHub not reachable: keep the server message below */
+  }
+  throw new Error(serverError || 'No Android app build is available yet.');
+}
+
+/** Open the Android installer for an APK URL (the shell downloads and verifies the file first). */
+export async function installAndroidUpdate(url: string): Promise<void> {
+  if (!url) throw new Error('No update link is available. Check for an update again.');
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) throw new Error('Updates install only in the Android app.');
+  const core = await import('@tauri-apps/api/core');
+  await core.invoke('install_android_update', { url });
 }
 
 // ----------------------------- cloud sync -----------------------------
@@ -526,11 +707,9 @@ export function saveCloudMeta(meta: CloudMeta): void {
 export function resolveServerBase(serverUrl: string): string {
   const trimmed = serverUrl.trim().replace(/\/+$/, '');
   if (trimmed) return trimmed;
-  // Desktop shell: use its in-process API server. Mobile shell: use the user's configured server if any.
-  const local = localApiBase();
-  if (local) return local;
-  const configured = (getCloudMeta().serverUrl || '').trim().replace(/\/+$/, '');
-  return configured || window.location.origin;
+  // Desktop shell: its in-process API server. Mobile shell: the saved or compiled-in server.
+  const base = apiBase();
+  return base || window.location.origin;
 }
 
 export async function syncTransport(
@@ -543,11 +722,11 @@ export async function syncTransport(
   const url = base === window.location.origin ? '/api/sync' : `${base}/api/sync`;
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await fetchWithTimeout(url, withAuthHeaders({
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ workspace, since, records }),
-    });
+    }), 20000);
   } catch {
     throw new Error(`Could not reach the sync server at ${base}. Check the URL and your connection.`);
   }

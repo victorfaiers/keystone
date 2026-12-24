@@ -1,0 +1,182 @@
+/* Mobile app refinements: touch targets, bottom sheets, safe areas and smooth scrolling.
+   Desktop is not changed by these rules. */
+
+html {
+  background: var(--paper);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+  overscroll-behavior: none;
+}
+
+.main {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+@media (pointer: coarse) {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+  button,
+  a,
+  [data-action],
+  input,
+  select,
+  textarea,
+  label {
+    touch-action: manipulation;
+  }
+  .btn { min-height: 44px; }
+  .btn-sm { min-height: 38px; }
+  .icon-btn { min-width: 42px; min-height: 42px; }
+  .mobile-nav-item { min-height: 54px; }
+}
+
+/* Update button in the top bar when a newer Android build is ready. */
+.topbar-update-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+  animation: updateReady 1.8s ease-in-out infinite;
+}
+.topbar-update-btn .lucide { width: 15px; height: 15px; }
+@keyframes updateReady {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(29, 98, 82, 0.35); }
+  50% { box-shadow: 0 0 0 6px rgba(29, 98, 82, 0); }
+}
+
+@media (max-width: 900px) {
+  .app-shell {
+    height: 100vh;
+    height: 100dvh;
+  }
+  .main {
+    padding-bottom: calc(100px + env(safe-area-inset-bottom, 0px));
+  }
+  .mobile-nav {
+    padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+  }
+  .mobile-nav-item {
+    min-height: 54px;
+    font-size: 11px;
+    gap: 3px;
+    padding: 6px 2px 5px;
+  }
+  .mobile-nav-item .lucide { width: 21px; height: 21px; }
+  .mobile-nav-item span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .toasts {
+    bottom: calc(86px + env(safe-area-inset-bottom, 0px));
+  }
+  /* 16px inputs stop mobile browsers and WebViews from zooming in when a field is focused. */
+  .input,
+  .select,
+  .textarea,
+  textarea,
+  select,
+  input[type='text'],
+  input[type='email'],
+  input[type='password'],
+  input[type='number'],
+  input[type='search'],
+  input[type='url'],
+  input[type='date'],
+  input[type='time'] {
+    font-size: 16px;
+  }
+  .input,
+  .select,
+  input[type='text'],
+  input[type='email'],
+  input[type='password'],
+  input[type='number'],
+  input[type='search'],
+  input[type='url'] {
+    min-height: 44px;
+  }
+  .topbar-update-btn span { display: none; }
+  .topbar-update-btn { width: 36px; height: 36px; padding: 0; justify-content: center; }
+  .topbar-update-btn::after {
+    content: '';
+    position: absolute;
+    width: 8px;
+    height: 8px;
+    margin: -18px 0 0 20px;
+    border-radius: 50%;
+    background: var(--lime, #cfee62);
+  }
+}
+
+/* Phone dialogs slide up as bottom sheets, with room for the keyboard and gesture bar.
+   align-items: flex-start plus margin-top: auto keeps the bottom edge on screen for short dialogs,
+   and keeps the top edge and its buttons reachable when a tall dialog must scroll. */
+@media (max-width: 600px) {
+  .modal-backdrop {
+    align-items: flex-start;
+    padding: 18px 0 0;
+  }
+  .modal {
+    margin: auto auto 0;
+    max-width: none;
+    width: 100%;
+    border-radius: 24px 24px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    animation: sheetUp 0.22s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  }
+  .modal-head { padding: 18px 18px 10px; }
+  .modal-title { font-size: 24px; }
+  .modal-body { padding: 6px 18px 22px; }
+  .modal-actions { flex-wrap: wrap; gap: 8px; }
+  .modal-actions .btn { min-height: 46px; }
+  .modal-tabs { padding: 0 12px; }
+  .settings-nav { grid-template-columns: 1fr 1fr; }
+  .seg-tabs, .pq-subjects, .pq-paper-tabs {
+    -webkit-overflow-scrolling: touch;
+  }
+  .palette-backdrop { align-items: flex-end; padding: 18px 0 0; }
+  .palette { border-radius: 24px 24px 0 0; padding-bottom: env(safe-area-inset-bottom, 0px); }
+}
+
+@keyframes sheetUp {
+  from { transform: translateY(26px); opacity: 0.65; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+/* Landscape phones: keep the bottom bar and dialogs usable in short windows. */
+@media (max-width: 900px) and (max-height: 500px) and (orientation: landscape) {
+  .main { padding-bottom: 86px; }
+  .mobile-nav-item { min-height: 42px; }
+  .mobile-nav-item .lucide { width: 18px; height: 18px; }
+  .modal-backdrop { padding-top: 8px; }
+  .modal-head { padding-top: 12px; }
+}
+
+/* The Android app pads the WebView below the status bar itself; keep the shell edge clean. */
+.is-mobile-shell .topbar { border-bottom-color: color-mix(in srgb, var(--line) 70%, transparent); }
+
+@media (prefers-reduced-motion: reduce) {
+  .topbar-update-btn { animation: none; }
+  .modal { animation: none; }
+}

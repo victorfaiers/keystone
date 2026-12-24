@@ -16,14 +16,39 @@
     <link rel="manifest" href="../manifest.webmanifest" />
     <title>Keystone — GCSE study desk</title>
     <meta name="application-name" content="Keystone" />
+    <!-- Paint the saved theme colour before any script or stylesheet loads, so there is no white flash. -->
+    <style>
+      html { background: #f2f4f0; }
+      html[data-theme='dark'] { background: #0f141a; }
+      html[data-theme='contrast'] { background: #000000; }
+    </style>
+    <script>
+      (function () {
+        try {
+          var prefs = JSON.parse(localStorage.getItem('keystone.ui.prefs.v1') || '{}');
+          var theme = prefs.theme === 'dark' || prefs.theme === 'contrast' ? prefs.theme : 'light';
+          document.documentElement.dataset.theme = theme;
+          document.documentElement.dataset.accent = prefs.accent || 'pine';
+          if (theme !== 'light') {
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', theme === 'dark' ? '#0e1622' : '#000000');
+          }
+        } catch (error) {}
+      })();
+    </script>
   </head>
   <body>
-    <div id="app">
-      <div class="boot-screen">
-        <div class="boot-mark">K</div>
-        <p>Opening your study desk…</p>
-      </div>
-    </div>
+    <!-- No loading screen. The inline script shows the last screen at once, then the app takes over. -->
+    <div id="app"></div>
+    <script>
+      (function () {
+        try {
+          var snap = localStorage.getItem('keystone.snapshot.v1');
+          var el = document.getElementById('app');
+          if (snap && el) el.innerHTML = snap;
+        } catch (error) {}
+      })();
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

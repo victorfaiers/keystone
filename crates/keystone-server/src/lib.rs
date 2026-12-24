@@ -5,9 +5,9 @@ pub mod db;
 
 use crate::db::{Account, AuthError, Db, SESSION_COOKIE};
 use axum::body::Body;
-use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use futures_util::TryStreamExt;
 use axum::response::{IntoResponse, Response};
@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{mpsc, Mutex};
 use tower_http::compression::CompressionLayer;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
@@ -728,6 +728,17 @@ fn auth_error(err: AuthError) -> Response {
 }
 
 fn session_token(headers: &HeaderMap) -> Option<String> {
+    // Native apps (and other cross-origin clients) send the session as a Bearer token;
+    // browser pages on the Keystone origin use the HttpOnly cookie.
+    if let Some(raw) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        let raw = raw.trim();
+        if raw.len() > 7 && raw[..7].eq_ignore_ascii_case("bearer ") {
+            let token = raw[7..].trim();
+            if !token.is_empty() {
+                return Some(token.to_string());
+            }
+        }
+    }
     let raw = headers.get(COOKIE)?.to_str().ok()?;
     raw.split(';').find_map(|part| {
         let (name, value) = part.trim().split_once('=')?;
@@ -768,8 +779,16 @@ fn auth_payload(account: &Account) -> Value {
     })
 }
 
+/// Add the session token to a JSON payload so native apps can store it and send it as a Bearer token.
+fn with_token(mut payload: Value, token: &str) -> Value {
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("token".to_string(), json!(token));
+    }
+    payload
+}
+
 fn with_session_cookie(payload: Value, token: &str, headers: &HeaderMap) -> Response {
-    let mut response = Json(payload).into_response();
+    let mut response = Json(with_token(payload, token)).into_response();
     if let Ok(value) = session_cookie(token, headers).parse() {
         response.headers_mut().insert(SET_COOKIE, value);
     }
@@ -826,7 +845,7 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
         return Json(json!({ "authenticated": false })).into_response();
     };
     match state.db.account_for_session(&token) {
-        Ok(Some(account)) => Json(auth_payload(&account)).into_response(),
+        Ok(Some(account)) => Json(with_token(auth_payload(&account), &token)).into_response(),
         Ok(None) => Json(json!({ "authenticated": false })).into_response(),
         Err(e) => auth_error(e),
     }
@@ -1031,7 +1050,18 @@ async fn github_latest_release(state: &AppState) -> Option<Value> {
     fetched
 }
 
-/// List app downloads: the latest GitHub release first, then any local files in the downloads folder.
+/// File modification time in milliseconds since the Unix epoch.
+fn file_updated_ms(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// List app downloads: local builds first (so the website always offers the newest
+/// app built on this server), then GitHub release assets for any platform that has
+/// no local file. Android items sort first.
 pub async fn downloads(State(state): State<AppState>) -> Json<Value> {
     let mut local: Vec<Value> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&state.downloads_dir) {
@@ -1044,50 +1074,44 @@ pub async fn downloads(State(state): State<AppState>) -> Json<Value> {
             if !meta.is_file() {
                 continue;
             }
-            let updated = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
             local.push(json!({
                 "kind": download_kind(&name),
                 "name": name,
                 "url": format!("/downloads/{}", name.replace(' ', "%20")),
                 "size": meta.len(),
-                "updated": updated,
+                "updated": file_updated_ms(&meta),
             }));
         }
     }
-    local.sort_by(|a, b| {
-        let ka = a["kind"].as_str() == Some("android");
-        let kb = b["kind"].as_str() == Some("android");
-        kb.cmp(&ka).then_with(|| b["updated"].as_u64().cmp(&a["updated"].as_u64()))
-    });
+    local.sort_by(|a, b| b["updated"].as_u64().cmp(&a["updated"].as_u64()));
+    let local_android = local.iter().any(|i| i["kind"].as_str() == Some("android"));
+    let local_windows = local.iter().any(|i| i["kind"].as_str() == Some("windows"));
 
-    let mut items: Vec<Value> = Vec::new();
-    let mut remote_android = false;
-    let mut remote_windows = false;
+    let mut remote: Vec<Value> = Vec::new();
     if !state.github_repo.is_empty() {
         if let Some(release) = github_latest_release(&state).await {
-            for item in github_release_items(&release) {
+            for mut item in github_release_items(&release) {
                 match item["kind"].as_str() {
-                    Some("android") => remote_android = true,
-                    Some("windows") => remote_windows = true,
+                    Some("android") if local_android => continue,
+                    Some("windows") if local_windows => continue,
                     _ => {}
                 }
-                items.push(item);
+                // Serve release files through this server so a phone only needs to reach Keystone.
+                if let Some(name) = item["name"].as_str() {
+                    item["url"] = json!(format!("/downloads/github/{}", name.replace(' ', "%20")));
+                }
+                remote.push(item);
             }
         }
     }
-    // Local files fill any kind the latest release does not have. Offline, they are the only source.
-    for item in local {
-        match item["kind"].as_str() {
-            Some("android") if remote_android => {}
-            Some("windows") if remote_windows => {}
-            _ => items.push(item),
-        }
-    }
+    let mut items = local;
+    items.extend(remote);
+    // Android first. The sort is stable, so local builds stay ahead of remote builds of the same kind.
+    items.sort_by_key(|item| match item["kind"].as_str() {
+        Some("android") => 0,
+        Some("windows") => 1,
+        _ => 2,
+    });
 
     let releases_url = match std::env::var("KEYSTONE_RELEASES_URL") {
         Ok(url) if !url.trim().is_empty() => url,
@@ -1101,25 +1125,191 @@ pub async fn downloads(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
-/// Serve one file from the downloads folder with the right content type.
-pub async fn download_file(Path(file): Path<String>, State(state): State<AppState>) -> Response {
-    if file.is_empty()
+fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
+    let clean = value.trim().trim_start_matches('v');
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch: String = parts.next()?.chars().take_while(|c| c.is_ascii_digit()).collect();
+    Some((major, minor, patch.parse().ok()?))
+}
+
+fn version_is_newer(latest: &str, current: &str) -> bool {
+    match (parse_version(latest), parse_version(current)) {
+        (Some(l), Some(c)) => l > c,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+fn file_sha256(path: &FsPath) -> String {
+    use sha2::{Digest, Sha256};
+    match std::fs::read(path) {
+        Ok(bytes) => Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect(),
+        Err(_) => String::new(),
+    }
+}
+
+/// Newest Android app build offered to the website and the in-app updater.
+struct AndroidBuild {
+    version: String,
+    file: String,
+    url: String,
+    size: u64,
+    updated: u64,
+    sha256: String,
+}
+
+/// Newest APK copied into the downloads folder by the Android build (reads `.android-release.json`).
+fn local_android_build(state: &AppState) -> Option<AndroidBuild> {
+    let meta_path = state.downloads_dir.join(".android-release.json");
+    if let Ok(text) = std::fs::read_to_string(&meta_path) {
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            let version = value.get("version").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let file = value.get("file").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if !version.is_empty() && safe_download_name(&file) {
+                let path = state.downloads_dir.join(&file);
+                if let Ok(meta) = std::fs::metadata(&path) {
+                    if meta.is_file() {
+                        let listed = value.get("sha256").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                        let sha256 = if listed.is_empty() { file_sha256(&path) } else { listed };
+                        return Some(AndroidBuild {
+                            version,
+                            url: format!("/downloads/{}", file.replace(' ', "%20")),
+                            file,
+                            size: meta.len(),
+                            updated: file_updated_ms(&meta),
+                            sha256,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    // Fallback for hand-copied APKs: pick the highest version, then the newest file.
+    let mut best: Option<AndroidBuild> = None;
+    if let Ok(entries) = std::fs::read_dir(&state.downloads_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || !name.to_lowercase().ends_with(".apk") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let version = name
+                .split(['-', '_'])
+                .find_map(|part| parse_version(part).map(|_| part.trim_start_matches('v').to_string()))
+                .unwrap_or_else(|| keystone_core::VERSION.to_string());
+            let candidate = AndroidBuild {
+                version,
+                url: format!("/downloads/{}", name.replace(' ', "%20")),
+                file: name.clone(),
+                size: meta.len(),
+                updated: file_updated_ms(&meta),
+                sha256: file_sha256(&entry.path()),
+            };
+            let replace = match &best {
+                None => true,
+                Some(b) => version_is_newer(&candidate.version, &b.version)
+                    || (candidate.version == b.version && candidate.updated > b.updated),
+            };
+            if replace {
+                best = Some(candidate);
+            }
+        }
+    }
+    best
+}
+
+/// Local build first, otherwise the APK attached to the latest GitHub release.
+async fn latest_android_build(state: &AppState) -> Option<AndroidBuild> {
+    if let Some(local) = local_android_build(state) {
+        return Some(local);
+    }
+    if state.github_repo.is_empty() {
+        return None;
+    }
+    let release = github_latest_release(state).await?;
+    let version = release
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim_start_matches('v')
+        .to_string();
+    if version.is_empty() {
+        return None;
+    }
+    let updated = release.get("published_at").and_then(|v| v.as_str()).map(parse_time_ms).unwrap_or(0);
+    let assets = release.get("assets").and_then(|v| v.as_array())?;
+    for asset in assets {
+        let Some(name) = asset.get("name").and_then(|v| v.as_str()) else { continue };
+        if !name.to_lowercase().ends_with(".apk") {
+            continue;
+        }
+        let sha256 = asset
+            .get("digest")
+            .and_then(|v| v.as_str())
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .unwrap_or("")
+            .to_string();
+        return Some(AndroidBuild {
+            version,
+            url: format!("/downloads/github/{}", name.replace(' ', "%20")),
+            file: name.to_string(),
+            size: asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+            updated,
+            sha256,
+        });
+    }
+    None
+}
+
+/// `GET /api/app/update?platform=android&version=0.1.9`: newest app build for the in-app updater.
+pub async fn app_update(Query(params): Query<HashMap<String, String>>, State(state): State<AppState>) -> Json<Value> {
+    let platform = params.get("platform").map(|p| p.to_lowercase()).unwrap_or_else(|| "android".to_string());
+    let current = params.get("version").cloned().unwrap_or_default();
+    let build = if platform == "android" { latest_android_build(&state).await } else { None };
+    if let Some(build) = build {
+        let available = current.trim().is_empty() || version_is_newer(&build.version, &current);
+        Json(json!({
+            "ok": true,
+            "platform": platform,
+            "latest_version": build.version,
+            "current_version": current,
+            "available": available,
+            "file": build.file,
+            "url": format!("{}?v={}", build.url, build.version),
+            "size": build.size,
+            "updated": build.updated,
+            "sha256": build.sha256,
+        }))
+    } else {
+        Json(json!({
+            "ok": false,
+            "platform": platform,
+            "latest_version": Value::Null,
+            "current_version": current,
+            "available": false,
+            "message": "No app build is available on this server yet.",
+        }))
+    }
+}
+
+fn safe_download_name(file: &str) -> bool {
+    !(file.is_empty()
         || file.contains('/')
         || file.contains('\\')
         || file.contains("..")
-        || file.starts_with('.')
-    {
-        return error_json(StatusCode::BAD_REQUEST, "invalid_file", "That download name is not allowed.");
-    }
-    let path = state.downloads_dir.join(&file);
-    let Ok(bytes) = std::fs::read(&path) else {
-        return error_json(StatusCode::NOT_FOUND, "not_found", "That download is not available. Build the app first.");
-    };
+        || file.starts_with('.'))
+}
+
+/// Send a downloadable file with the right headers.
+fn download_response(file: &str, bytes: Vec<u8>) -> Response {
     let lower = file.to_lowercase();
     let content_type = if lower.ends_with(".apk") {
         "application/vnd.android.package-archive"
-    } else if lower.ends_with(".exe") || lower.ends_with(".msi") {
-        "application/octet-stream"
     } else {
         "application/octet-stream"
     };
@@ -1132,6 +1322,80 @@ pub async fn download_file(Path(file): Path<String>, State(state): State<AppStat
         .unwrap_or_else(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", "Could not send the file."));
     response.headers_mut().insert("x-content-type-options", "nosniff".parse().unwrap());
     response
+}
+
+/// Serve one file from the downloads folder with the right content type.
+pub async fn download_file(Path(file): Path<String>, State(state): State<AppState>) -> Response {
+    if !safe_download_name(&file) {
+        return error_json(StatusCode::BAD_REQUEST, "invalid_file", "That download name is not allowed.");
+    }
+    let path = state.downloads_dir.join(&file);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return error_json(StatusCode::NOT_FOUND, "not_found", "That download is not available. Build the app first.");
+    };
+    download_response(&file, bytes)
+}
+
+/// Serve an asset from the latest GitHub release through this server, so a phone only
+/// has to reach Keystone. The file is cached in the downloads folder after the first request.
+pub async fn download_github(Path(file): Path<String>, State(state): State<AppState>) -> Response {
+    if !safe_download_name(&file) {
+        return error_json(StatusCode::BAD_REQUEST, "invalid_file", "That download name is not allowed.");
+    }
+    if state.github_repo.is_empty() {
+        return error_json(StatusCode::NOT_FOUND, "not_found", "This server has no GitHub release source set.");
+    }
+    let Some(release) = github_latest_release(&state).await else {
+        return error_json(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "The latest release could not be found. Try again in a minute, or use the GitHub Releases page.",
+        );
+    };
+    let asset = release
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .and_then(|assets| assets.iter().find(|a| a.get("name").and_then(|v| v.as_str()) == Some(file.as_str())));
+    let Some(asset) = asset else {
+        return error_json(StatusCode::NOT_FOUND, "not_found", "That file is not part of the latest release.");
+    };
+    let Some(remote_url) = asset.get("browser_download_url").and_then(|v| v.as_str()) else {
+        return error_json(StatusCode::NOT_FOUND, "not_found", "That file has no download link.");
+    };
+    let expected_size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+    // Keep proxy cache files in a hidden subfolder so the downloads folder only
+    // holds real local builds and the website never lists stale GitHub copies.
+    let cache_dir = state.downloads_dir.join(".github-cache");
+    let local = cache_dir.join(&file);
+    if expected_size > 0 {
+        if let Ok(meta) = std::fs::metadata(&local) {
+            if meta.is_file() && meta.len() == expected_size {
+                if let Ok(bytes) = std::fs::read(&local) {
+                    return download_response(&file, bytes);
+                }
+            }
+        }
+    }
+    let fetched = state.http.get(remote_url).timeout(Duration::from_secs(240)).send().await;
+    let Ok(response) = fetched else {
+        return error_json(
+            StatusCode::BAD_GATEWAY,
+            "download_failed",
+            "The download could not be fetched. Try again, or open the GitHub Releases page on a device with internet.",
+        );
+    };
+    if !response.status().is_success() {
+        return error_json(StatusCode::BAD_GATEWAY, "download_failed", "GitHub did not send the file. Try again in a minute.");
+    }
+    let Ok(bytes) = response.bytes().await else {
+        return error_json(StatusCode::BAD_GATEWAY, "download_failed", "The download was interrupted. Try again.");
+    };
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let tmp = cache_dir.join(format!(".{file}.part"));
+    if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &local).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    download_response(&file, bytes.to_vec())
 }
 
 // ----------------------------- website + web app -----------------------------
@@ -1177,7 +1441,9 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/account/sync-settings", post(account_sync_settings))
         .route("/api/account/restore", post(account_restore))
         .route("/api/downloads", get(downloads))
+        .route("/api/app/update", get(app_update))
         .route("/downloads/{file}", get(download_file))
+        .route("/downloads/github/{file}", get(download_github))
         .route("/api/sync", post(sync))
         .route("/api/ai/chat", post(ai_chat))
         .route("/api/ws/{workspace}", get(ws_handler))
@@ -1185,9 +1451,12 @@ pub fn api_router(state: AppState) -> Router {
         .layer(CompressionLayer::new())
         .layer(
             CorsLayer::new()
-                .allow_origin(Any)
+                // Browser pages on the Keystone origin use cookies. Native apps (tauri://localhost,
+                // http://tauri.localhost) send a Bearer token and need their own origin allowed.
+                .allow_origin(AllowOrigin::mirror_request())
+                .allow_credentials(true)
                 .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-                .allow_headers(Any),
+                .allow_headers([CONTENT_TYPE, AUTHORIZATION]),
         )
 }
 

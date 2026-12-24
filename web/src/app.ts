@@ -1,7 +1,7 @@
 import {
   P2PClient, STORAGE, accountRestoreCloud, apiFetch, clearDeviceWorkspace, command, ensureDailyLocalBackup, fetchServerInfo,
-  getCloudMeta, initCore, isAbortError, isAiConfigured, isOnline, isWorkspaceUntouched, markWorkspaceTouched,
-  replaceWorkspaceFromRecords, resolveServerBase, saveCloudMeta, setConnectivity, stateJson, syncTransport, workspaceIdFor,
+  getCloudMeta, initCore, isAbortError, isAiConfigured, isNewerVersion, isOnline, isWorkspaceUntouched, markWorkspaceTouched,
+  replaceWorkspaceFromRecords, resolveServerBase, saveAuthToken, saveCloudMeta, setConnectivity, stateJson, syncTransport, workspaceIdFor,
 } from './core';
 import { clearPendingRestore, loadPendingRestore } from './backup';
 import { emptyAnalytics, activeDecks, activeNotes, examSprint, subjectIds, subjectInfo } from './derive';
@@ -20,8 +20,9 @@ import {
   syncNativeVault, vaultResultMessage,
 } from './vault';
 import {
-  handleAction, handleChange, handleForm, handleInput, handleKeydown, sendTutorMessage,
+  handleAction, handleChange, handleForm, handleInput, handleKeydown, maybeAutoCheckAppUpdate, sendTutorMessage,
 } from './actions';
+import { renderAppUpdateModal } from './views/update';
 import { renderHome } from './views/home';
 import { renderSubjects } from './views/subjects';
 import { renderRecall } from './views/recall';
@@ -101,7 +102,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.9';
+  version = '0.1.10';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -112,6 +113,9 @@ export class App {
   p2pClient: P2PClient | null = null;
   tutorAbort: AbortController | null = null;
   private cloudTimer: number | null = null;
+  private cloudRetryTimer: number | null = null;
+  private cloudRetryDelay = 4000;
+  private snapshotTimer: number | null = null;
   private overlayWasOpen = false;
   private focusReturnSelector: string | null = null;
   private vaultAutoBusy = false;
@@ -143,8 +147,6 @@ export class App {
       }
     }
     app.refreshAnalytics();
-    app.serverInfo = await fetchServerInfo();
-    await app.loadAccount();
     if (!app.ws.profile) {
       app.ui.onboarding = profileToDraft(null, false);
       app.focusAfter = '#ob-name';
@@ -153,54 +155,101 @@ export class App {
     }
     app.bindEvents();
     app.render();
-    if (app.serverInfo && app.serverInfo.version !== app.version) {
-      const serverNewer = app.serverInfo.version > app.version;
-      app.toast(
-        serverNewer
-          ? `A newer Keystone is on the server (v${app.serverInfo.version}). This app is v${app.version}. Reload the page to get the update.`
-          : `This app is v${app.version} but the server is v${app.serverInfo.version}. Run the update script on the server to get the matching version.`,
-        'info',
-      );
+    // The first screen is visible now. Server checks, account restore, sync, vault sync and
+    // update checks run after the first paint, so they never slow the app down.
+    app.startInBackground();
+    return app;
+  }
+
+  /** Wait for the first frame, then start slow work so the app opens instantly. */
+  private startInBackground(): void {
+    const run = () => window.setTimeout(() => void this.backgroundBoot(), 0);
+    if (document.visibilityState === 'visible' && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(run);
+    } else {
+      run();
     }
-    app.ticker = window.setInterval(() => app.focusTick(), 1000);
-    window.addEventListener('online', () => {
-      setConnectivity(true);
-      void app.handleConnectivityChange(true);
-    });
-    window.addEventListener('offline', () => {
-      setConnectivity(false);
-      void app.handleConnectivityChange(false);
-    });
-    window.addEventListener('beforeunload', () => app.persistUi());
-    window.addEventListener('hashchange', () => {
-      const route = app.routeFromHash();
-      if (route && route !== app.ui.route && !app.ui.study && app.ws.profile) {
-        if (route === 'papers' || app.ui.route === 'papers') app.clearFinishedPaperResults();
-        app.ui.route = route;
-        app.render();
-      }
-    });
-    const meta = getCloudMeta();
-    if (meta.connected && meta.code && app.ws.profile) {
-      window.setTimeout(() => void app.syncCloud(false), 500);
+  }
+
+  private async backgroundBoot(): Promise<void> {
+    this.bindLifecycle();
+    this.scheduleSnapshotSave(1200);
+    this.ticker = window.setInterval(() => this.focusTick(), 1000);
+    // Start pending sync work at once; it is asynchronous and never blocks the screen.
+    const firstMeta = getCloudMeta();
+    if (firstMeta.connected && firstMeta.code && this.ws.profile && !this.ui.onboarding) {
+      void this.syncCloud(false);
     }
-    if (app.ws.profile) {
-      if (app.takeVaultQueryFlag()) {
+    // Vault sync and the Android update check start now, not after the server answers: on a phone
+    // away from the Keystone server those requests can take seconds to fail.
+    if (this.ws.profile) {
+      if (this.takeVaultQueryFlag()) {
         // Opened from “Open in a new tab to connect”: restore the remembered folder first, then show the panel.
-        void app.autoVaultSync('boot').finally(() => {
-          if (app.ws.profile && !app.ui.onboarding) {
-            app.ui.modal = 'vault';
-            app.render();
+        void this.autoVaultSync('boot').finally(() => {
+          if (this.ws.profile && !this.ui.onboarding) {
+            this.ui.modal = 'vault';
+            this.render();
           }
         });
       } else {
-        window.setTimeout(() => void app.autoVaultSync('boot'), 700);
+        window.setTimeout(() => void this.autoVaultSync('boot'), 700);
       }
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && app.ws.profile && !app.ui.onboarding) void app.autoVaultSync('focus');
-      });
+      // Android app: check for a newer build in the background and offer it once per version.
+      if (isMobileShell()) window.setTimeout(() => void maybeAutoCheckAppUpdate(this), 1400);
     }
-    return app;
+    // Server health and the signed-in account load together in the background.
+    const [serverInfo] = await Promise.all([
+      fetchServerInfo().catch(() => null),
+      this.loadAccount().catch(() => undefined),
+    ]);
+    if (serverInfo) {
+      this.serverInfo = serverInfo;
+      if (serverInfo.version !== this.version) {
+        const serverNewer = isNewerVersion(serverInfo.version, this.version);
+        this.toast(
+          serverNewer
+            ? `A newer Keystone is on the server (v${serverInfo.version}). This app is v${this.version}. Reload the page to get the update.`
+            : `This app is v${this.version} but the server is v${serverInfo.version}. Run the update script on the server to get the matching version.`,
+          'info',
+        );
+      }
+      if (this.ui.modal === 'settings' || this.ui.route === 'tutor') {
+        if (!this.isTyping()) this.render();
+      }
+    }
+  }
+
+  private bindLifecycle(): void {
+    window.addEventListener('online', () => {
+      setConnectivity(true);
+      void this.handleConnectivityChange(true);
+    });
+    window.addEventListener('offline', () => {
+      setConnectivity(false);
+      void this.handleConnectivityChange(false);
+    });
+    window.addEventListener('beforeunload', () => { this.persistUi(); this.saveSnapshotNow(); });
+    window.addEventListener('pagehide', () => { this.persistUi(); this.saveSnapshotNow(); });
+    window.addEventListener('hashchange', () => {
+      const route = this.routeFromHash();
+      if (route && route !== this.ui.route && !this.ui.study && this.ws.profile) {
+        if (route === 'papers' || this.ui.route === 'papers') this.clearFinishedPaperResults();
+        this.ui.route = route;
+        this.render();
+      }
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        this.flushNoteSave();
+        this.saveSnapshotNow();
+        return;
+      }
+      if (!this.ws.profile || this.ui.onboarding) return;
+      void this.autoVaultSync('focus');
+      const meta = getCloudMeta();
+      if (meta.connected && meta.code && isOnline() && !this.cloudSyncing) void this.syncCloud(false);
+      if (isMobileShell()) void maybeAutoCheckAppUpdate(this);
+    });
   }
 
   /** Consume `?open=vault`, which asks the Obsidian panel to open once (used by “Open in a new tab”). */
@@ -310,6 +359,18 @@ export class App {
       toasts: [],
       confirmText: '',
       updateCheck: { loading: false, message: '', ok: null },
+      appUpdate: {
+        checking: false,
+        installing: false,
+        available: false,
+        latestVersion: '',
+        size: 0,
+        url: '',
+        message: '',
+        error: '',
+        dismissedVersion: (() => { try { return localStorage.getItem('keystone.update.dismissed') || ''; } catch { return ''; } })(),
+        lastCheckedAt: null,
+      },
       importErrorSettings: '',
       noteLinks: null,
       handoffMessage: '',
@@ -488,6 +549,7 @@ export class App {
       const current = document.activeElement;
       if (!current || current === document.body) (document.querySelector(selector) as HTMLElement | null)?.focus({ preventScroll: true });
     }
+    if (!overlayOpen && this.ui.modal === null) this.scheduleSnapshotSave(1500);
   }
 
   applyFocusAfter(): void {
@@ -559,6 +621,8 @@ export class App {
         return renderMoreMenu(this);
       case 'paper-import':
         return renderPaperImportModal(this);
+      case 'app-update':
+        return renderAppUpdateModal(this);
       case 'help':
         return renderHelpModal(this);
       case 'confirm-reset':
@@ -689,6 +753,7 @@ export class App {
             ${icon('search')}<span class="search-trigger-text">Search…</span><kbd>Ctrl K</kbd>
           </button>
           <div class="topbar-actions">
+            ${this.ui.appUpdate.available ? `<button type="button" class="topbar-update-btn" data-action="open-app-update" aria-label="Update Keystone to version ${esc(this.ui.appUpdate.latestVersion)}" title="Update Keystone">${icon('download')}<span>Update</span></button>` : ''}
             ${this.timerChipHtml()}
             <button type="button" class="topbar-date">${icon('calendar-days')} <span>${esc(dateKey(Date.now()) === todayKey() ? new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date()) : '')}</span></button>
             <button type="button" class="icon-btn bordered mobile-sync-btn" data-action="open-sync" data-sync-pill-icon aria-label="Sync status">${icon(this.syncPillIconName())}</button>
@@ -734,6 +799,31 @@ export class App {
 
   persistUi(): void {
     saveJson(STORAGE.ui, { route: this.ui.route, focus: this.ui.focus });
+  }
+
+  // ----------------------------- instant start -----------------------------
+
+  /** Keep the last full screen so the next cold start paints it before any script or network. */
+  scheduleSnapshotSave(delay = 1500): void {
+    if (this.snapshotTimer !== null) window.clearTimeout(this.snapshotTimer);
+    this.snapshotTimer = window.setTimeout(() => {
+      this.snapshotTimer = null;
+      this.saveSnapshotNow();
+    }, delay);
+  }
+
+  saveSnapshotNow(): void {
+    if (this.snapshotTimer !== null) {
+      window.clearTimeout(this.snapshotTimer);
+      this.snapshotTimer = null;
+    }
+    if (!this.ws?.profile || !this.ui || this.ui.onboarding || this.ui.modal || this.ui.study || this.ui.cover || this.ui.p2p?.active) return;
+    try {
+      const html = this.root.innerHTML;
+      if (html && html.length < 520000) localStorage.setItem(STORAGE.snapshot, html);
+    } catch {
+      /* storage full: the app still opens normally without the snapshot */
+    }
   }
 
   // ----------------------------- state helpers -----------------------------
@@ -984,6 +1074,27 @@ export class App {
     }, 900);
   }
 
+  private clearCloudRetry(): void {
+    if (this.cloudRetryTimer !== null) {
+      window.clearTimeout(this.cloudRetryTimer);
+      this.cloudRetryTimer = null;
+    }
+  }
+
+  /** Retry a failed background sync with growing waits, so changes reach the server without a manual tap. */
+  private scheduleCloudRetry(): void {
+    const meta = getCloudMeta();
+    if (!meta.connected || !meta.code || !meta.autoSync || !isOnline()) return;
+    if (this.cloudRetryTimer !== null) return;
+    const delay = this.cloudRetryDelay;
+    this.cloudRetryDelay = Math.min(60000, this.cloudRetryDelay * 2);
+    this.cloudRetryTimer = window.setTimeout(() => {
+      this.cloudRetryTimer = null;
+      const now = getCloudMeta();
+      if (now.connected && now.code && now.autoSync && isOnline() && !this.cloudSyncing) void this.syncCloud(false);
+    }, delay);
+  }
+
   async syncCloud(manual = true): Promise<void> {
     const meta = getCloudMeta();
     if (!meta.connected || !meta.code) {
@@ -992,6 +1103,7 @@ export class App {
     }
     if (!isOnline()) {
       // Offline mode: everything is already saved in this browser. The online event retries this sync.
+      this.clearCloudRetry();
       this.ui.cloudStatus = 'offline';
       this.ui.cloudMessage = 'You are offline. Changes are saved on this device and sync when you reconnect.';
       if (manual && !this.isTyping()) this.render();
@@ -1033,6 +1145,8 @@ export class App {
       saveCloudMeta(next);
       this.ui.cloudStatus = 'synced';
       this.ui.cloudMessage = `Synced ${fmtRelative(next.lastSyncAt)}`;
+      this.cloudRetryDelay = 4000;
+      this.clearCloudRetry();
       if (applied > 0) {
         this.refreshAnalytics();
         if (this.ui.notes.draft && !this.ui.notes.draft.dirty) this.ensureNoteDraft(this.ui.notes.draft.id, true);
@@ -1064,6 +1178,8 @@ export class App {
       } else {
         this.ui.cloudStatus = 'error';
         this.ui.cloudMessage = errorMessage(error);
+        // Keep trying in the background: a short dropout or a sleeping server must not stop sync.
+        this.scheduleCloudRetry();
         if (manual || !this.isTyping()) this.toast(`Sync failed: ${this.ui.cloudMessage}`, 'error');
       }
     } finally {
@@ -1087,10 +1203,14 @@ export class App {
   async handleConnectivityChange(online: boolean): Promise<void> {
     const rerender = this.ui.route === 'tutor' || this.ui.modal === 'settings' || this.ui.modal === 'sync' || this.ui.modal === 'vault';
     if (online) {
-      this.serverInfo = await fetchServerInfo();
+      this.clearCloudRetry();
+      this.cloudRetryDelay = 4000;
+      if (isMobileShell()) void maybeAutoCheckAppUpdate(this);
+      this.serverInfo = (await fetchServerInfo()) ?? this.serverInfo;
       if (rerender) this.render();
       else this.refreshSyncPillDom();
       const meta = getCloudMeta();
+      if (!this.ui.account) void this.loadAccount();
       if (meta.connected && meta.code && this.ws.profile && !this.ui.onboarding) void this.syncCloud(false);
     } else {
       this.ui.cloudStatus = 'offline';
@@ -1249,8 +1369,13 @@ export class App {
       const res = await apiFetch('/api/auth/me', { cache: 'no-store' });
       if (!res.ok) return;
       const data = (await res.json()) as Partial<AccountPayload> & { authenticated?: boolean };
+      if (data.token) saveAuthToken(data.token);
       if (!data.authenticated || !data.user || !data.code) return;
       const outcome = await this.applyAccountSession(data as AccountPayload);
+      if (this.ui) {
+        if (!this.isTyping()) this.render();
+        else this.refreshSyncPillDom();
+      }
       if (outcome === 'needs-sync') window.setTimeout(() => void this.syncCloud(false), 300);
     } catch {
       // Local-only shell or offline: Keystone keeps working on this device.
@@ -1302,7 +1427,7 @@ export class App {
           this.ui.notes.selectedId = null;
           this.ensureNoteDraft(null, true);
           this.refreshAnalytics();
-          saveCloudMeta({ serverUrl: '', code: data.code, autoSync: meta.autoSync !== false, connected: true, cursor: remote.cursor, lastSyncAt: Date.now() });
+          saveCloudMeta({ serverUrl: meta.serverUrl || '', code: data.code, autoSync: meta.autoSync !== false, connected: true, cursor: remote.cursor, lastSyncAt: Date.now() });
           this.ui.syncDraft.code = data.code;
           this.ui.syncDraft.serverUrl = '';
           this.ui.cloudStatus = 'synced';
@@ -1316,7 +1441,7 @@ export class App {
       }
     }
     saveCloudMeta({
-      serverUrl: '',
+      serverUrl: meta.serverUrl || '',
       code: data.code,
       autoSync: meta.autoSync !== false,
       connected: true,
@@ -1347,7 +1472,7 @@ export class App {
         this.ui.notes.selectedId = null;
         this.ensureNoteDraft(null, true);
         this.refreshAnalytics();
-        saveCloudMeta({ serverUrl: '', code, autoSync: true, connected: true, cursor: remote.cursor, lastSyncAt: Date.now() });
+        saveCloudMeta({ serverUrl: getCloudMeta().serverUrl || '', code, autoSync: true, connected: true, cursor: remote.cursor, lastSyncAt: Date.now() });
         this.ui.syncDraft.serverUrl = '';
         this.ui.syncDraft.code = code;
         this.ui.cloudStatus = 'synced';
@@ -1360,8 +1485,9 @@ export class App {
       }
     }
     // This account has nothing stored yet: remove the previous student's copy from this computer.
+    const keepServer = getCloudMeta().serverUrl || '';
     clearDeviceWorkspace();
-    saveCloudMeta({ serverUrl: '', code, autoSync: true, connected: true, cursor: 0, lastSyncAt: null });
+    saveCloudMeta({ serverUrl: keepServer, code, autoSync: true, connected: true, cursor: 0, lastSyncAt: null });
     window.location.reload();
   }
 

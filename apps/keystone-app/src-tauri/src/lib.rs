@@ -116,12 +116,61 @@ async fn preview_vault_folder(path: String, state_json: String) -> Result<serde_
     .map_err(|e| format!("Vault preview task failed: {e}"))?
 }
 
+/// Android in-app updater: talks to `UpdatePlugin.kt` in the generated Android project.
+#[cfg(target_os = "android")]
+mod android_update {
+    use tauri::{
+        plugin::{Builder, PluginHandle, TauriPlugin},
+        Manager, Runtime,
+    };
+
+    pub struct UpdateState<R: Runtime>(pub PluginHandle<R>);
+
+    pub fn init<R: Runtime>() -> TauriPlugin<R> {
+        Builder::new("android-updater")
+            .setup(|app, api| {
+                let handle = api.register_android_plugin("uk.keystone.study", "UpdatePlugin")?;
+                app.manage(UpdateState(handle));
+                Ok(())
+            })
+            .build()
+    }
+}
+
+/// Download the newest APK from the Keystone server and open the Android installer.
+#[tauri::command]
+async fn install_android_update(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let trimmed = url.trim().to_string();
+        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+            return Err("The update link is not valid.".to_string());
+        }
+        let state = app
+            .try_state::<android_update::UpdateState<tauri::Wry>>()
+            .ok_or_else(|| "App updates are not ready yet.".to_string())?;
+        let _: serde_json::Value = state
+            .0
+            .run_mobile_plugin("installApk", serde_json::json!({ "url": trimmed }))
+            .map_err(|e| format!("{e}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, url);
+        Err("App updates install only in the Android app.".to_string())
+    }
+}
+
 /// Entry point used by desktop and by the Android/iOS webview shells.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![sync_vault_folder, preview_vault_folder])
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android_update::init());
+    builder
+        .invoke_handler(tauri::generate_handler![sync_vault_folder, preview_vault_folder, install_android_update])
         .setup(|app| {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let window = {
@@ -141,11 +190,19 @@ pub fn run() {
                     .build()?
             };
             #[cfg(any(target_os = "android", target_os = "ios"))]
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Keystone")
-                // Tells the web client this shell has no live vault-folder access.
-                .initialization_script("window.__KEYSTONE_MOBILE__ = true;")
-                .build()?;
+            let window = {
+                // Server compiled into the app (from KEYSTONE_MOBILE_SERVER_URL at build time).
+                let default_server = option_env!("KEYSTONE_MOBILE_SERVER_URL").unwrap_or("").trim();
+                let script = format!(
+                    "window.__KEYSTONE_MOBILE__ = true; window.__KEYSTONE_DEFAULT_SERVER__ = '{}';",
+                    default_server.replace('\\', "\\\\").replace('\'', "\\'")
+                );
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title("Keystone")
+                    // Tells the web client this shell has no live vault-folder access and which server to use.
+                    .initialization_script(&script)
+                    .build()?
+            };
             let _ = &window;
             Ok(())
         })

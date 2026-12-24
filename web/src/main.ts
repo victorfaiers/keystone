@@ -7,7 +7,11 @@ import './styles/overlays.css';
 import './styles/premium.css';
 import './styles/redesign.css';
 import './styles/polish.css';
+import './styles/mobile.css';
 import { App } from './app';
+import { isMobileShell } from './core';
+
+if (isMobileShell()) document.documentElement.classList.add('is-mobile-shell');
 
 const root = document.getElementById('app');
 if (!root) throw new Error('Missing #app root element.');
