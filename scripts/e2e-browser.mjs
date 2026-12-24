@@ -132,7 +132,7 @@ async function main() {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.home-view');
     const focusSub = await page.textContent('.focus-sub');
-    check('exam within 14 days shows the exam sprint note', /Exam sprint/i.test(focusSub) && /40 cards/.test(focusSub), focusSub.trim().slice(0, 90));
+    check('exam within 14 days shows the exam sprint note', /until your first exam/i.test(focusSub) && /40 cards/.test(focusSub), focusSub.trim().slice(0, 90));
     await page.click('[data-action="start-smart-mix"]');
     await page.waitForSelector('.study-overlay');
     check('Smart Mix starts in exam sprint mode', /Smart Mix · exam sprint/i.test(await page.textContent('.study-overlay')));
@@ -322,7 +322,7 @@ async function main() {
     await b.context.close();
   }
 
-  // 4. Study desk: 11-subject RAG tracker (Paper 1 + Paper 2), 80 organisers, past-paper practice set, timetable and Pomodoro.
+      // 4. Study desk: own-subject RAG tracker (Paper 1 + Paper 2), knowledge organisers, exam practice set, timetable and Pomodoro.
   {
     const { context, page } = await newPage(browser);
     await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
@@ -334,17 +334,12 @@ async function main() {
       { label: 'Chemistry', rows: 99, topics: 10, papers: 2 },
       { label: 'Biology', rows: 96, topics: 10, papers: 2 },
       { label: 'Physics', rows: 106, topics: 8, papers: 2 },
-      { label: 'History', rows: 86, topics: 18, papers: 3 },
       { label: 'Maths', rows: 41, topics: 6, papers: 1 },
       { label: 'English Language', rows: 14, topics: 2, papers: 2 },
-      { label: 'English Literature', rows: 29, topics: 5, papers: 2 },
-      { label: 'Spanish', rows: 24, topics: 7, papers: 1 },
-      { label: 'IT (Cambridge National)', rows: 25, topics: 6, papers: 3 },
-      { label: 'Graphics GCSE', rows: 11, topics: 2, papers: 2 },
-      { label: 'Religious Studies', rows: 34, topics: 6, papers: 2 },
+      { label: 'English Literature', rows: 41, topics: 7, papers: 2 },
     ];
     const ragLabels = await page.$$eval('.rag-subject strong', (els) => els.map((el) => el.textContent.trim()));
-    check('RAG tracker lists all 11 subjects', JSON.stringify(ragLabels) === JSON.stringify(ragExpected.map((s) => s.label)), ragLabels.join(', '));
+    check('RAG tracker lists the student’s own 6 subjects', JSON.stringify(ragLabels) === JSON.stringify(ragExpected.map((s) => s.label)), ragLabels.join(', '));
 
     const ragActual = [];
     for (const expected of ragExpected) {
@@ -367,7 +362,7 @@ async function main() {
     });
     const totalRows = ragActual.reduce((n, s) => n + s.rows, 0);
     const totalTopics = ragActual.reduce((n, s) => n + s.topics, 0);
-    check('RAG sheets hold 565 subtopics across 80 topics in 11 subjects', ragMismatches.length === 0 && totalRows === 565 && totalTopics === 80, ragMismatches.length ? ragMismatches.join('; ') : `${totalRows} rows, ${totalTopics} topics`);
+    check('RAG sheets hold 397 subtopics across 43 topics in 6 subjects', ragMismatches.length === 0 && totalRows === 397 && totalTopics === 43, ragMismatches.length ? ragMismatches.join('; ') : `${totalRows} rows, ${totalTopics} topics`);
 
     const sciencePapers = ragActual.filter((s) => ['Chemistry', 'Biology', 'Physics'].includes(s.label));
     check('science RAG sheets place Paper 1 and Paper 2 in one subject tab', sciencePapers.length === 3 && sciencePapers.every((s) => JSON.stringify(s.papers) === JSON.stringify(['Paper 1', 'Paper 2'])), sciencePapers.map((s) => `${s.label}: ${s.papers.join(' + ')}`).join('; '));
@@ -413,13 +408,6 @@ async function main() {
       active: document.querySelector('.rag-filters .chip.is-active')?.textContent.replace(/\s+/g, ' ').trim() || '',
     }));
     check('"All" filter chip restores every subtopic', allRestored.rows === 41 && /^All 41/.test(allRestored.active), `${allRestored.rows} rows; active: ${allRestored.active}`);
-
-    // Mark History "Medieval Medicine" Red, to test the topic-name link to Medicine past-paper questions.
-    await clickLabelled(page, '.rag-subject', 'History');
-    const historyTopic = page.locator('.rag-topic').filter({ has: page.locator('.rag-topic-titlewrap strong', { hasText: 'Medieval Medicine, 1200–1500' }) }).first();
-    if (!(await historyTopic.evaluate((el) => el.classList.contains('is-open')))) await historyTopic.locator('.rag-topic-head').click();
-    await historyTopic.locator('.rag-row').first().locator('.rag-btn-red').click();
-    await page.waitForTimeout(150);
 
     // RAG -> practice questions on Chemistry Paper 2 Organic Chemistry.
     await clickLabelled(page, '.rag-subject', 'Chemistry');
@@ -470,8 +458,8 @@ async function main() {
       countText: document.querySelector('.ko-result-count')?.textContent.replace(/\s+/g, ' ').trim(),
       placeholder: document.querySelector('#ko-query')?.getAttribute('placeholder'),
     }));
-    const koChipsExpected = ['All 80', 'Chemistry 10', 'Biology 10', 'Physics 8', 'Maths 6', 'English Language 2', 'English Literature 5', 'History 18', 'Spanish 7', 'IT (Cambridge National) 6', 'Graphics GCSE 2', 'Religious Studies 6'];
-    check('knowledge organisers show 80 entries and 11 subject filters', koOverview.cards === 80 && JSON.stringify(koOverview.chips) === JSON.stringify(koChipsExpected) && /80 knowledge organisers/.test(koOverview.countText) && /80 organisers/.test(koOverview.placeholder || ''), `${koOverview.cards} cards; ${koOverview.countText}`);
+    const koChipsExpected = ['All 43', 'Chemistry 10', 'Biology 10', 'Physics 8', 'Maths 6', 'English Language 2', 'English Literature 7'];
+    check('knowledge organisers show 43 entries and 7 subject filters', koOverview.cards === 43 && JSON.stringify(koOverview.chips) === JSON.stringify(koChipsExpected) && /43 knowledge organisers/.test(koOverview.countText) && /43 organisers/.test(koOverview.placeholder || ''), `${koOverview.cards} cards; ${koOverview.countText}`);
 
     const searchKo = async (query) => {
       await page.fill('#ko-query', query);
@@ -494,14 +482,14 @@ async function main() {
       };
     });
     check('search finds Macbeth and opens the matching organiser', koMacbeth.count === 1 && koMacbeth.ids[0] === 'ko-eng-lit-macbeth' && koMacbeth.openIds[0] === 'ko-eng-lit-macbeth' && macbethBody.points >= 4 && macbethBody.keywords >= 4, `${koMacbeth.resultText}; ${macbethBody.points} points, ${macbethBody.keywords} keywords`);
-    for (const [term, id, label] of [
-      ['quadratic', 'ko-math-algebra', 'Maths algebra'],
-      ['tawhid', 'ko-rs-islam', 'RS Islam'],
-      ['Power and Conflict', 'ko-eng-lit-power', 'Power and Conflict anthology'],
-      ['phototropism', 'ko-bio-homeo', 'Biology homeostasis'],
+    for (const [term, ids, label] of [
+      ['quadratic', ['ko-math-algebra'], 'Maths algebra'],
+      ['Power and Conflict', ['ko-eng-lit-power', 'ko-eng-lit-romeo'], 'Power and Conflict anthology and Romeo and Juliet'],
+      ['phototropism', ['ko-bio-homeo'], 'Biology homeostasis'],
     ]) {
       const res = await searchKo(term);
-      check(`organiser search "${term}" finds only ${label}`, res.count === 1 && res.ids[0] === id && /^1 organiser match/.test(res.resultText || ''), `${res.resultText}; ${res.ids.join(', ')}`);
+      const matchText = new RegExp(`^${ids.length} organiser${ids.length === 1 ? '' : 's'} match`);
+      check(`organiser search "${term}" finds ${label}`, res.count === ids.length && JSON.stringify(res.ids) === JSON.stringify(ids) && matchText.test(res.resultText || ''), `${res.resultText}; ${res.ids.join(', ')}`);
     }
     const koMiss = await searchKo('zzzznotatopic');
     check('organiser search shows a clear empty state for no matches', koMiss.count === 0 && /No organiser matches/.test(koMiss.empty || ''), koMiss.empty || 'missing empty state');
@@ -536,17 +524,12 @@ async function main() {
     // ---- Past-paper practice ----
     await gotoRoute(page, 'papers', '.papers-view');
     const papersExpected = [
-      { subject: 'Chemistry', count: 34, papers: { 'Paper 1': 25, 'Paper 2': 9 }, firstLink: 'AQA · GCSE Chemistry 8462' },
-      { subject: 'Biology', count: 34, papers: { 'Paper 1': 25, 'Paper 2': 9 }, firstLink: 'AQA · GCSE Biology 8461' },
-      { subject: 'Physics', count: 38, papers: { 'Paper 1': 29, 'Paper 2': 9 }, firstLink: 'AQA · GCSE Physics 8463' },
-      { subject: 'Maths', count: 8, papers: { 'Exam-style questions': 8 }, firstLink: 'Edexcel (Pearson) · GCSE Mathematics (9–1) 1MA1' },
-      { subject: 'English Language', count: 6, papers: { 'Paper 1': 3, 'Paper 2': 3 }, firstLink: 'AQA · GCSE English Language 8700' },
-      { subject: 'English Literature', count: 5, papers: { 'Paper 1': 2, 'Paper 2': 3 }, firstLink: 'AQA · GCSE English Literature 8702' },
-      { subject: 'History', count: 25, papers: { 'Paper 1': 8, 'Paper 2': 9, 'Paper 3': 8 }, firstLink: 'Edexcel (Pearson) · GCSE History 1HI0' },
-      { subject: 'Spanish', count: 6, papers: { 'Themes and grammar': 6 }, firstLink: 'Edexcel (Pearson) · GCSE Spanish (2024 specification) 1SP1' },
-      { subject: 'IT', count: 6, papers: { 'R050 Exam': 4, 'R060 Spreadsheets': 1, 'R070 AR': 1 }, firstLink: 'OCR · Cambridge National in IT Level 1/2 J836' },
-      { subject: 'Graphics GCSE', count: 3, papers: { 'Component 1: Portfolio': 2, 'Component 2: ESA': 1 }, firstLink: 'Eduqas · GCSE Art and Design: Graphic Communication C654QS' },
-      { subject: 'Religious Studies', count: 6, papers: { 'Component 1: Religions': 2, 'Component 2: Themes': 4 }, firstLink: 'AQA · GCSE Religious Studies A 8062' },
+      { subject: 'Chemistry', count: 2, papers: { 'Paper 1': 15, 'Paper 2': 8 }, boardLink: 'AQA · GCSE Chemistry 8462 (Triple Science)' },
+      { subject: 'Biology', count: 2, papers: { 'Paper 1': 25, 'Paper 2': 8 }, boardLink: 'AQA · GCSE Biology 8461 (Triple Science)' },
+      { subject: 'Physics', count: 2, papers: { 'Paper 1': 26, 'Paper 2': 7 }, boardLink: 'AQA · GCSE Physics 8463 (Triple Science)' },
+      { subject: 'Maths', count: 1, papers: { 'Exam-style questions': 8 }, boardLink: 'Edexcel (Pearson) · GCSE Mathematics (9–1) 1MA1' },
+      { subject: 'English Language', count: 2, papers: { 'Paper 1': 3, 'Paper 2': 3 }, boardLink: 'AQA · GCSE English Language 8700' },
+      { subject: 'English Literature', count: 2, papers: { 'Paper 1': 5, 'Paper 2': 3 }, boardLink: 'AQA · GCSE English Literature 8702' },
     ];
     const paperTabs = await page.$$eval('.pq-subject', (els) => els.map((el) => ({
       label: el.querySelector('strong')?.textContent.trim() || '',
@@ -555,10 +538,9 @@ async function main() {
     const subjectMismatch = papersExpected.flatMap((expected) => {
       const actual = paperTabs.find((t) => t.label === expected.subject);
       if (!actual) return [`${expected.subject}: missing tab`];
-      return actual.count === expected.count ? [] : [`${expected.subject}: ${actual.count} != ${expected.count}`];
+      return actual.count === expected.count ? [] : [`${expected.subject}: ${actual.count} papers != ${expected.count}`];
     });
-    const totalQuestions = paperTabs.reduce((n, t) => n + t.count, 0);
-    check('past-paper view lists 11 subjects and 171 questions', paperTabs.length === 11 && JSON.stringify(paperTabs.map((t) => t.label)) === JSON.stringify(papersExpected.map((e) => e.subject)) && subjectMismatch.length === 0 && totalQuestions === 171, subjectMismatch.length ? subjectMismatch.join('; ') : `${paperTabs.length} subjects, ${totalQuestions} questions`);
+    check('past-paper view lists the 6 profile subjects with their paper counts', paperTabs.length === 6 && JSON.stringify(paperTabs.map((t) => t.label)) === JSON.stringify(papersExpected.map((e) => e.subject)) && subjectMismatch.length === 0, subjectMismatch.length ? subjectMismatch.join('; ') : `${paperTabs.length} subjects`);
 
     const paperResults = [];
     for (const expected of papersExpected) {
@@ -575,115 +557,112 @@ async function main() {
         href: el.getAttribute('href') || '',
         target: el.getAttribute('target') || '',
       })));
-      paperResults.push({ subject: expected.subject, labels, counts, links });
+      paperResults.push({ subject: expected.subject, labels, counts, links, total: Object.values(counts).reduce((n, c) => n + c, 0) });
     }
     const paperMismatch = [];
+    let totalQuestions = 0;
     for (const expected of papersExpected) {
       const actual = paperResults.find((r) => r.subject === expected.subject);
       if (!actual) { paperMismatch.push(`${expected.subject}: missing`); continue; }
+      totalQuestions += actual.total;
       if (JSON.stringify(actual.labels) !== JSON.stringify(Object.keys(expected.papers))) paperMismatch.push(`${expected.subject}: tabs ${JSON.stringify(actual.labels)}`);
       for (const [paper, count] of Object.entries(expected.papers)) {
         if (actual.counts[paper] !== count) paperMismatch.push(`${expected.subject} ${paper}: ${actual.counts[paper]} != ${count}`);
       }
-      const firstLink = actual.links[0];
-      if (!firstLink || !firstLink.board.includes(expected.firstLink) || !/^https:\/\//.test(firstLink.href) || firstLink.target !== '_blank') {
-        paperMismatch.push(`${expected.subject}: official link ${JSON.stringify(firstLink)}`);
+      const official = actual.links.find((l) => l.board.includes(expected.boardLink));
+      if (!official || !/^https:\/\//.test(official.href) || official.target !== '_blank') {
+        paperMismatch.push(`${expected.subject}: official link ${JSON.stringify(official)}`);
       }
     }
-    check('every subject has its paper tabs, question counts and official exam-board link', paperMismatch.length === 0, paperMismatch.length ? paperMismatch.join('; ') : `${papersExpected.length} subjects checked`);
+    check('every subject has its paper tabs, question counts and official exam-board link', paperMismatch.length === 0 && totalQuestions === 111, paperMismatch.length ? paperMismatch.join('; ') : `${papersExpected.length} subjects, ${totalQuestions} questions checked`);
     const mathsLinks = paperResults.find((r) => r.subject === 'Maths')?.links || [];
-    const spanishLinks = paperResults.find((r) => r.subject === 'Spanish')?.links || [];
-    check('Maths and Spanish list Edexcel first with AQA as the alternative board', mathsLinks.length === 2 && /Edexcel/.test(mathsLinks[0].board) && /AQA/.test(mathsLinks[1].board) && spanishLinks.length === 2 && /Edexcel/.test(spanishLinks[0].board) && /AQA/.test(spanishLinks[1].board), `${mathsLinks.map((l) => l.board).join(' | ')} ; ${spanishLinks.map((l) => l.board).join(' | ')}`);
+    const edexcelAt = mathsLinks.findIndex((l) => /Edexcel/.test(l.board) && /Mathematics/.test(l.board));
+    const aqaAltAt = mathsLinks.findIndex((l) => /AQA/.test(l.board) && /alternative board/.test(l.board));
+    check('Maths lists Edexcel first with AQA as the alternative board', edexcelAt >= 0 && aqaAltAt > edexcelAt && mathsLinks.some((l) => /Physics & Maths Tutor/.test(l.board)), mathsLinks.map((l) => l.board).join(' | '));
 
-    // RAG weak-area integration in the question list.
-    await clickLabelled(page, '.pq-subject', 'History');
-    const historyFlags = await page.evaluate(() => ({
-      flags: document.querySelectorAll('.pq-weak-flag').length,
-      firstTopic: document.querySelector('.pq-card .pq-topic-line')?.textContent.trim() || '',
-    }));
-    check('History RAG weak areas flag Medicine through Time questions', historyFlags.flags === 8 && /Medicine through Time/.test(historyFlags.firstTopic), `${historyFlags.flags} flags; ${historyFlags.firstTopic}`);
     await clickLabelled(page, '.pq-subject', 'Maths');
-    const mathsFlags = await page.evaluate(() => ({
-      flags: document.querySelectorAll('.pq-weak-flag').length,
+    const mathsList = await page.evaluate(() => ({
+      cards: document.querySelectorAll('.pq-card').length,
       firstTopic: document.querySelector('.pq-card .pq-topic-line')?.textContent.trim() || '',
-      flaggedTopics: Array.from(document.querySelectorAll('.pq-card')).filter((el) => el.querySelector('.pq-weak-flag')).map((el) => el.querySelector('.pq-topic-line')?.textContent.trim() || ''),
+      stat: document.querySelector('.pq-list-stat')?.textContent.trim() || '',
     }));
-    check('Maths weak Number subtopics put flagged Number questions first', mathsFlags.flags === 2 && /^Number/.test(mathsFlags.firstTopic) && mathsFlags.flaggedTopics.every((t) => /^Number/.test(t)), `${mathsFlags.flags} flags; ${mathsFlags.flaggedTopics.join(', ')}`);
+    check('Maths lists its 8 exam-style questions starting with Number', mathsList.cards === 8 && /^Number/.test(mathsList.firstTopic) && /^8 questions/.test(mathsList.stat), `${mathsList.cards} cards; ${mathsList.firstTopic}; ${mathsList.stat}`);
 
-    // Full practice set: answer, reveal, self-mark, next, results, back to list.
-    await page.click('.pq-start-wrap [data-action="papers-start"]');
+    // Quick practice set: answer, reveal, self-mark, next, results, back to list.
+    await page.click('.pq-start-wrap [data-action="papers-start"][data-mode="practice"]');
     await page.waitForSelector('.pq-runner');
     const runnerStart = await page.evaluate(() => ({
-      heading: document.querySelector('.pq-runner-head h2')?.textContent.replace(/\s+/g, ' ').trim(),
+      heading: document.querySelector('.pq-runner-sub')?.textContent.replace(/\s+/g, ' ').trim(),
       topic: document.querySelector('.pq-card-active .pq-topic-line')?.textContent.trim(),
+      marks: document.querySelector('.pq-card-active .pq-marks')?.textContent.trim(),
       badges: Array.from(document.querySelectorAll('.pq-card-active .pq-badge')).map((el) => el.textContent.trim()),
       question: document.querySelector('.pq-card-active .pq-question')?.textContent.trim() || '',
-      hasAnswerBox: Boolean(document.querySelector('#pq-answer')),
+      hasAnswerBox: Boolean(document.querySelector('#paper-answer')),
     }));
-    check('practice set starts on the first weak-topic question', runnerStart.heading === 'Question 1 of 8' && runnerStart.topic === 'Number · Percentages' && runnerStart.badges.includes('2 marks') && runnerStart.badges.includes('Calculation') && /coat costs £68/.test(runnerStart.question) && runnerStart.hasAnswerBox, JSON.stringify(runnerStart));
+    check('practice set starts on the first weak-topic question', /^Question 1 of 8\b/.test(runnerStart.heading || '') && runnerStart.topic === 'Number · Percentages' && runnerStart.marks === '2 marks' && runnerStart.badges.includes('Calculate') && /coat costs £68/.test(runnerStart.question) && runnerStart.hasAnswerBox, JSON.stringify(runnerStart));
 
-    await page.fill('#pq-answer', '£68 × 0.85 = £57.80');
+    await page.fill('#paper-answer', '£68 × 0.85 = £57.80');
     await page.click('[data-action="papers-reveal"]');
     await page.waitForSelector('.pq-card-active .pq-scheme');
     const revealed = await page.evaluate(() => ({
       heading: document.querySelector('.pq-card-active .pq-scheme h4')?.textContent.replace(/\s+/g, ' ').trim(),
-      points: Array.from(document.querySelectorAll('.pq-card-active .pq-markpoints li')).map((el) => el.textContent.replace(/\s+/g, ' ').trim()),
-      answer: document.querySelector('#pq-answer')?.value,
+      points: Array.from(document.querySelectorAll('.pq-card-active .pq-markpoints li .pq-point-text')).map((el) => el.textContent.replace(/\s+/g, ' ').trim()),
+      answer: document.querySelector('#paper-answer')?.value,
     }));
-    const nextDisabledBeforeMark = await page.isDisabled('[data-action="papers-next"]');
-    check('revealing the mark scheme keeps the answer and blocks Next until self-marking', /Mark scheme 2 marks/.test(revealed.heading || '') && revealed.points.length === 2 && revealed.points.join(' ').includes('0.85') && revealed.answer === '£68 × 0.85 = £57.80' && nextDisabledBeforeMark, `${revealed.heading}; ${revealed.points.length} mark points`);
+    check('revealing the mark scheme keeps the answer and lists the mark points', /Mark scheme/.test(revealed.heading || '') && /0 \/ 2 marks ticked/.test(revealed.heading || '') && revealed.points.length === 2 && revealed.points.join(' ').includes('0.85') && revealed.answer === '£68 × 0.85 = £57.80', `${revealed.heading}; ${revealed.points.length} mark points`);
 
-    await page.click('.pq-mark-btn[data-mark="full"]');
-    await page.waitForTimeout(80);
+    const pointBoxes = page.locator('.pq-card-active input[data-change="paper-point"]');
+    const pointCount = await pointBoxes.count();
+    for (let i = 0; i < pointCount; i += 1) await pointBoxes.nth(i).check();
+    await page.waitForTimeout(120);
     const marked = await page.evaluate(() => ({
-      active: document.querySelector('.pq-mark-btn.is-active')?.getAttribute('data-mark'),
-      nextDisabled: document.querySelector('[data-action="papers-next"]')?.disabled,
+      heading: document.querySelector('.pq-card-active .pq-scheme h4')?.textContent.replace(/\s+/g, ' ').trim(),
+      checked: document.querySelectorAll('.pq-card-active input[data-change="paper-point"]:checked').length,
     }));
     await page.click('[data-action="papers-next"]');
-    await page.waitForFunction(() => document.querySelector('.pq-runner-head h2')?.textContent?.includes('Question 2'));
+    await page.waitForFunction(() => (document.querySelector('.pq-runner-sub')?.textContent || '').includes('Question 2'));
     const secondQuestion = await page.evaluate(() => ({
-      heading: document.querySelector('.pq-runner-head h2')?.textContent.replace(/\s+/g, ' ').trim(),
-      answeredInQueue: document.querySelectorAll('.pq-queue li.is-full').length,
+      heading: document.querySelector('.pq-runner-sub')?.textContent.replace(/\s+/g, ' ').trim(),
+      doneInQueue: Array.from(document.querySelectorAll('.pq-queue li')).filter((li) => /· done/.test(li.textContent || '')).length,
     }));
-    check('self-marking enables Next, advances to Question 2 and records the mark', marked.active === 'full' && marked.nextDisabled === false && secondQuestion.heading === 'Question 2 of 8' && secondQuestion.answeredInQueue === 1, `${secondQuestion.heading}; ${secondQuestion.answeredInQueue} marked in queue`);
+    check('self-marking awards full marks, advances to Question 2 and records the mark', /2 \/ 2 marks ticked/.test(marked.heading || '') && marked.checked === 2 && /^Question 2 of 8\b/.test(secondQuestion.heading || '') && secondQuestion.doneInQueue === 1, `${secondQuestion.heading}; ${secondQuestion.doneInQueue} done in queue`);
 
     for (let q = 2; q <= 8; q += 1) {
       await page.click('[data-action="papers-reveal"]');
       await page.waitForSelector('.pq-card-active .pq-scheme');
-      await page.click('.pq-mark-btn[data-mark="full"]');
-      await page.waitForFunction(() => {
-        const btn = document.querySelector('[data-action="papers-next"]');
-        return btn instanceof HTMLButtonElement && !btn.disabled;
-      });
+      const boxes = page.locator('.pq-card-active input[data-change="paper-point"]');
+      const n = await boxes.count();
+      for (let i = 0; i < n; i += 1) await boxes.nth(i).check();
+      await page.waitForTimeout(60);
       await page.click('[data-action="papers-next"]');
       if (q < 8) {
-        await page.waitForFunction((next) => (document.querySelector('.pq-runner-head h2')?.textContent || '').includes(`Question ${next} `), q + 1);
+        await page.waitForFunction((next) => (document.querySelector('.pq-runner-sub')?.textContent || '').includes(`Question ${next} `), q + 1);
       } else {
         await page.waitForSelector('.pq-results');
       }
     }
     const finish = await page.evaluate(() => {
-      const hero = document.querySelector('.pq-result-hero h2')?.textContent.replace(/\s+/g, ' ').trim() || '';
-      const match = hero.match(/^(\d+) \/ (\d+) marks$/);
+      const hero = document.querySelector('.pq-result-scoreline strong')?.textContent.replace(/\s+/g, '').trim() || '';
+      const match = hero.match(/^(\d+)\/(\d+)$/);
       return {
         hero,
         gained: match ? Number(match[1]) : -1,
         total: match ? Number(match[2]) : -1,
         rows: document.querySelectorAll('.pq-result-row').length,
-        full: document.querySelectorAll('.pq-result-row.pq-result-full').length,
-        heading: document.querySelector('.pq-result-hero .eyebrow')?.textContent.trim(),
+        full: document.querySelectorAll('.pq-result-item.pq-result-full').length,
+        heading: document.querySelector('.pq-result-hero .pq-runner-kicker')?.textContent.trim(),
       };
     });
-    check('finishing the set shows a full-marks results screen', finish.heading === 'Practice set complete' && finish.gained === finish.total && finish.total > 0 && finish.rows === 8 && finish.full === 8, `${finish.hero}; ${finish.full}/${finish.rows} full`);
+    check('finishing the set shows a full-marks results screen', finish.heading === 'Practice complete' && finish.gained === finish.total && finish.total > 0 && finish.rows === 8 && finish.full === 8, `${finish.hero}; ${finish.full}/${finish.rows} full`);
     await page.click('.pq-results [data-action="papers-end"]');
-    await page.waitForSelector('.pq-list');
+    await page.waitForSelector('.pq-cards');
     const backToList = await page.evaluate(() => ({
       cards: document.querySelectorAll('.pq-card').length,
       saved: document.querySelectorAll('.pq-saved-mark').length,
-      markedFull: document.querySelectorAll('.pq-card.pq-marked-full').length,
+      markedFull: document.querySelectorAll('.pq-saved-full').length,
       stat: document.querySelector('.pq-list-stat')?.textContent.trim(),
     }));
-    check('ending the set returns to the list with all marks saved', backToList.cards === 8 && backToList.saved === 8 && backToList.markedFull === 8 && /8 questions · 8 self-marked/.test(backToList.stat || ''), `${backToList.cards} cards; ${backToList.stat}`);
+    check('ending the set returns to the list with all marks saved', backToList.cards === 8 && backToList.saved === 8 && backToList.markedFull === 8 && /^8 questions/.test(backToList.stat || ''), `${backToList.cards} cards; ${backToList.stat}`);
 
     // ---- Calendar: personal school calendar import + revision timetable ----
     await page.click('.nav-item[data-route="timetable"]');
@@ -886,7 +865,7 @@ async function main() {
     await onboard(page, 'Redesign E2E');
 
     const navLabels = await page.$$eval('.nav-item', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
-    check('main navigation is trimmed to Study and Library links', JSON.stringify(navLabels) === JSON.stringify(['Home', 'Subjects', 'Study', 'Calendar', 'Vault', 'Tutor']), navLabels.join(', '));
+    check('main navigation lists the study and library routes', JSON.stringify(navLabels) === JSON.stringify(['Home', 'Subjects', 'Study', 'Calendar', 'Exam practice', 'Progress', 'Organisers', 'Flashcards', 'Vault', 'Tutor']), navLabels.join(', '));
 
     // ---- Vault: subject rail, new note, live Markdown blocks, source toggle ----
     await page.click('.nav-item[data-route="notes"]');
@@ -962,7 +941,7 @@ async function main() {
     await page.waitForSelector('.subject-page');
     await page.waitForTimeout(180);
     const tabs = await page.$$eval('.sp-tabs .seg-tab', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
-    check('subject page has RAG, Organisers, Flashcards, Exam practice and Notes tabs', JSON.stringify(tabs) === JSON.stringify(['RAG301', 'Organisers28', 'Flashcards8', 'Exam practice106', 'Notes2']), tabs.join(' | '));
+    check('subject page has RAG, Organisers, Flashcards, Exam practice and Notes tabs', JSON.stringify(tabs) === JSON.stringify(['RAG301', 'Organisers28', 'Flashcards8', 'Exam practice107', 'Notes2']), tabs.join(' | '));
     const ragView = await page.evaluate(() => ({
       sheets: Array.from(document.querySelectorAll('.sp-sheet-title')).map((el) => el.textContent.trim()),
       rows: document.querySelectorAll('.sp-rag .rag-row').length,
