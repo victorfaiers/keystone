@@ -1086,13 +1086,25 @@ pub async fn downloads(State(state): State<AppState>) -> Json<Value> {
     local.sort_by(|a, b| b["updated"].as_u64().cmp(&a["updated"].as_u64()));
     let local_android = local.iter().any(|i| i["kind"].as_str() == Some("android"));
     let local_windows = local.iter().any(|i| i["kind"].as_str() == Some("windows"));
+    // A GitHub release that is newer than the local build wins, so the website and the
+    // in-app updater never stay on an old local APK after a GitHub-only release.
+    let mut remote_android_wins = false;
+    if local_android && !state.github_repo.is_empty() {
+        if let (Some(local_build), Some(remote_build)) = (local_android_build(&state), github_android_build(&state).await) {
+            if version_is_newer(&remote_build.version, &local_build.version) {
+                local.retain(|item| item["kind"].as_str() != Some("android"));
+                remote_android_wins = true;
+            }
+        }
+    }
+    let keep_remote_android = remote_android_wins || !local_android;
 
     let mut remote: Vec<Value> = Vec::new();
     if !state.github_repo.is_empty() {
         if let Some(release) = github_latest_release(&state).await {
             for mut item in github_release_items(&release) {
                 match item["kind"].as_str() {
-                    Some("android") if local_android => continue,
+                    Some("android") if !keep_remote_android => continue,
                     Some("windows") if local_windows => continue,
                     _ => {}
                 }
@@ -1223,11 +1235,24 @@ fn local_android_build(state: &AppState) -> Option<AndroidBuild> {
     best
 }
 
-/// Local build first, otherwise the APK attached to the latest GitHub release.
-async fn latest_android_build(state: &AppState) -> Option<AndroidBuild> {
-    if let Some(local) = local_android_build(state) {
-        return Some(local);
+/// Pick the newer of the local build and the GitHub release build (local wins a tie).
+fn newer_android(local: Option<AndroidBuild>, remote: Option<AndroidBuild>) -> Option<AndroidBuild> {
+    match (local, remote) {
+        (Some(local), Some(remote)) => {
+            if version_is_newer(&remote.version, &local.version) {
+                Some(remote)
+            } else {
+                Some(local)
+            }
+        }
+        (Some(local), None) => Some(local),
+        (None, Some(remote)) => Some(remote),
+        (None, None) => None,
     }
+}
+
+/// The APK attached to the latest GitHub release, served through this server.
+async fn github_android_build(state: &AppState) -> Option<AndroidBuild> {
     if state.github_repo.is_empty() {
         return None;
     }
@@ -1264,6 +1289,14 @@ async fn latest_android_build(state: &AppState) -> Option<AndroidBuild> {
         });
     }
     None
+}
+
+/// Newest Android build for the website and the in-app updater: the local build or the
+/// latest GitHub release, whichever version is newer.
+async fn latest_android_build(state: &AppState) -> Option<AndroidBuild> {
+    let local = local_android_build(state);
+    let remote = github_android_build(state).await;
+    newer_android(local, remote)
 }
 
 /// `GET /api/app/update?platform=android&version=0.1.9`: newest app build for the in-app updater.
@@ -1545,4 +1578,35 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app/{*path}", get(make_handler()))
         .fallback_service(root_files)
         .layer(TraceLayer::new_for_http())
+}
+
+#[cfg(test)]
+mod android_update_choice_tests {
+    use super::*;
+
+    fn build(version: &str, url: &str) -> AndroidBuild {
+        AndroidBuild {
+            version: version.to_string(),
+            file: "Keystone-android.apk".to_string(),
+            url: url.to_string(),
+            size: 1,
+            updated: 0,
+            sha256: String::new(),
+        }
+    }
+
+    #[test]
+    fn newer_build_wins_between_local_and_github() {
+        let local = || Some(build("0.1.10", "/downloads/Keystone-android.apk"));
+        let remote = || Some(build("0.1.11", "/downloads/github/Keystone-android.apk"));
+        // A newer GitHub release beats an older local APK.
+        assert_eq!(newer_android(local(), remote()).unwrap().version, "0.1.11");
+        // A newer local build beats the GitHub release.
+        assert_eq!(newer_android(local(), Some(build("0.1.9", "/downloads/github/x.apk"))).unwrap().url, "/downloads/Keystone-android.apk");
+        // Same version: keep the local build.
+        assert_eq!(newer_android(local(), Some(build("0.1.10", "/downloads/github/x.apk"))).unwrap().url, "/downloads/Keystone-android.apk");
+        assert_eq!(newer_android(None, remote()).unwrap().version, "0.1.11");
+        assert_eq!(newer_android(local(), None).unwrap().version, "0.1.10");
+        assert!(newer_android(None, None).is_none());
+    }
 }
