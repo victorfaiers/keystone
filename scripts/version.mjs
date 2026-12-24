@@ -84,7 +84,7 @@ function writeAll(version) {
 
   // Web client fallback version (replaced at boot by the WASM engine version)
   edit('web/src/app.ts', (text) =>
-    text.replace(/(\n  version = ')[^']+(';\n)/, `$1${version}$2`),
+    text.replace(/(\r?\n  version = ')[^']+(';\r?\n)/, `$1${version}$2`),
   );
 
   return changed;

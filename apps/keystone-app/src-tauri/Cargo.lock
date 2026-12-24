@@ -1975,7 +1975,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-app"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "axum",
  "keystone-core",

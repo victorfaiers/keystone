@@ -30,11 +30,22 @@ if [ ! -f .env ]; then
 fi
 
 WASM_JS=web/src/wasm/keystone_wasm.js
+WASM_BIN=web/src/wasm/keystone_wasm_bg.wasm
 WASM_BINDGEN_VERSION=0.2.130
+CURRENT_VERSION="$(node scripts/version.mjs --show)"
 NEED_WASM=0
 [ -f "$WASM_JS" ] || NEED_WASM=1
 [ "${KEYSTONE_REBUILD_WASM:-0}" = "1" ] && NEED_WASM=1
 if [ -f "$WASM_JS" ] && find crates/keystone-core/src crates/keystone-wasm/src -name '*.rs' -newer "$WASM_JS" 2>/dev/null | grep -q .; then
+  NEED_WASM=1
+fi
+# The WASM engine embeds keystone_core::VERSION. A version bump changes only the
+# Cargo.toml files, so rebuild when the manifests are newer than the engine or
+# when the engine still reports a different version.
+if [ -f "$WASM_JS" ] && find Cargo.toml crates/keystone-core/Cargo.toml crates/keystone-wasm/Cargo.toml -newer "$WASM_JS" 2>/dev/null | grep -q .; then
+  NEED_WASM=1
+fi
+if [ -f "$WASM_JS" ] && ! grep -aoE '0\.[0-9]+\.[0-9]+' "$WASM_BIN" 2>/dev/null | grep -qx "$CURRENT_VERSION"; then
   NEED_WASM=1
 fi
 

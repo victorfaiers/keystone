@@ -44,6 +44,15 @@ fi
 echo "== Preparing engine and web bundle =="
 KEYSTONE_SKIP_VERSION_BUMP=1 bash scripts/setup.sh
 
+# Guard: the bundled WASM engine must report the same version as the app. If it does not,
+# the installed app shows an older version and the updater refuses the new APK as "not newer".
+APP_VERSION="$(node "$ROOT/scripts/version.mjs" --show)"
+WASM_BIN="$ROOT/web/src/wasm/keystone_wasm_bg.wasm"
+if ! grep -aoE '0\.[0-9]+\.[0-9]+' "$WASM_BIN" 2>/dev/null | grep -qx "$APP_VERSION"; then
+  echo "The web engine (WASM) does not report version $APP_VERSION. Rebuild it with: KEYSTONE_REBUILD_WASM=1 bash scripts/setup.sh" >&2
+  exit 1
+fi
+
 cd apps/keystone-app
 if [ ! -d node_modules ]; then
   npm install --no-audit --no-fund
