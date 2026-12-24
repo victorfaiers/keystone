@@ -415,6 +415,8 @@ mod tests {
                 english_lit: true,
                 options: vec!["history".into()],
                 daily_goal: Some(20),
+                exam_boards: Default::default(),
+                set_texts: Default::default(),
             },
             1_000_000,
         )

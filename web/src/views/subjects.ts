@@ -75,7 +75,7 @@ export function renderSubjects(app: App): string {
     <header class="view-head">
       <div>
         <p class="eyebrow">Subjects</p>
-        <h1 class="view-title">Your <em>subjects.</em></h1>
+        <h1 class="view-title">Subjects</h1>
         <p class="view-sub">${plural(ids.length, 'subject')} · ${profile.science_route === 'triple' ? 'Triple Science' : 'Combined Science'} · Maths ${profile.maths_tier === 'higher' ? 'Higher' : 'Foundation'}</p>
       </div>
       <div class="head-actions">

@@ -3,6 +3,7 @@ import { isOnline, listLocalBackups } from '../core';
 import { subjectIds, subjectInfo } from '../derive';
 import { esc, examCountdown, fmtDateKeyLong, fmtRelative, icon, initials, plural, tint } from '../ui';
 import { loadCalendar } from '../revision';
+import { loadPrefs } from '../examStore';
 import { isTauri } from '../vault';
 import { modalHeader } from './sync';
 
@@ -25,6 +26,21 @@ function profilePanel(app: App): string {
       <button type="button" class="btn btn-secondary btn-sm" data-action="edit-subjects">${icon('sliders-horizontal')} Edit subjects &amp; tiers</button>
     </div>
     <div class="settings-block">
+      <div class="settings-block-head"><h3>Appearance</h3><span>Saved on this device</span></div>
+      <div class="theme-picker" role="group" aria-label="Theme">
+        ${([['light', 'Light', 'sun'], ['dark', 'Dark', 'moon'], ['contrast', 'High contrast', 'eye']] as const).map(([key, label, ic]) => {
+          const active = loadPrefs().theme === key;
+          return `<button type="button" class="theme-option ${active ? 'is-active' : ''}" data-action="theme-set" data-theme="${key}" aria-pressed="${active}">${icon(ic)}<span>${label}</span></button>`;
+        }).join('')}
+      </div>
+      <div class="theme-picker accent-picker" role="group" aria-label="Accent colour">
+        ${([['pine', 'Pine', '#1d6252'], ['cobalt', 'Cobalt', '#2a4fc0'], ['plum', 'Plum', '#7a3d8f']] as const).map(([key, label, swatch]) => {
+          const active = (loadPrefs().accent || 'pine') === key;
+          return `<button type="button" class="theme-option ${active ? 'is-active' : ''}" data-action="accent-set" data-accent="${key}" aria-pressed="${active}"><span class="accent-swatch" style="background:${swatch}"></span><span>${label}</span></button>`;
+        }).join('')}
+      </div>
+    </div>
+    <div class="settings-block">
       <div class="settings-block-head"><h3>Your subjects</h3><span>${plural(ids.length, 'subject')}</span></div>
       <div class="profile-subjects">
         ${ids.map((id) => {
@@ -42,7 +58,36 @@ function profilePanel(app: App): string {
       </div>
       <p class="field-help">${icon('info')} A realistic goal beats a heroic one. 15–25 new cards a day is plenty alongside homework.</p>
     </form>
+    <form class="settings-block prefs-form" data-form="profile-prefs">
+      <div class="settings-block-head"><h3>Exam boards &amp; set texts</h3><span>Used to sort resources and organisers</span></div>
+      <p class="field-help">Choose the board you sit for each subject. Official past-paper links and organiser boards then put your course first.</p>
+      <div class="prefs-board-grid">
+        ${Array.from(new Set(ids.flatMap((id) => (id === 'combined-science' ? ['chemistry', 'biology', 'physics'] : [id])))).map((id) => {
+          const s = subjectInfo(app.catalog, id);
+          const current = p.exam_boards?.[id] || '';
+          return `<label class="field prefs-board-field"><span class="field-label">${esc(s.short_name || s.name)}</span>
+            <select class="select" name="board-${esc(id)}">
+              <option value="">Not set</option>
+              ${['AQA', 'Edexcel', 'OCR', 'Eduqas', 'WJEC', 'Cambridge National'].map((b) => `<option value="${b}" ${current === b ? 'selected' : ''}>${b}</option>`).join('')}
+            </select>
+          </label>`;
+        }).join('')}
+      </div>
+      ${p.english_lit ? `<div class="prefs-texts">
+        <span class="field-label">English Literature set texts <small>Leave all unticked to show every text.</small></span>
+        <div class="prefs-text-chips">
+          ${['Macbeth', 'A Christmas Carol', 'An Inspector Calls', 'Power and Conflict', 'Romeo and Juliet', 'The Strange Case of Dr Jekyll and Mr Hyde', 'Jane Eyre', 'Blood Brothers'].map((text) => {
+            const checked = (p.set_texts || []).includes(text);
+            return `<label class="set-text-check ${checked ? 'is-checked' : ''}"><input type="checkbox" name="set_texts" value="${esc(text)}" ${checked ? 'checked' : ''} /><span>${esc(text)}</span></label>`;
+          }).join('')}
+        </div>
+      </div>` : ''}
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save course preferences</button>
+      </div>
+    </form>
     <div class="settings-shortcuts">
+      <button type="button" class="btn btn-secondary" data-action="open-help" data-topic="start">${icon('circle-help')} Open help</button>
       <button type="button" class="btn btn-secondary" data-action="open-sync">${icon('cloud')} Open account &amp; sync</button>
       <button type="button" class="btn btn-secondary" data-action="open-vault">${icon('folder-sync')} Open Obsidian vault</button>
     </div>
@@ -102,7 +147,7 @@ function aiPanel(app: App): string {
   return `<div class="settings-section">
     <div class="settings-intro">
       <h3>${icon('sparkles')} AI</h3>
-      <p>Keystone's AI Tutor, flashcard generator and answer explanations all use the AI provider set up on your Keystone server. There is nothing to set up here, and no keys are stored in your browser.</p>
+      <p>The tutor, flashcards, answer explanations, essay coach, hints and strict AI marking all use the AI provider set on your Keystone server. No keys are stored in your browser.</p>
     </div>
     <div class="ai-config-status ${ready ? 'is-on' : ''}">
       <span class="chat-status-dot ${ready ? 'is-online' : ''}"></span>
@@ -113,7 +158,7 @@ function aiPanel(app: App): string {
     </div>
     ${test.message ? `<div class="ai-test-result ${test.ok === true ? 'is-ok' : test.ok === false ? 'is-error' : ''}">${icon(test.ok === true ? 'circle-check' : test.ok === false ? 'circle-alert' : 'loader-circle')} <span>${esc(test.message)}</span></div>` : ''}
     <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('plug')} Test the AI connection</h3><span>${ready ? `${esc(provider)}${model ? ` · ${esc(model)}` : ''}` : 'Waiting for the server owner'}</span></div>
+      <div class="settings-block-head"><h3>${icon('plug')} Test AI connection</h3><span>${ready ? `${esc(provider)}${model ? ` · ${esc(model)}` : ''}` : 'Waiting for the server owner'}</span></div>
       <p class="field-help">Sends one short message through the server to check that the provider answers. Your tutor, card generator and explanations use the same connection.</p>
       <button type="button" class="btn btn-secondary btn-sm" data-action="ai-test" ${test.loading || !online ? 'disabled' : ''}>${icon(test.loading ? 'loader-circle' : 'plug')} ${test.loading ? 'Testing…' : 'Test AI connection'}</button>
     </div>
@@ -160,7 +205,7 @@ function dataPanel(app: App): string {
     <div class="data-grid">
       <div class="data-card">
         <span class="data-icon">${icon('download')}</span>
-        <div><strong>Download my backup</strong><p>One file with everything: profile, cards, notes, tasks, review history, calendar and revision plan. Keep it somewhere safe.</p></div>
+        <div><strong>Download my backup</strong><p>One file with your workspace and device data: profile, cards, notes, tasks, review history, calendar, revision plan, exam attempts, mistakes, mocks and custom papers.</p></div>
         <button type="button" class="btn btn-secondary btn-sm" data-action="account-backup">${icon('download')} Export .json</button>
       </div>
       <div class="data-card">
@@ -190,7 +235,7 @@ function dataPanel(app: App): string {
         </div>`).join('') : '<p class="field-help">No on-device backups yet. Keystone saves one automatically each day, and before a reset, import or clean join.</p>'}
       </div>
       <button type="button" class="btn btn-secondary btn-sm" data-action="local-backup-now">${icon('database')} Back up now</button>
-      <p class="field-help">Backups are stored on this device only, so they also work offline. Restoring replaces this device's workspace; synced copies on other devices are untouched.</p>
+      <p class="field-help">Backups are stored on this device only and work offline. Restoring replaces this device's workspace and device data; synced copies on other devices are untouched.</p>
     </div>
     <div class="danger-zone">
       <div><strong>${icon('triangle-alert')} Reset this device</strong><span>Erase the workspace stored in this browser and start setup again. Export first!</span></div>
@@ -250,7 +295,7 @@ export function renderSettingsModal(app: App): string {
   ];
   return `<div class="modal-backdrop" data-action="modal-backdrop">
     <div class="modal modal-xl" role="dialog" aria-modal="true" aria-label="Settings">
-      ${modalHeader('Settings', 'Make Keystone <em>yours.</em>')}
+      ${modalHeader('Settings', 'Settings')}
       <div class="settings-layout">
         <nav class="settings-nav" aria-label="Settings sections">
           ${tabs.map((t) => `<button type="button" class="settings-nav-item ${tab === t.id ? 'is-active' : ''}" data-action="settings-tab" data-tab="${t.id}">${icon(t.icon)} <span>${t.label}</span></button>`).join('')}

@@ -249,8 +249,8 @@ when a server binary exists. Install Playwright with
   stored in this browser's local storage (`keystone.calendar.v1` and
   `keystone.revision.v1`), not in the cloud workspace. They are included in the
   user's **Download my backup** file.
-- Current content totals: 48 subjects, 1,598 RAG subtopics, 281 topics, 281
-  knowledge organisers, 482 practice questions and 56 official paper links.
+- Current content totals: 48 subjects, 1,610 RAG subtopics, 283 topics, 283
+  knowledge organisers, 433 practice questions and 56 official paper links.
 - To add or edit a subject: change the data file, run
   `npm run check:content`, then `npm run build` or `npm start`.
 

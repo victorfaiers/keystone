@@ -6,6 +6,7 @@ import './styles/views.css';
 import './styles/overlays.css';
 import './styles/premium.css';
 import './styles/redesign.css';
+import './styles/polish.css';
 import { App } from './app';
 
 const root = document.getElementById('app');

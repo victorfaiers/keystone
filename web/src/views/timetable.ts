@@ -218,7 +218,7 @@ export function renderTimetable(app: App): string {
       <div class="cal-setup-copy">
         <p class="eyebrow">School timetable · not imported</p>
         <h2>Import your school calendar</h2>
-        <p>Keystone does not include a school timetable because every student's timetable is different. Export your own school calendar as an <code>.ics</code> file (from Google Calendar, Outlook or your school portal), then import it here or in Settings → Timetable.</p>
+        <p>Import your school calendar as an <code>.ics</code> file. Export it from Google Calendar, Outlook or your school portal, then add it here.</p>
         <div class="cal-setup-actions">
           <button type="button" class="btn btn-primary" data-action="tt-pick-calendar">${icon('upload')} Choose .ics file</button>
           <button type="button" class="btn btn-secondary" data-action="open-timetable-settings">${icon('settings')} Timetable settings</button>
@@ -270,7 +270,7 @@ export function renderTimetable(app: App): string {
       </div>
       <span class="cal-pill">${icon('timer')} 20-minute blocks</span>
     </div>
-    <p class="field-help">Choose the subjects you want to revise. Keystone shuffles them across the week so each subject gets a fair share. Change anything later by tapping a block.</p>
+    <p class="field-help">Keystone spreads these subjects across the week. Tap any block to change it.</p>
     <div class="field">
       <span class="field-label">Subjects in your revision mix</span>
       ${pool.length ? `<div class="cal-subjects">${subjectChecks}</div>` : `<p class="field-help">Add subjects to your profile first.</p>`}
@@ -293,7 +293,7 @@ export function renderTimetable(app: App): string {
       <span class="actions-spacer"></span>
       <button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save plan</button>
     </div>
-    <p class="field-help">${icon('info')} <span>Revision blocks never overlap an imported lesson or event. School days in a school week and all days in a holiday week use your saved counts.</span></p>
+    <p class="field-help">${icon('info')} <span>Revision blocks never overlap a lesson or event.</span></p>
   </form>`;
 
   // ----- sessions list -----
@@ -333,15 +333,15 @@ export function renderTimetable(app: App): string {
       <span class="cal-pill">${plural(plan.blockCount, 'block')} · ${durationText(plan.blockCount)}</span>
     </div>
     ${sessionDays || `<div class="empty-state compact">${icon('calendar-days')}<h3>No revision blocks this week</h3><p>Choose at least one subject in the revision plan, or raise the blocks per day above zero.</p></div>`}
-    <p class="field-help">${icon('info')} Tap a block on the calendar or Edit here to set its subject, link a task or subtopic, or mark it done. Blocks with no link are still shown in your revision colours.</p>
+    <p class="field-help">${icon('info')} Tap a block or Edit to change its subject, link a task or subtopic, or mark it done.</p>
   </section>`;
 
   return `<div class="view timetable-view cal-view">
     <header class="view-head">
       <div>
         <p class="eyebrow">School calendar + revision timetable</p>
-        <h1 class="view-title">Your week, <em>from your own calendar.</em></h1>
-        <p class="view-sub">Import your school's calendar, then see every lesson next to your 20-minute revision blocks. School weeks and holiday weeks get different revision plans.</p>
+        <h1 class="view-title">Your week</h1>
+        <p class="view-sub">Lessons from your school calendar, with 20-minute revision blocks around them.</p>
       </div>
       <div class="head-actions">
         <button type="button" class="btn btn-secondary" data-action="open-timetable-settings">${icon('settings')} Timetable settings</button>

@@ -138,8 +138,8 @@ export function renderStudyHub(app: App): string {
     <header class="view-head study-head">
       <div>
         <p class="eyebrow">Study</p>
-        <h1 class="view-title">Focus and <em>finish.</em></h1>
-        <p class="view-sub">Start a task or subject. The timer runs while you work.</p>
+        <h1 class="view-title">Study timer</h1>
+        <p class="view-sub">Focus timer and tasks.</p>
       </div>
       <div class="head-actions">
         <button type="button" class="btn btn-secondary" data-action="open-task-modal">${icon('plus')} New task</button>

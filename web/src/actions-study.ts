@@ -5,16 +5,27 @@
 
 import type { App } from './app';
 import { openAiCards, sendTutorMessage } from './actions';
-import { clearDeviceWorkspace, command, getCloudMeta, isOnline, localApiBase, saveCloudMeta } from './core';
+import { clearDeviceWorkspace, command, getCloudMeta, isAiConfigured, isOnline, localApiBase, saveCloudMeta } from './core';
 import { activeDecks, activeNotes, subjectIds } from './derive';
 import { KNOWLEDGE } from './data/ko';
 import { PAPER_QUESTIONS } from './data/papers';
-import { firstPaperId } from './data/paperSubjects';
+import { PAPER_SUBJECTS, firstPaperId } from './data/paperSubjects';
 import { questionInRagTopic } from './data/topicAliases';
 import type { KnowledgeEntry, PaperQuestion } from './data/schema';
 import { clampConfig, loadPomo, modeMinutes, nextAfterFinish, savePomo } from './pomodoro';
 import type { PomoTarget } from './pomodoro';
 import { findSubtopic, subtopicSelectHtml } from './taskLinks';
+import {
+  applyTheme, checkedPoints, customPaperId, customPaperKey, dismissNotice, gradeFromPoints, loadActiveAttempt, loadCustomPapers,
+  loadExamPlan, loadHistory, loadMistakes, loadMocks, loadPrefs, newId, questionTotal, recordMistakesFromAttempt, removeStore,
+  saveActiveAttempt, saveCoverCheck, saveCustomPapers, saveExamPlan, saveHistory, saveMistakes, saveMocks, savePrefs,
+  scoreQuestion, summarizeAttempt, updateMistakeAfterRetry, isCustomPaperKey, STORAGE, writeStore,
+  type AiMarkResult, type AttemptKind, type CoverCheckRecord, type CustomPaper, type EssayCoachState, type ExamEntry,
+  type MistakeItem, type MistakeReason, type MockRecord, type MockRow, type PaperAttempt, type QuestionResult,
+} from './examStore';
+import { aiHintForQuestion, aiMarkAnswer, aiPointsToAwards, aiPointsToChecks, continueEssayCoach, finalEssayAudit, isEssayQuestion, isMatchingQuestion, startEssayCoach } from './marking';
+import { allQuestions, customQuestions, findQuestion, questionsForPaper } from './paperBank';
+import { blankDraftQuestion, blankImportDraft, draftsToQuestions, extractPdfText, parsePaperJson, parsePaperText, type ImportDraft } from './paperImport';
 import {
   defaultRevisionSubjects, importIcsText, loadCalendar, loadRevisionStore, normalizeRevisionConfig,
   saveCalendar, saveRevisionStore, type RevisionConfig, type RevisionOverride,
@@ -377,9 +388,9 @@ function openRagFromEntry(app: App, entry: KnowledgeEntry): void {
 
 function paperPool(app: App): PaperQuestion[] {
   const p = app.ui.papers;
-  let pool = PAPER_QUESTIONS.filter((q) => q.subjectId === p.subjectId && q.paper === p.paper);
+  let pool = questionsForPaper(p.subjectId, p.paper);
   if (p.topic !== 'all') pool = pool.filter((q) => q.topic === p.topic);
-  if (p.tier !== 'all') pool = pool.filter((q) => q.tier === 'both' || q.tier === p.tier);
+  if (p.tier !== 'all') pool = pool.filter((q) => !q.tier || q.tier === 'both' || q.tier === p.tier);
   return pool;
 }
 
@@ -401,39 +412,590 @@ function topicWeaknessScore(app: App, subjectId: string, topicTitle: string): nu
   return score;
 }
 
-function startPracticeSet(app: App, idsOverride?: string[]): void {
+interface StartOptions {
+  kind?: AttemptKind;
+  title?: string;
+  countdown?: boolean;
+  durationSec?: number | null;
+}
+
+function startAttempt(app: App, ids: string[], opts: StartOptions = {}): boolean {
   const p = app.ui.papers;
-  const pool = paperPool(app);
-  let ids: string[];
-  if (idsOverride && idsOverride.length > 0) {
-    ids = idsOverride.filter((id) => PAPER_QUESTIONS.some((q) => q.id === id));
-  } else {
-    const ranked = pool.map((q, index) => ({ q, index, score: topicWeaknessScore(app, q.subjectId, q.topic) }))
-      .sort((a, b) => b.score - a.score || a.index - b.index)
-      .map((x) => x.q.id);
-    ids = ranked.slice(0, 10);
-  }
-  if (ids.length === 0) {
+  const unique = Array.from(new Set(ids)).filter((id) => findQuestion(id));
+  if (unique.length === 0) {
     app.toast('No questions match these filters.', 'info');
+    return false;
+  }
+  const subject = PAPER_SUBJECTS.find((s) => s.id === p.subjectId);
+  const paperMeta = subject?.papers.find((x) => x.id === p.paper);
+  const questions = unique.map((id) => findQuestion(id)).filter((q): q is PaperQuestion => Boolean(q));
+  const totalMarks = questions.reduce((n, q) => n + q.marks, 0);
+  const countdown = Boolean(opts.countdown);
+  const durationSec = opts.durationSec ?? (countdown ? Math.max(10, Math.round(totalMarks * 1.1)) * 60 : null);
+  const now = Date.now();
+  const attempt: PaperAttempt = {
+    id: newId('attempt'),
+    ids: unique,
+    index: 0,
+    marks: {},
+    points: {},
+    confidence: {},
+    answers: {},
+    matches: {},
+    revealed: false,
+    startedAt: now,
+    seconds: {},
+    questionStartedAt: now,
+    kind: opts.kind || 'practice',
+    subjectId: p.subjectId,
+    paperId: p.paper,
+    title: opts.title || (subject && paperMeta ? `${subject.label} · ${paperMeta.label}` : 'Practice set'),
+    custom: isCustomPaperKey(p.paper),
+    countdown,
+    durationSec,
+    remainingSec: durationSec,
+    paused: false,
+    pausedAt: null,
+    timerDeadline: countdown && durationSec ? now + durationSec * 1000 : null,
+    finishedAt: null,
+    finished: false,
+    ai: null,
+    coach: null,
+    helpOpen: false,
+    koOpenId: null,
+  };
+  p.attempt = attempt;
+  p.answer = '';
+  p.view = 'attempt';
+  p.openId = null;
+  p.hint = { open: false, loading: false, text: '', error: '' };
+  p.coachInput = '';
+  p.matchActive = null;
+  saveActiveAttempt(attempt);
+  app.render();
+  const main = document.querySelector('#main-scroll') as HTMLElement | null;
+  if (main) main.scrollTop = 0;
+  return true;
+}
+
+function startPracticeSet(app: App, idsOverride?: string[], opts: StartOptions = {}): void {
+  const p = app.ui.papers;
+  if (idsOverride && idsOverride.length > 0) {
+    startAttempt(app, idsOverride, { kind: opts.kind || 'retry', title: opts.title || 'Retry set', ...opts });
     return;
   }
-  p.attempt = { ids, index: 0, marks: {}, revealed: false, startedAt: Date.now(), seconds: {} };
-  p.answer = '';
-  p.openId = null;
+  const pool = paperPool(app);
+  const subject = PAPER_SUBJECTS.find((s) => s.id === p.subjectId);
+  const paperMeta = subject?.papers.find((x) => x.id === p.paper);
+  const ranked = pool.map((q, index) => ({ q, index, score: topicWeaknessScore(app, q.subjectId, q.topic) }))
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((x) => x.q.id);
+  const full = opts.kind === 'paper';
+  const ids = full ? pool.map((q) => q.id) : ranked.slice(0, 10);
+  const base = subject && paperMeta ? `${subject.label} · ${paperMeta.label}` : 'Practice';
+  startAttempt(app, ids, {
+    ...opts,
+    kind: opts.kind || 'practice',
+    title: full ? `${base} · Full paper` : `${base} · ${ids.length} questions`,
+  });
+}
+
+function currentQuestion(attempt: PaperAttempt): PaperQuestion | undefined {
+  return findQuestion(attempt.ids[attempt.index]);
+}
+
+function addCurrentTime(attempt: PaperAttempt): void {
+  const qid = attempt.ids[attempt.index];
+  if (!qid) return;
+  const elapsed = Math.max(1, Math.round((Date.now() - (attempt.questionStartedAt || Date.now())) / 1000));
+  attempt.seconds[qid] = (attempt.seconds[qid] || 0) + elapsed;
+  attempt.questionStartedAt = Date.now();
+}
+
+function syncLegacyMarks(attempt: PaperAttempt, q: PaperQuestion): void {
+  const hasAny = Object.keys(attempt.points?.[q.id] || {}).length > 0 || Boolean(attempt.answers?.[q.id]?.trim()) || Boolean(attempt.matches?.[q.id]);
+  if (!hasAny) {
+    delete attempt.marks[q.id];
+    return;
+  }
+  attempt.marks[q.id] = gradeFromPoints(attempt, q);
+}
+
+/** Save the finished attempt to history, the mistake bank and the results map. */
+function finalizeAttempt(app: App, options: { timeUp?: boolean } = {}): void {
+  const attempt = app.ui.papers.attempt;
+  if (!attempt || attempt.finished) return;
+  const questions = attempt.ids.map((id) => findQuestion(id)).filter((q): q is PaperQuestion => Boolean(q));
+  if (questions.length === 0) {
+    app.ui.papers.attempt = null;
+    app.ui.papers.view = 'library';
+    saveActiveAttempt(null);
+    return;
+  }
+  addCurrentTime(attempt);
+  for (const q of questions) {
+    if (attempt.marks[q.id] !== undefined || attempt.revealed) syncLegacyMarks(attempt, q);
+  }
+  const now = Date.now();
+  attempt.finished = true;
+  attempt.finishedAt = now;
+  attempt.revealed = true;
+  const summary = summarizeAttempt(attempt, questions, now);
+  const history = loadHistory();
+  if (!history.some((h) => h.id === attempt.id)) history.unshift(summary);
+  saveHistory(history);
+  const merged = { ...loadPaperResults() };
+  for (const q of questions) {
+    const result = summary.questions.find((r) => r.qid === q.id);
+    if (result) merged[q.id] = result.gained >= result.total && result.total > 0 ? 'full' : result.gained <= 0 ? 'none' : 'partial';
+  }
+  app.ui.papers.results = merged;
+  savePaperResults(merged);
+  if (attempt.kind === 'retry') {
+    for (const r of summary.questions) updateMistakeAfterRetry(r.qid, r.total > 0 && r.gained >= r.total);
+  } else {
+    const added = recordMistakesFromAttempt(attempt, questions);
+    // A correct answer in normal practice resolves an existing mistake if it appears later.
+    for (const r of summary.questions) {
+      if (r.total > 0 && r.gained >= r.total) updateMistakeAfterRetry(r.qid, true);
+    }
+    if (added > 0) app.toast(`${added} item${added === 1 ? '' : 's'} added to your mistake bank.`, 'info');
+  }
+  saveActiveAttempt(null);
+  app.ui.papers.view = 'attempt';
+  if (options.timeUp) app.toast('Time is up. Your paper has been marked and saved.', 'info');
+}
+
+/** Move to the next question, or finish when the set ends. */
+function advanceAttempt(app: App, skipped: boolean): void {
+  const attempt = app.ui.papers.attempt;
+  if (!attempt || attempt.finished) return;
+  const q = currentQuestion(attempt);
+  addCurrentTime(attempt);
+  if (q) {
+    if (!skipped && attempt.revealed) syncLegacyMarks(attempt, q);
+    else if (skipped && !attempt.revealed) delete attempt.marks[q.id];
+  }
+  attempt.index += 1;
+  attempt.revealed = false;
+  attempt.ai = null;
+  attempt.coach = null;
+  attempt.helpOpen = false;
+  attempt.koOpenId = null;
+  app.ui.papers.matchActive = null;
+  attempt.questionStartedAt = Date.now();
+  app.ui.papers.answer = '';
+  app.ui.papers.hint = { open: false, loading: false, text: '', error: '' };
+  app.ui.papers.coachInput = '';
+  if (attempt.index >= attempt.ids.length) finalizeAttempt(app);
+  else saveActiveAttempt(attempt);
   app.render();
   const main = document.querySelector('#main-scroll') as HTMLElement | null;
   if (main) main.scrollTop = 0;
 }
 
-function finishAttemptIfDone(app: App): void {
+function knownEntryForAttempt(attempt: PaperAttempt | null, q: PaperQuestion | undefined): KnowledgeEntry | undefined {
+  if (!q) return undefined;
+  const pool = KNOWLEDGE.filter((e) => e.subjectId === q.subjectId || (attempt && e.subjectId === attempt.subjectId));
+  return pool.find((e) => e.topic.toLowerCase() === q.topic.toLowerCase())
+    || pool.find((e) => q.topic.toLowerCase().includes(e.topic.toLowerCase()) || e.topic.toLowerCase().includes(q.topic.toLowerCase()))
+    || pool.find((e) => e.paper === q.paper)
+    || pool[0];
+}
+
+function setAttemptError(app: App, message: string): void {
+  app.toast(message, 'error');
+}
+
+async function runAiMark(app: App, q: PaperQuestion): Promise<void> {
   const attempt = app.ui.papers.attempt;
-  if (!attempt) return;
-  if (attempt.index >= attempt.ids.length) {
-    const merged = { ...loadPaperResults(), ...attempt.marks };
-    app.ui.papers.results = merged;
-    savePaperResults(merged);
+  if (!attempt || attempt.finished) return;
+  if (!isAiConfigured(app.serverInfo)) {
+    setAttemptError(app, 'AI marking is not set up. Add an AI provider key on the server (Settings → AI).');
+    return;
+  }
+  if (!isOnline()) {
+    setAttemptError(app, 'You are offline. Use the mark scheme checkboxes to self-mark.');
+    return;
+  }
+  const answer = attempt.answers[q.id] || '';
+  if (isEssayQuestion(q) && answer.trim().length < 40) {
+    app.toast('Write a longer answer before asking for an essay mark.', 'info');
+    return;
+  }
+  attempt.ai = { loading: true, error: '', result: attempt.ai?.result || null };
+  app.render();
+  try {
+    const result = await aiMarkAnswer(q, answer, attempt.confidence[q.id]);
+    const live = app.ui.papers.attempt;
+    if (!live || live.id !== attempt.id) return;
+    live.ai = { loading: false, error: '', result };
+    live.aiByQuestion = { ...(live.aiByQuestion || {}), [q.id]: result };
+    live.points[q.id] = aiPointsToChecks(result, q);
+    live.awards = { ...(live.awards || {}), [q.id]: aiPointsToAwards(result, q) };
+    live.marks[q.id] = gradeFromPoints(live, q);
+    live.revealed = true;
+    saveActiveAttempt(live);
+    app.render();
+    app.toast(`AI marked: ${result.total}/${result.max} · ${result.grade || ''}`.trim(), 'success');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'AI marking failed. Try again.';
+    const live = app.ui.papers.attempt;
+    if (live && live.id === attempt.id) live.ai = { loading: false, error: message, result: null };
+    app.render();
+    app.toast(message, 'error');
   }
 }
+
+async function runHint(app: App, q: PaperQuestion): Promise<void> {
+  if (!isAiConfigured(app.serverInfo)) {
+    app.ui.papers.hint = { open: true, loading: false, text: '', error: 'AI hints are not set up. Add an AI provider key on the server (Settings → AI).' };
+    app.render();
+    return;
+  }
+  if (!isOnline()) {
+    app.ui.papers.hint = { open: true, loading: false, text: '', error: 'You are offline. Open the knowledge organiser for this topic instead.' };
+    app.render();
+    return;
+  }
+  app.ui.papers.hint = { open: true, loading: true, text: '', error: '' };
+  app.render();
+  try {
+    const attempt = app.ui.papers.attempt;
+    const text = await aiHintForQuestion(q, attempt?.answers[q.id] || '');
+    app.ui.papers.hint = { open: true, loading: false, text, error: '' };
+    app.render();
+  } catch (error) {
+    app.ui.papers.hint = { open: true, loading: false, text: '', error: error instanceof Error ? error.message : 'Could not get a hint.' };
+    app.render();
+  }
+}
+
+async function runCoachStart(app: App, q: PaperQuestion): Promise<void> {
+  const attempt = app.ui.papers.attempt;
+  if (!attempt) return;
+  if (!isAiConfigured(app.serverInfo)) {
+    app.toast('Essay coaching needs an AI provider in Settings → AI.', 'error');
+    return;
+  }
+  if (!isOnline()) {
+    app.toast('You are offline. Write your essay and self-mark against the criteria.', 'info');
+    return;
+  }
+  const draft = attempt.answers[q.id] || '';
+  const coach: EssayCoachState = attempt.coach || { messages: [], step: 0, loading: false, error: '', initialPlan: '', finalFeedback: '', grade: undefined };
+  coach.loading = true;
+  coach.error = '';
+  attempt.coach = coach;
+  app.render();
+  try {
+    const reply = await startEssayCoach(q, draft);
+    coach.messages.push({ role: 'tutor', text: reply });
+    coach.initialPlan = reply;
+    coach.step = Math.max(1, coach.step);
+    coach.loading = false;
+    saveActiveAttempt(attempt);
+    app.render();
+  } catch (error) {
+    coach.loading = false;
+    coach.error = error instanceof Error ? error.message : 'The essay coach could not reply.';
+    app.render();
+    app.toast(coach.error, 'error');
+  }
+}
+
+async function runCoachSend(app: App, q: PaperQuestion, message: string): Promise<void> {
+  const attempt = app.ui.papers.attempt;
+  if (!attempt) return;
+  const coach = attempt.coach;
+  if (!coach || coach.loading) return;
+  const text = message.trim();
+  if (!text) return;
+  if (!isAiConfigured(app.serverInfo)) {
+    app.toast('Essay coaching needs an AI provider in Settings → AI.', 'error');
+    return;
+  }
+  if (!isOnline()) {
+    app.toast('You are offline. Your draft is saved; try again when you reconnect.', 'info');
+    return;
+  }
+  coach.messages.push({ role: 'student', text });
+  coach.loading = true;
+  coach.error = '';
+  app.ui.papers.coachInput = '';
+  app.render();
+  try {
+    const reply = await continueEssayCoach(q, coach, attempt.answers[q.id] || '', text);
+    coach.messages.push({ role: 'tutor', text: reply });
+    coach.step += 1;
+    coach.loading = false;
+    saveActiveAttempt(attempt);
+    app.render();
+  } catch (error) {
+    coach.loading = false;
+    coach.error = error instanceof Error ? error.message : 'The essay coach could not reply.';
+    app.render();
+    app.toast(coach.error, 'error');
+  }
+}
+
+async function runCoachAudit(app: App, q: PaperQuestion): Promise<void> {
+  const attempt = app.ui.papers.attempt;
+  if (!attempt) return;
+  const draft = attempt.answers[q.id] || '';
+  if (draft.trim().length < 40) {
+    app.toast('Write your essay first, then run the Grade 9 check.', 'info');
+    return;
+  }
+  if (!isAiConfigured(app.serverInfo)) {
+    app.toast('AI marking needs an AI provider in Settings → AI.', 'error');
+    return;
+  }
+  if (!isOnline()) {
+    app.toast('You are offline. Self-mark with the criteria and try again later.', 'info');
+    return;
+  }
+  attempt.ai = { loading: true, error: '', result: attempt.ai?.result || null };
+  app.render();
+  try {
+    const result = await finalEssayAudit(q, draft);
+    const live = app.ui.papers.attempt;
+    if (!live || live.id !== attempt.id) return;
+    live.ai = { loading: false, error: '', result };
+    live.aiByQuestion = { ...(live.aiByQuestion || {}), [q.id]: result };
+    live.points[q.id] = aiPointsToChecks(result, q);
+    live.awards = { ...(live.awards || {}), [q.id]: aiPointsToAwards(result, q) };
+    live.marks[q.id] = gradeFromPoints(live, q);
+    live.revealed = true;
+    if (live.coach) {
+      live.coach.grade = result.grade;
+      live.coach.finalFeedback = result.summary;
+      live.coach.messages.push({
+        role: 'tutor',
+        text: `**Examiner check: ${result.total}/${result.max} · ${result.grade || ''}**\n\n${result.summary}${result.improvements.length ? `\n\nHighest-leverage next steps:\n${result.improvements.map((x) => `- ${x}`).join('\n')}` : ''}`,
+      });
+    }
+    saveActiveAttempt(live);
+    app.render();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Could not check the essay.';
+    const live = app.ui.papers.attempt;
+    if (live && live.id === attempt.id) live.ai = { loading: false, error: message, result: null };
+    app.render();
+    app.toast(message, 'error');
+  }
+}
+
+function parseDraftForm(form: HTMLFormElement, existing?: ImportDraft | null) {
+  const data = new FormData(form);
+  const count = Math.max(0, Number(data.get('qcount') || 0));
+  const questions = [];
+  for (let i = 0; i < count; i += 1) {
+    const question = String(data.get(`q-${i}-question`) || '').trim();
+    if (!question) continue;
+    questions.push({
+      ...blankDraftQuestion(i),
+      type: String(data.get(`q-${i}-type`) || 'short') as PaperQuestion['type'],
+      question,
+      marks: Math.max(1, Math.min(100, Number(data.get(`q-${i}-marks`) || 1) || 1)),
+      scheme: String(data.get(`q-${i}-scheme`) || ''),
+      pairs: String(data.get(`q-${i}-pairs`) || ''),
+      guidance: String(data.get(`q-${i}-guidance`) || ''),
+    });
+  }
+  return {
+    title: String(data.get('title') || '').trim(),
+    subjectId: String(data.get('subjectId') || existing?.subjectId || 'chemistry'),
+    board: String(data.get('board') || '').trim(),
+    year: String(data.get('year') || '').trim(),
+    sourceUrl: String(data.get('sourceUrl') || '').trim(),
+    questions,
+    warnings: existing?.warnings || [],
+    rawText: existing?.rawText || '',
+    fileName: existing?.fileName || '',
+    editingId: existing?.editingId || String(data.get('editingId') || ''),
+  };
+}
+
+function customToDraft(paper: CustomPaper) {
+  return {
+    title: paper.title,
+    subjectId: paper.subjectId,
+    board: paper.board || '',
+    year: paper.year || '',
+    sourceUrl: paper.sourceUrl || '',
+    rawText: '',
+    fileName: '',
+    editingId: paper.id,
+    warnings: [],
+    questions: paper.questions.map((q, i) => ({
+      ...blankDraftQuestion(i),
+      type: q.type,
+      question: q.question,
+      marks: q.marks,
+      scheme: q.markScheme.map((p) => `[${p.mark}] ${p.text}`).join('\n'),
+      pairs: (q.pairs || []).map((p) => `${p.left} => ${p.right}`).join('\n'),
+      guidance: q.guidance || '',
+    })),
+  };
+}
+
+function saveCustomDraft(app: App, draft: ReturnType<typeof parseDraftForm>): void {
+  if (!draft.title) {
+    app.toast('Give the paper a title first.', 'error');
+    return;
+  }
+  if (draft.questions.length === 0) {
+    app.toast('Add at least one question with text.', 'error');
+    return;
+  }
+  const list = loadCustomPapers();
+  const editing = draft.editingId ? list.find((p) => p.id === draft.editingId) : undefined;
+  const id = editing?.id || newId('paper');
+  const paperKey = customPaperKey(id);
+  const questions = draftsToQuestions(
+    { title: draft.title, subjectId: draft.subjectId, board: draft.board, year: draft.year, sourceUrl: draft.sourceUrl, questions: draft.questions, warnings: [], rawText: draft.rawText, fileName: draft.fileName },
+    paperKey,
+  );
+  if (questions.length === 0) {
+    app.toast('Add at least one question with text.', 'error');
+    return;
+  }
+  const record: CustomPaper = {
+    id,
+    title: draft.title,
+    subjectId: draft.subjectId,
+    board: draft.board || undefined,
+    year: draft.year || undefined,
+    sourceUrl: draft.sourceUrl || undefined,
+    createdAt: editing?.createdAt || Date.now(),
+    questions,
+  };
+  saveCustomPapers(editing ? list.map((p) => (p.id === id ? record : p)) : [...list, record]);
+  app.ui.modal = null;
+  app.ui.papers.importDraft = null;
+  app.ui.papers.importError = '';
+  app.ui.papers.subjectId = draft.subjectId;
+  app.ui.papers.paper = paperKey;
+  app.ui.papers.topic = 'all';
+  app.ui.papers.openId = null;
+  app.ui.papers.view = 'library';
+  app.ui.papers.attempt = null;
+  go(app, 'papers');
+  app.toast(editing ? 'Imported paper updated.' : `${questions.length} questions imported.`, 'success');
+}
+
+async function handlePaperImportFile(app: App, input: HTMLInputElement): Promise<void> {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const draft = app.ui.papers.importDraft || blankImportDraft(app.ui.papers.subjectId);
+  app.ui.papers.importFileError = '';
+  app.ui.papers.importBusy = true;
+  app.render();
+  try {
+    const lower = file.name.toLowerCase();
+    let parsed = draft;
+    if (lower.endsWith('.pdf')) {
+      const buffer = await file.arrayBuffer();
+      const text = extractPdfText(buffer);
+      parsed = parsePaperText(text, draft.subjectId, file.name);
+      if (draft.title) parsed.title = draft.title;
+    } else {
+      const text = await file.text();
+      if (lower.endsWith('.json')) {
+        parsed = parsePaperJson(text, draft.subjectId);
+        if (draft.title && !parsed.title) parsed.title = draft.title;
+      } else {
+        parsed = parsePaperText(text, draft.subjectId, file.name);
+        if (draft.title) parsed.title = draft.title;
+      }
+    }
+    parsed.subjectId = draft.subjectId;
+    parsed.fileName = file.name;
+    parsed.editingId = draft.editingId;
+    app.ui.papers.importDraft = parsed;
+  } catch (error) {
+    app.ui.papers.importFileError = error instanceof Error ? error.message : 'Could not read that file.';
+  } finally {
+    app.ui.papers.importBusy = false;
+    app.render();
+  }
+}
+
+function coverRecordFromState(app: App): void {
+  const c = app.ui.cover;
+  if (!c) return;
+  const entry = KNOWLEDGE.find((e) => e.id === c.entryId);
+  if (!entry) return;
+  const missed: number[] = [];
+  entry.keyPoints.forEach((_, i) => { if (c.checked[i] !== 'got') missed.push(i); });
+  const record: CoverCheckRecord = {
+    id: newId('cover'),
+    entryId: entry.id,
+    subjectId: entry.subjectId,
+    topic: entry.topic,
+    at: Date.now(),
+    totalPoints: entry.keyPoints.length,
+    missedPoints: missed.length,
+    written: c.written,
+    missed,
+  };
+  saveCoverCheck(record);
+  c.phase = 'done';
+  c.revealed = true;
+  c.result = { total: entry.keyPoints.length, missed: missed.length };
+}
+
+function saveProfilePrefsFromForm(app: App, form: HTMLFormElement): boolean {
+  const data = new FormData(form);
+  const examBoards: Record<string, string> = {};
+  for (const [key, value] of data.entries()) {
+    if (key.startsWith('board-') && typeof value === 'string' && value.trim()) {
+      examBoards[key.slice('board-'.length)] = value.trim();
+    }
+  }
+  const setTexts = data.getAll('set_texts').filter((v): v is string => typeof v === 'string' && v.length > 0);
+  const res = command<{ profile: import('./types').Profile }>('set_profile_prefs', { exam_boards: examBoards, set_texts: setTexts });
+  app.applyState(res.state);
+  app.scheduleCloudSync();
+  app.render();
+  app.toast('Course preferences saved.', 'success');
+  return true;
+}
+
+function normalizeMockRows(text: string): MockRow[] {
+  const rows: MockRow[] = [];
+  for (const line of text.split('\n')) {
+    const clean = line.trim();
+    if (!clean) continue;
+    const parts = clean.split(/\s*[|,]\s*/);
+    if (parts.length === 1) {
+      rows.push({ topic: clean, lost: 1, reason: '' });
+      continue;
+    }
+    const topic = parts[0].trim();
+    const numbers = parts.slice(1).map((p) => p.trim());
+    let lost = 0;
+    let total: number | undefined;
+    let reason = '';
+    for (const part of numbers) {
+      if (/^\d+\s*\/\s*\d+$/.test(part)) {
+        const [a, b] = part.split('/').map((n) => Number(n.trim()));
+        lost = Math.max(0, b - a);
+        total = b;
+      } else if (/^\d+$/.test(part) && lost === 0 && total === undefined) {
+        lost = Number(part);
+      } else if (part) {
+        reason = reason ? `${reason} · ${part}` : part;
+      }
+    }
+    if (topic) rows.push({ topic, lost: Math.max(0, lost), total, reason });
+  }
+  return rows;
+}
+
+
 
 // ----------------------------- calendar & revision helpers -----------------------------
 
@@ -626,7 +1188,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement)
 
     // ---------------- Knowledge organisers ----------------
     case 'ko-tab':
-      app.ui.knowledge.tab = (ds.tab as 'organisers' | 'techniques' | 'boards') || 'organisers';
+      app.ui.knowledge.tab = (ds.tab as 'organisers' | 'resources' | 'techniques' | 'boards') || 'organisers';
       app.render();
       return true;
     case 'ko-subject':
@@ -665,16 +1227,21 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement)
       return true;
     }
 
-    // ---------------- Past-paper practice ----------------
+    // ---------------- Exam practice ----------------
     case 'papers-subject': {
       const subjectId = id || 'chemistry';
-      app.ui.papers.subjectId = subjectId;
-      app.ui.papers.paper = firstPaperId(subjectId);
-      app.ui.papers.topic = 'all';
-      app.ui.papers.tier = 'all';
-      app.ui.papers.openId = null;
-      app.ui.papers.attempt = null;
-      app.ui.papers.answer = '';
+      const p = app.ui.papers;
+      p.subjectId = subjectId;
+      p.paper = firstPaperId(subjectId);
+      p.topic = 'all';
+      const profile = app.ws.profile;
+      const tiered = ['mathematics', 'combined-science', 'biology', 'chemistry', 'physics'].includes(subjectId);
+      p.tier = tiered && profile ? (subjectId === 'mathematics' ? profile.maths_tier : profile.science_tier) : 'all';
+      p.openId = null;
+      p.attempt = null;
+      p.view = 'library';
+      p.answer = '';
+      p.hint = { open: false, loading: false, text: '', error: '' };
       app.render();
       return true;
     }
@@ -682,10 +1249,20 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement)
       app.ui.papers.paper = ds.paper || app.ui.papers.paper;
       app.ui.papers.topic = 'all';
       app.ui.papers.openId = null;
+      app.ui.papers.view = 'library';
+      app.ui.papers.attempt = null;
       app.render();
       return true;
     case 'papers-tier':
       app.ui.papers.tier = (ds.tier as 'all' | 'foundation' | 'higher') || 'all';
+      app.render();
+      return true;
+    case 'papers-set-filter':
+      app.ui.papers.setFilter = (ds.filter as typeof app.ui.papers.setFilter) || 'all';
+      app.render();
+      return true;
+    case 'papers-history-toggle':
+      app.ui.papers.showHistory = !app.ui.papers.showHistory;
       app.render();
       return true;
     case 'papers-toggle':
@@ -693,75 +1270,445 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement)
       app.render();
       return true;
     case 'papers-start':
-      startPracticeSet(app);
+      startPracticeSet(app, undefined, { kind: ds.mode === 'paper' ? 'paper' : 'practice' });
       return true;
+    case 'papers-start-one': {
+      const q = findQuestion(id);
+      if (!q) return true;
+      startAttempt(app, [id], { kind: 'practice', title: `${q.topic} · 1 question` });
+      return true;
+    }
+    case 'paper-match-left': {
+      const left = Number(ds.matchLeft);
+      if (!Number.isFinite(left)) return true;
+      app.ui.papers.matchActive = app.ui.papers.matchActive === left ? null : left;
+      app.render();
+      return true;
+    }
+    case 'paper-match-right': {
+      const attempt = app.ui.papers.attempt;
+      const q = attempt ? currentQuestion(attempt) : undefined;
+      const right = Number(ds.matchRight);
+      const left = app.ui.papers.matchActive;
+      if (!attempt || !q || left === null || !Number.isFinite(right)) return true;
+      attempt.matches[q.id] = attempt.matches[q.id] || {};
+      for (const [key, value] of Object.entries(attempt.matches[q.id])) {
+        if (Number(key) !== left && value === right) delete attempt.matches[q.id][Number(key)];
+      }
+      attempt.matches[q.id][left] = right;
+      app.ui.papers.matchActive = null;
+      saveActiveAttempt(attempt);
+      app.render();
+      return true;
+    }
+    case 'paper-match-clear': {
+      const attempt = app.ui.papers.attempt;
+      const q = attempt ? currentQuestion(attempt) : undefined;
+      if (!attempt || !q || attempt.revealed) return true;
+      delete attempt.matches[q.id];
+      app.ui.papers.matchActive = null;
+      saveActiveAttempt(attempt);
+      app.render();
+      return true;
+    }
     case 'papers-review-weak': {
       const ids = (ds.ids || '').split(',').filter(Boolean);
-      startPracticeSet(app, ids);
+      startPracticeSet(app, ids, { kind: 'retry', title: ds.title || 'Retry missed questions' });
+      return true;
+    }
+    case 'papers-resume': {
+      const attempt = loadActiveAttempt();
+      if (!attempt || attempt.finished) {
+        app.toast('No saved attempt to resume.', 'info');
+        return true;
+      }
+      app.ui.papers.attempt = attempt;
+      app.ui.papers.subjectId = attempt.subjectId || app.ui.papers.subjectId;
+      app.ui.papers.paper = attempt.paperId || app.ui.papers.paper;
+      app.ui.papers.view = 'attempt';
+      app.render();
       return true;
     }
     case 'papers-reveal': {
       const attempt = app.ui.papers.attempt;
       if (!attempt) return true;
-      const q = PAPER_QUESTIONS.find((x) => x.id === attempt.ids[attempt.index]);
       attempt.revealed = true;
+      const q = currentQuestion(attempt);
       if (q) {
-        const elapsed = Math.max(1, Math.round((Date.now() - attempt.startedAt) / 1000));
-        attempt.seconds[q.id] = attempt.seconds[q.id] || elapsed;
+        if (isMatchingQuestion(q) && q.pairs) {
+          if (attempt.awards) delete attempt.awards[q.id];
+          const matches = attempt.matches[q.id] || {};
+          const correct = q.pairs.filter((_, i) => matches[i] === i).length;
+          attempt.points[q.id] = attempt.points[q.id] || {};
+          q.markScheme.forEach((p, i) => {
+            attempt.points[q.id][i] = i < correct;
+          });
+          if (correct > 0 && correct < q.pairs.length && q.markScheme.length === 1) {
+            // Partially correct matching earns part marks only when the scheme supports it.
+            attempt.points[q.id][0] = false;
+          }
+        }
+        syncLegacyMarks(attempt, q);
       }
+      saveActiveAttempt(attempt);
       app.render();
       return true;
     }
-    case 'papers-skip': {
+    case 'papers-skip':
+      advanceAttempt(app, true);
+      return true;
+    case 'papers-next':
+      advanceAttempt(app, false);
+      return true;
+    case 'papers-confidence': {
       const attempt = app.ui.papers.attempt;
-      if (!attempt) return true;
-      attempt.index += 1;
-      attempt.revealed = false;
-      attempt.startedAt = Date.now();
-      app.ui.papers.answer = '';
-      finishAttemptIfDone(app);
+      const q = attempt ? currentQuestion(attempt) : undefined;
+      const value = ds.level as 'low' | 'medium' | 'high';
+      if (!attempt || !q || !['low', 'medium', 'high'].includes(value)) return true;
+      if (attempt.confidence[q.id] === value) delete attempt.confidence[q.id];
+      else attempt.confidence[q.id] = value;
+      saveActiveAttempt(attempt);
       app.render();
       return true;
     }
-    case 'papers-mark': {
-      const mark = ds.mark as SelfMark;
-      if (mark !== 'full' && mark !== 'partial' && mark !== 'none') return true;
+    case 'papers-ai-mark': {
       const attempt = app.ui.papers.attempt;
-      const current = attempt ? attempt.marks[id] : app.ui.papers.results[id];
-      const next = current === mark ? undefined : mark;
-      if (attempt) {
-        if (next) attempt.marks[id] = next;
-        else delete attempt.marks[id];
+      const q = attempt ? currentQuestion(attempt) : undefined;
+      if (q) void runAiMark(app, q);
+      return true;
+    }
+    case 'papers-hint': {
+      const attempt = app.ui.papers.attempt;
+      const q = attempt ? currentQuestion(attempt) : undefined;
+      if (q) void runHint(app, q);
+      return true;
+    }
+    case 'papers-hint-close':
+      app.ui.papers.hint = { open: false, loading: false, text: '', error: '' };
+      app.render();
+      return true;
+    case 'papers-ko':
+      if (app.ui.papers.attempt) {
+        app.ui.papers.attempt.koOpenId = app.ui.papers.attempt.koOpenId === id ? null : id;
+        app.render();
+      }
+      return true;
+    case 'papers-coach-start': {
+      const attempt = app.ui.papers.attempt;
+      const q = attempt ? currentQuestion(attempt) : undefined;
+      if (q) void runCoachStart(app, q);
+      return true;
+    }
+    case 'papers-coach-send': {
+      const attempt = app.ui.papers.attempt;
+      const q = attempt ? currentQuestion(attempt) : undefined;
+      if (q) void runCoachSend(app, q, app.ui.papers.coachInput);
+      return true;
+    }
+    case 'papers-coach-audit': {
+      const attempt = app.ui.papers.attempt;
+      const q = attempt ? currentQuestion(attempt) : undefined;
+      if (q) void runCoachAudit(app, q);
+      return true;
+    }
+    case 'papers-timer-pause': {
+      const attempt = app.ui.papers.attempt;
+      if (!attempt || !attempt.countdown || attempt.finished) return true;
+      if (attempt.paused) {
+        attempt.paused = false;
+        attempt.timerDeadline = Date.now() + (attempt.remainingSec ?? 0) * 1000;
       } else {
-        const results = { ...app.ui.papers.results };
-        if (next) results[id] = next;
-        else delete results[id];
-        app.ui.papers.results = results;
-        savePaperResults(results);
+        if (attempt.timerDeadline) attempt.remainingSec = Math.max(0, Math.ceil((attempt.timerDeadline - Date.now()) / 1000));
+        attempt.paused = true;
+        attempt.timerDeadline = null;
       }
+      saveActiveAttempt(attempt);
       app.render();
       return true;
     }
-    case 'papers-next': {
+    case 'papers-finish':
+      finalizeAttempt(app);
+      app.render();
+      return true;
+    case 'papers-retry-summary': {
       const attempt = app.ui.papers.attempt;
       if (!attempt) return true;
-      if (!attempt.marks[id]) {
-        app.toast('Choose a self-mark first.', 'info');
-        return true;
-      }
-      attempt.index += 1;
-      attempt.revealed = false;
-      attempt.startedAt = Date.now();
-      app.ui.papers.answer = '';
-      finishAttemptIfDone(app);
-      app.render();
-      const main = document.querySelector('#main-scroll') as HTMLElement | null;
-      if (main) main.scrollTop = 0;
+      const kind = attempt.kind === 'retry' ? 'retry' : 'retry';
+      startAttempt(app, attempt.ids, { kind, title: `${attempt.title} · Retry` });
       return true;
     }
     case 'papers-end':
+      if (app.ui.papers.attempt && !app.ui.papers.attempt.finished) saveActiveAttempt(app.ui.papers.attempt);
       app.ui.papers.attempt = null;
       app.ui.papers.answer = '';
+      app.ui.papers.view = 'library';
+      app.ui.papers.hint = { open: false, loading: false, text: '', error: '' };
+      app.render();
+      return true;
+    case 'papers-discard':
+      removeStore(STORAGE.attempt);
+      app.ui.papers.attempt = null;
+      app.ui.papers.answer = '';
+      app.ui.papers.view = 'library';
+      app.render();
+      app.toast('Saved attempt discarded.', 'info');
+      return true;
+    case 'papers-edit-custom': {
+      const paper = loadCustomPapers().find((p) => p.id === id);
+      if (!paper) return true;
+      app.ui.papers.importDraft = customToDraft(paper);
+      app.ui.papers.importError = '';
+      app.ui.papers.importFileError = '';
+      app.ui.modal = 'paper-import';
+      app.ui.papers.importBusy = false;
+      app.render();
+      return true;
+    }
+    case 'papers-delete-custom': {
+      const paper = loadCustomPapers().find((p) => p.id === id);
+      if (!paper) return true;
+      if (!window.confirm(`Delete the imported paper “${paper.title}”?`)) return true;
+      saveCustomPapers(loadCustomPapers().filter((p) => p.id !== id));
+      if (app.ui.papers.paper === customPaperKey(id)) {
+        app.ui.papers.paper = firstPaperId(app.ui.papers.subjectId);
+        app.ui.papers.attempt = null;
+      }
+      app.render();
+      app.toast('Imported paper deleted.', 'info');
+      return true;
+    }
+    case 'open-paper-import': {
+      app.ui.papers.importDraft = blankImportDraft(app.ui.papers.subjectId || 'chemistry');
+      app.ui.papers.importError = '';
+      app.ui.papers.importFileError = '';
+      app.ui.papers.importBusy = false;
+      app.ui.modal = 'paper-import';
+      app.render();
+      return true;
+    }
+    case 'paper-import-pick':
+      (document.getElementById('paper-import-file') as HTMLInputElement | null)?.click();
+      return true;
+    case 'paper-import-parse': {
+      const rawEl = document.getElementById('paper-import-raw') as HTMLTextAreaElement | null;
+      const raw = rawEl?.value ?? app.ui.papers.importDraft?.rawText ?? '';
+      const draft = app.ui.papers.importDraft || blankImportDraft(app.ui.papers.subjectId || 'chemistry');
+      const parsed = parsePaperText(raw, draft.subjectId);
+      if (draft.title) parsed.title = draft.title;
+      if (draft.board) parsed.board = draft.board;
+      if (draft.sourceUrl) parsed.sourceUrl = draft.sourceUrl;
+      app.ui.papers.importDraft = parsed;
+      app.ui.papers.importFileError = '';
+      app.render();
+      return true;
+    }
+    case 'paper-import-add-question': {
+      const draft = app.ui.papers.importDraft;
+      if (!draft) return true;
+      draft.questions.push(blankDraftQuestion(draft.questions.length));
+      app.render();
+      return true;
+    }
+    case 'paper-import-remove-question': {
+      const draft = app.ui.papers.importDraft;
+      const index = Number(ds.index);
+      if (!draft || !Number.isFinite(index)) return true;
+      draft.questions.splice(index, 1);
+      app.render();
+      return true;
+    }
+    case 'paper-import-example': {
+      const raw = `AQA GCSE History · Example imported paper\n\n1. Describe one way the Treaty of Versailles limited Germany's military. [2 marks]\n\n2. Explain why the Weimar Republic faced opposition from 1919 to 1923. [8 marks]\n\n3. 'The main reason for the Nazi rise to power was the Great Depression.' How far do you agree? Write an essay. [16 marks]\n\nMark scheme\nQuestion 1\n- Germany's army was limited to 100,000 men (1 mark)\n- Conscription was banned and the navy was restricted (1 mark)\nQuestion 2\n- The 'stab in the back' myth blamed the new government for defeat (1 mark)\n- The Treaty of Versailles was seen as a humiliating diktat (1 mark)\n- The Spartacist uprising and Freikorps showed weakness (1 mark)\n- Hyperinflation in 1923 destroyed savings and trust (1 mark)\n- Political violence and assassinations undermined the Republic (1 mark)\n- The voting system and Article 48 created instability (1 mark)\n- Proportional representation produced weak coalitions (1 mark)\nQuestion 3\n- Clear judgement on how far the Depression mattered (4 marks)\n- Explains the Depression's impact: unemployment, Nazi votes, propaganda (4 marks)\n- Explains other causes: Treaty resentment, Weimar weakness, Hitler's leadership (4 marks)\n- Sustained argument with precise evidence and a justified conclusion (4 marks)`;
+      const parsed = parsePaperText(raw, app.ui.papers.subjectId || 'history', 'example.txt');
+      parsed.title = 'Weimar and Nazi Germany · Example';
+      parsed.subjectId = 'history';
+      parsed.board = 'AQA';
+      parsed.year = '2024';
+      app.ui.papers.importDraft = parsed;
+      app.render();
+      return true;
+    }
+
+    // ---------------- Cover & Check ----------------
+    case 'ko-cover': {
+      const entry = KNOWLEDGE.find((e) => e.id === id);
+      if (!entry) return true;
+      app.ui.cover = {
+        entryId: entry.id,
+        subjectId: entry.subjectId,
+        phase: 'recall',
+        written: '',
+        checked: {},
+        revealed: false,
+        startedAt: Date.now(),
+        timed: false,
+        endsAt: null,
+      };
+      app.render();
+      return true;
+    }
+    case 'cover-timer': {
+      const c = app.ui.cover;
+      if (!c) return true;
+      c.timed = !c.timed;
+      c.endsAt = c.timed ? Date.now() + 120000 : null;
+      if (c.timed && c.phase === 'recall') c.startedAt = Date.now();
+      app.render();
+      return true;
+    }
+    case 'cover-reveal': {
+      const c = app.ui.cover;
+      if (!c) return true;
+      c.phase = 'check';
+      c.revealed = true;
+      c.endsAt = null;
+      app.render();
+      return true;
+    }
+    case 'cover-finish': {
+      coverRecordFromState(app);
+      app.render();
+      return true;
+    }
+    case 'cover-restart': {
+      const c = app.ui.cover;
+      if (!c) return true;
+      c.phase = 'recall';
+      c.written = '';
+      c.checked = {};
+      c.revealed = false;
+      c.startedAt = Date.now();
+      c.timed = false;
+      c.endsAt = null;
+      c.result = undefined;
+      app.render();
+      return true;
+    }
+    case 'cover-close':
+      app.ui.cover = null;
+      app.render();
+      return true;
+
+    // ---------------- Progress, mistakes, mocks and planner ----------------
+    case 'progress-tab':
+      app.ui.progress.tab = (ds.tab as typeof app.ui.progress.tab) || 'overview';
+      app.render();
+      return true;
+    case 'progress-subject':
+      app.ui.progress.subjectId = id || 'all';
+      app.render();
+      return true;
+    case 'mistake-filter':
+      app.ui.progress.mistakeFilter = (ds.filter as typeof app.ui.progress.mistakeFilter) || 'open';
+      app.render();
+      return true;
+    case 'mistake-form-toggle':
+      app.ui.progress.showMistakeForm = !app.ui.progress.showMistakeForm;
+      app.render();
+      return true;
+    case 'mistake-resolve': {
+      const list = loadMistakes();
+      const item = list.find((m) => m.id === id);
+      if (!item) return true;
+      item.resolved = !item.resolved;
+      if (!item.resolved) { item.stage = 0; item.dueAt = Date.now() + 86400000; }
+      saveMistakes(list);
+      app.render();
+      app.toast(item.resolved ? 'Marked as resolved.' : 'Moved back to open mistakes.', 'success');
+      return true;
+    }
+    case 'mistake-delete': {
+      saveMistakes(loadMistakes().filter((m) => m.id !== id));
+      app.render();
+      app.toast('Mistake removed.', 'info');
+      return true;
+    }
+    case 'mistake-retry': {
+      const item = loadMistakes().find((m) => m.id === id);
+      if (!item) return true;
+      if (!item.questionId || !findQuestion(item.questionId)) {
+        app.toast('This mistake is from a manual entry. Retry it on paper, then mark it resolved.', 'info');
+        return true;
+      }
+      app.ui.papers.subjectId = item.subjectId;
+      const q = findQuestion(item.questionId)!;
+      app.ui.papers.paper = q.paper;
+      app.ui.papers.topic = 'all';
+      go(app, 'papers');
+      startAttempt(app, [item.questionId], { kind: 'retry', title: `Retry · ${item.topic}` });
+      return true;
+    }
+    case 'mock-form-toggle':
+      app.ui.progress.showMockForm = !app.ui.progress.showMockForm;
+      app.render();
+      return true;
+    case 'mock-delete':
+      saveMocks(loadMocks().filter((m) => m.id !== id));
+      app.render();
+      app.toast('Mock removed.', 'info');
+      return true;
+    case 'mock-practise': {
+      const mock = loadMocks().find((m) => m.id === id);
+      if (!mock) return true;
+      app.ui.papers.subjectId = mock.subjectId;
+      app.ui.papers.paper = firstPaperId(mock.subjectId);
+      app.ui.papers.topic = 'all';
+      app.ui.papers.view = 'library';
+      go(app, 'papers');
+      return true;
+    }
+    case 'plan-form-toggle':
+      app.ui.progress.showPlanForm = !app.ui.progress.showPlanForm;
+      app.render();
+      return true;
+    case 'plan-delete':
+      saveExamPlan(loadExamPlan().filter((e) => e.id !== id));
+      app.render();
+      app.toast('Exam removed from your plan.', 'info');
+      return true;
+    case 'plan-practise': {
+      const entry = loadExamPlan().find((e) => e.id === id);
+      if (!entry) return true;
+      app.ui.papers.subjectId = entry.subjectId;
+      app.ui.papers.paper = firstPaperId(entry.subjectId);
+      app.ui.papers.topic = 'all';
+      app.ui.papers.view = 'library';
+      go(app, 'papers');
+      return true;
+    }
+
+    // ---------------- Theme, help, notices and course preferences ----------------
+    case 'theme-set': {
+      const theme = ds.theme as 'light' | 'dark' | 'contrast';
+      if (theme !== 'light' && theme !== 'dark' && theme !== 'contrast') return true;
+      const prefs = loadPrefs();
+      savePrefs({ ...prefs, theme });
+      applyTheme({ ...prefs, theme });
+      app.render();
+      return true;
+    }
+    case 'accent-set': {
+      const accent = ds.accent as 'pine' | 'cobalt' | 'plum';
+      if (accent !== 'pine' && accent !== 'cobalt' && accent !== 'plum') return true;
+      savePrefs({ ...loadPrefs(), accent });
+      app.render();
+      return true;
+    }
+    case 'open-help':
+      app.ui.helpTopic = ds.topic || 'start';
+      app.ui.modal = 'help';
+      app.render();
+      return true;
+    case 'help-topic':
+      app.ui.helpTopic = ds.topic || 'start';
+      app.render();
+      return true;
+    case 'notice-dismiss':
+      dismissNotice(id);
+      app.render();
+      return true;
+    case 'markdown-help-toggle':
+      app.ui.notes.showMarkdownHelp = !app.ui.notes.showMarkdownHelp;
       app.render();
       return true;
 
@@ -1029,7 +1976,49 @@ export function handleStudyInput(app: App, el: HTMLInputElement | HTMLTextAreaEl
     return true;
   }
   if (kind === 'paper-answer') {
-    app.ui.papers.answer = el.value;
+    const attempt = app.ui.papers.attempt;
+    if (!attempt) return true;
+    const qid = el.dataset.id || attempt.ids[attempt.index];
+    if (qid) {
+      attempt.answers[qid] = el.value;
+      app.ui.papers.answer = el.value;
+      saveActiveAttempt(attempt);
+      const wc = document.querySelector('[data-paper-wordcount]');
+      if (wc) {
+        const words = el.value.trim() ? el.value.trim().split(/\s+/).length : 0;
+        wc.textContent = `${words} word${words === 1 ? '' : 's'}`;
+      }
+    }
+    return true;
+  }
+  if (kind === 'paper-coach-input') {
+    app.ui.papers.coachInput = el.value;
+    return true;
+  }
+  if (kind === 'paper-import-meta') {
+    const draft = app.ui.papers.importDraft;
+    const field = el.dataset.field as 'title' | 'board' | 'year' | 'sourceUrl' | undefined;
+    if (draft && field) draft[field] = el.value;
+    return true;
+  }
+  if (kind === 'paper-import-raw') {
+    if (app.ui.papers.importDraft) app.ui.papers.importDraft.rawText = el.value;
+    return true;
+  }
+  if (kind === 'paper-import-q') {
+    const draft = app.ui.papers.importDraft;
+    const index = Number(el.dataset.index);
+    const field = el.dataset.field as 'question' | 'scheme' | 'pairs' | 'guidance' | 'marks' | 'type' | undefined;
+    const item = draft && Number.isFinite(index) ? draft.questions[index] : undefined;
+    if (item && field) {
+      if (field === 'marks') item.marks = Math.max(1, Number(el.value) || 1);
+      else if (field === 'type') item.type = el.value as PaperQuestion['type'];
+      else item[field] = el.value;
+    }
+    return true;
+  }
+  if (kind === 'cover-written') {
+    if (app.ui.cover) app.ui.cover.written = el.value;
     return true;
   }
   if (kind === 'note-block') {
@@ -1064,6 +2053,69 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
   if (kind === 'papers-topic') {
     app.ui.papers.topic = el.value || 'all';
     app.ui.papers.openId = null;
+    app.ui.papers.view = 'library';
+    app.ui.papers.attempt = null;
+    app.render();
+    return true;
+  }
+  if (el.id === 'paper-import-file') {
+    void handlePaperImportFile(app, el as HTMLInputElement);
+    return true;
+  }
+  if (kind === 'paper-import-subject') {
+    if (app.ui.papers.importDraft) app.ui.papers.importDraft.subjectId = el.value || 'chemistry';
+    return true;
+  }
+  if (kind === 'paper-import-q') {
+    const draft = app.ui.papers.importDraft;
+    const index = Number(el.dataset.index);
+    const field = el.dataset.field as 'type' | 'marks' | undefined;
+    const item = draft && Number.isFinite(index) ? draft.questions[index] : undefined;
+    if (item && field) {
+      if (field === 'marks') item.marks = Math.max(1, Number(el.value) || 1);
+      else item.type = el.value as typeof item.type;
+    }
+    return true;
+  }
+  if (kind === 'paper-point') {
+    const attempt = app.ui.papers.attempt;
+    const q = attempt ? currentQuestion(attempt) : undefined;
+    const index = Number(el.dataset.index);
+    if (!attempt || !q || !Number.isFinite(index)) return true;
+    const input = el as HTMLInputElement;
+    attempt.points[q.id] = attempt.points[q.id] || {};
+    attempt.points[q.id][index] = input.checked;
+    const marksBefore = checkedPoints(attempt, q);
+    const awards = { ...(attempt.awards?.[q.id] || {}) };
+    q.markScheme.forEach((p, i) => {
+      if (typeof awards[i] !== 'number') awards[i] = marksBefore[i] ? p.mark : 0;
+    });
+    awards[index] = input.checked ? (q.markScheme[index]?.mark || 0) : 0;
+    attempt.awards = { ...(attempt.awards || {}), [q.id]: awards };
+    syncLegacyMarks(attempt, q);
+    saveActiveAttempt(attempt);
+    app.render();
+    return true;
+  }
+  if (kind === 'paper-match') {
+    const attempt = app.ui.papers.attempt;
+    const q = attempt ? currentQuestion(attempt) : undefined;
+    const left = Number(el.dataset.left);
+    if (!attempt || !q || !Number.isFinite(left)) return true;
+    attempt.matches[q.id] = attempt.matches[q.id] || {};
+    const right = Number(el.value);
+    if (Number.isFinite(right)) attempt.matches[q.id][left] = right;
+    else delete attempt.matches[q.id][left];
+    saveActiveAttempt(attempt);
+    return true;
+  }
+  if (kind === 'cover-check') {
+    const c = app.ui.cover;
+    const index = Number(el.dataset.index);
+    if (!c || !Number.isFinite(index)) return true;
+    const input = el as HTMLInputElement;
+    if (input.checked) c.checked[index] = 'got';
+    else delete c.checked[index];
     app.render();
     return true;
   }
@@ -1081,6 +2133,96 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
 
 /** Form submit events. Returns true when handled. */
 export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<boolean> {
+  if (form.dataset.form === 'profile-prefs') {
+    return saveProfilePrefsFromForm(app, form);
+  }
+  if (form.dataset.form === 'paper-import') {
+    const draft = parseDraftForm(form, app.ui.papers.importDraft);
+    saveCustomDraft(app, draft);
+    return true;
+  }
+  if (form.dataset.form === 'mistake-add') {
+    const data = new FormData(form);
+    const question = String(data.get('question') || '').trim();
+    if (!question) {
+      app.toast('Write the question or topic you got wrong.', 'error');
+      return true;
+    }
+    const subjectId = String(data.get('subjectId') || app.ui.progress.subjectId || subjectIds(app.ws.profile)[0] || 'mathematics');
+    const item: MistakeItem = {
+      id: newId('mistake'),
+      subjectId: subjectId === 'all' ? subjectIds(app.ws.profile)[0] || 'mathematics' : subjectId,
+      question,
+      topic: String(data.get('topic') || 'General').trim() || 'General',
+      marks: Math.max(1, Number(data.get('marks') || 1) || 1),
+      missedPoints: String(data.get('scheme') || '').split('\n').map((s) => s.trim()).filter(Boolean),
+      answer: '',
+      reason: (String(data.get('reason') || 'knowledge') as MistakeReason),
+      createdAt: Date.now(),
+      dueAt: Date.now(),
+      stage: 0,
+      attempts: 0,
+      resolved: false,
+      source: 'manual',
+    };
+    const list = loadMistakes();
+    list.unshift(item);
+    saveMistakes(list);
+    app.ui.progress.mistakeDraft = { question: '', subjectId: '', topic: '', marks: '2', reason: 'knowledge', scheme: '' };
+    app.ui.progress.showMistakeForm = false;
+    app.ui.progress.mistakeFilter = 'open';
+    app.render();
+    app.toast('Added to your mistake bank.', 'success');
+    return true;
+  }
+  if (form.dataset.form === 'mock-add') {
+    const data = new FormData(form);
+    const subjectId = String(data.get('subjectId') || '');
+    const title = String(data.get('title') || '').trim();
+    const date = String(data.get('date') || '');
+    const score = Number(data.get('score'));
+    const total = Number(data.get('total'));
+    if (!subjectId || !title || !Number.isFinite(score) || !Number.isFinite(total) || total <= 0 || score < 0 || score > total) {
+      app.toast('Add a subject, title and a score out of a positive total.', 'error');
+      return true;
+    }
+    const rows = normalizeMockRows(String(data.get('rowsText') || ''));
+    const record: MockRecord = { id: newId('mock'), subjectId, title, date: date || new Date().toISOString().slice(0, 10), score, total, rows, createdAt: Date.now() };
+    const list = loadMocks();
+    list.unshift(record);
+    saveMocks(list);
+    app.ui.progress.mockDraft = { subjectId: '', title: '', date: new Date().toISOString().slice(0, 10), score: '', total: '', rowsText: '' };
+    app.ui.progress.showMockForm = false;
+    app.render();
+    app.toast('Mock analysis saved.', 'success');
+    return true;
+  }
+  if (form.dataset.form === 'plan-add') {
+    const data = new FormData(form);
+    const subjectId = String(data.get('subjectId') || '');
+    const date = String(data.get('date') || '');
+    if (!subjectId || !date) {
+      app.toast('Choose a subject and an exam date.', 'error');
+      return true;
+    }
+    const catalogSubject = app.catalog.find((s) => s.id === subjectId);
+    const entry: ExamEntry = {
+      id: newId('exam'),
+      subjectId,
+      title: String(data.get('title') || '').trim() || catalogSubject?.name || 'Exam',
+      paper: String(data.get('paper') || '').trim(),
+      date,
+    };
+    const list = loadExamPlan();
+    list.push(entry);
+    list.sort((a, b) => a.date.localeCompare(b.date));
+    saveExamPlan(list);
+    app.ui.progress.planDraft = { subjectId: '', title: '', paper: '', date: '' };
+    app.ui.progress.showPlanForm = false;
+    app.render();
+    app.toast('Exam added to your plan.', 'success');
+    return true;
+  }
   if (form.dataset.form === 'revision-plan') {
     const data = new FormData(form);
     const subjects = data.getAll('subjects').filter((v): v is string => typeof v === 'string' && v.length > 0);
@@ -1220,11 +2362,37 @@ export function completeFocusBlock(app: App): { nextMode: PomodoroMode; message:
 /** Keep paper-attempt timers ticking even when the Pomodoro timer is idle. */
 export function updatePaperTimer(app: App): void {
   const onPapers = app.ui.route === 'papers' || (app.ui.route === 'subject' && app.ui.subjectPage.tab === 'papers');
-  if (!onPapers || app.ui.modal) return;
+  if (!onPapers || app.ui.modal || app.ui.cover) return;
   const attempt = app.ui.papers.attempt;
-  if (!attempt || attempt.revealed || attempt.index >= attempt.ids.length) return;
-  const el = document.querySelector('[data-paper-elapsed]');
-  if (!el) return;
-  const secs = Math.max(0, Math.floor((Date.now() - attempt.startedAt) / 1000));
-  el.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  if (!attempt || attempt.finished || attempt.paused) return;
+  const elapsedEl = document.querySelector('[data-paper-elapsed]');
+  if (elapsedEl) {
+    const secs = Math.max(0, Math.floor((Date.now() - (attempt.questionStartedAt || Date.now())) / 1000));
+    elapsedEl.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  }
+  if (attempt.countdown && attempt.timerDeadline) {
+    const remaining = Math.max(0, Math.ceil((attempt.timerDeadline - Date.now()) / 1000));
+    attempt.remainingSec = remaining;
+    const countEl = document.querySelector('[data-paper-countdown]');
+    if (countEl) countEl.textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+    if (remaining <= 0) {
+      finalizeAttempt(app, { timeUp: true });
+      app.render();
+    }
+  }
+}
+
+/** Tick the optional two-minute Cover & Check timer; reveals the organiser when time is up. */
+export function updateCoverTimer(app: App): void {
+  const c = app.ui.cover;
+  if (!c || !c.timed || c.phase !== 'recall' || !c.endsAt) return;
+  const remaining = Math.max(0, Math.ceil((c.endsAt - Date.now()) / 1000));
+  const el = document.querySelector('[data-cover-timer]');
+  if (el) el.textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+  if (remaining <= 0) {
+    c.phase = 'check';
+    c.revealed = true;
+    c.endsAt = null;
+    app.render();
+  }
 }

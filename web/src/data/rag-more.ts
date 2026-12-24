@@ -438,6 +438,30 @@ export const RAG_SUBJECTS_MORE: RagSubjectSeed[] = [
               { id: 'eng-lit-cc-06', title: 'Victorian context: Malthus, industrial London and Christmas' },
             ],
           },
+          {
+            id: 'eng-lit-jekyll',
+            title: 'The Strange Case of Dr Jekyll and Mr Hyde',
+            subtopics: [
+              { id: 'eng-lit-jh-01', title: 'Duality and the divided self' },
+              { id: 'eng-lit-jh-02', title: 'Reputation and Victorian respectability' },
+              { id: 'eng-lit-jh-03', title: 'Science, experimentation and the limits of knowledge' },
+              { id: 'eng-lit-jh-04', title: 'Good versus evil: Hyde as Jekyll\'s hidden side' },
+              { id: 'eng-lit-jh-05', title: 'Stevenson\'s methods: narration, mystery and setting' },
+              { id: 'eng-lit-jh-06', title: 'Victorian context: Darwin, reputation and the double life' },
+            ],
+          },
+          {
+            id: 'eng-lit-romeo',
+            title: 'Romeo and Juliet',
+            subtopics: [
+              { id: 'eng-lit-rj-01', title: 'Love and desire: the lovers against the feud' },
+              { id: 'eng-lit-rj-02', title: 'Conflict, family honour and violence' },
+              { id: 'eng-lit-rj-03', title: 'Fate, fortune and the stars' },
+              { id: 'eng-lit-rj-04', title: 'Youth, patriarchy and arranged marriage' },
+              { id: 'eng-lit-rj-05', title: 'Shakespeare\'s methods: sonnet form, imagery, dramatic irony and structure' },
+              { id: 'eng-lit-rj-06', title: 'Elizabethan context: honour, marriage and fate' },
+            ],
+          },
         ],
       },
       {

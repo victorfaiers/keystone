@@ -71,6 +71,18 @@ export interface PaperQuestion {
   question: string;
   markScheme: MarkPoint[];
   guidance?: string;
+  /** Optional interaction: typed answer, matching pairs or extended essay. */
+  interaction?: 'text' | 'matching' | 'essay';
+  /** Left/right pairs for a matching (connect-lines) question. */
+  pairs?: { left: string; right: string }[];
+  /** Source text printed with an extract question. */
+  sourceText?: string;
+  /** Original source / paper label for imported questions. */
+  sourceLabel?: string;
+  /** Suggested time in minutes. */
+  minutes?: number;
+  /** True when the student imported this question. */
+  custom?: boolean;
 }
 
 /** Where to find official past papers for a subject. */

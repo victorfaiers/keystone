@@ -11,6 +11,7 @@ use keystone_core::{
     RagInput, SyncRecord, TaskInput, VaultFile, Workspace,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 
 fn envelope_ok(ws: Option<&Workspace>, data: Value) -> String {
@@ -94,6 +95,18 @@ impl Engine {
                 let goal = args.get("goal").and_then(|v| v.as_u64()).ok_or("Missing goal.")? as u32;
                 self.ws.set_daily_goal(goal, now)?;
                 Ok((json!({ "goal": goal.clamp(5, 200) }), true))
+            }
+            "set_profile_prefs" => {
+                let boards: BTreeMap<String, String> = match args.get("exam_boards") {
+                    Some(v) => parse_value(Some(v), "exam boards")?,
+                    None => BTreeMap::new(),
+                };
+                let texts: Vec<String> = match args.get("set_texts") {
+                    Some(v) => parse_value(Some(v), "set texts")?,
+                    None => Vec::new(),
+                };
+                let profile = self.ws.set_profile_prefs(boards, texts, now)?;
+                Ok((json!({ "profile": profile }), true))
             }
             "get_state" => Ok((json!(null), false)),
             "upsert_deck" => {

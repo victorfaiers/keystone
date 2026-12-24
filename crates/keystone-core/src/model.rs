@@ -134,6 +134,12 @@ pub struct Profile {
     pub english_lit: bool,
     pub options: Vec<String>,
     pub daily_goal: u32,
+    /// Preferred exam board by subject id (for example AQA, Edexcel, OCR).
+    #[serde(default)]
+    pub exam_boards: BTreeMap<String, String>,
+    /// English Literature set texts the student is studying.
+    #[serde(default)]
+    pub set_texts: Vec<String>,
     pub created_at: u64,
     pub rev: Rev,
     #[serde(default)]
@@ -164,6 +170,10 @@ pub struct OnboardingInput {
     pub english_lit: bool,
     pub options: Vec<String>,
     pub daily_goal: Option<u32>,
+    #[serde(default)]
+    pub exam_boards: BTreeMap<String, String>,
+    #[serde(default)]
+    pub set_texts: Vec<String>,
 }
 
 impl Profile {
@@ -785,6 +795,30 @@ impl Workspace {
         }
         let existing_goal = self.profile.as_ref().map(|p| p.daily_goal).unwrap_or(20);
         let daily_goal = input.daily_goal.unwrap_or(existing_goal).clamp(5, 200);
+        let mut exam_boards: BTreeMap<String, String> = BTreeMap::new();
+        for (subject, board) in &input.exam_boards {
+            let key = subject.trim();
+            let value = board.trim();
+            if key.is_empty() || value.is_empty() || key.len() > 48 || value.len() > 32 {
+                continue;
+            }
+            if exam_boards.len() < 20 {
+                exam_boards.insert(key.to_string(), value.to_string());
+            }
+        }
+        let mut set_texts: Vec<String> = Vec::new();
+        for raw in &input.set_texts {
+            let text = raw.trim();
+            if text.is_empty() || text.len() > 80 {
+                continue;
+            }
+            if !set_texts.iter().any(|t| t == text) {
+                set_texts.push(text.to_string());
+            }
+            if set_texts.len() >= 12 {
+                break;
+            }
+        }
         Ok(OnboardingInput {
             name: if name.is_empty() { "Student".into() } else { name.to_string() },
             year_group,
@@ -795,6 +829,8 @@ impl Workspace {
             english_lit: input.english_lit,
             options,
             daily_goal: Some(daily_goal),
+            exam_boards,
+            set_texts,
         })
     }
 
@@ -803,6 +839,17 @@ impl Workspace {
         let clean = self.clean_onboarding(input)?;
         let rev = self.tick(now_ms);
         let created_at = self.profile.as_ref().map(|p| p.created_at).unwrap_or(now_ms);
+        let previous = self.profile.clone();
+        let exam_boards = if clean.exam_boards.is_empty() {
+            previous.as_ref().map(|p| p.exam_boards.clone()).unwrap_or_default()
+        } else {
+            clean.exam_boards.clone()
+        };
+        let set_texts = if clean.set_texts.is_empty() {
+            previous.as_ref().map(|p| p.set_texts.clone()).unwrap_or_default()
+        } else {
+            clean.set_texts.clone()
+        };
         let profile = Profile {
             id: "profile".into(),
             name: clean.name.clone(),
@@ -814,6 +861,8 @@ impl Workspace {
             english_lit: clean.english_lit,
             options: clean.options.clone(),
             daily_goal: clean.daily_goal.unwrap_or(20),
+            exam_boards,
+            set_texts,
             created_at,
             rev,
             deleted: false,
@@ -830,6 +879,40 @@ impl Workspace {
         profile.daily_goal = goal;
         profile.rev = rev;
         Ok(())
+    }
+
+    /// Save exam-board preferences and English set texts on the profile.
+    pub fn set_profile_prefs(&mut self, boards: BTreeMap<String, String>, set_texts: Vec<String>, now_ms: u64) -> Result<Profile, String> {
+        let rev = self.tick(now_ms);
+        let profile = self.profile.as_mut().ok_or("Set up your profile first.")?;
+        let mut clean_boards: BTreeMap<String, String> = BTreeMap::new();
+        for (subject, board) in boards {
+            let key = subject.trim();
+            let value = board.trim();
+            if key.is_empty() || value.is_empty() || key.len() > 48 || value.len() > 32 {
+                continue;
+            }
+            if clean_boards.len() < 20 {
+                clean_boards.insert(key.to_string(), value.to_string());
+            }
+        }
+        let mut clean_texts: Vec<String> = Vec::new();
+        for raw in set_texts {
+            let text = raw.trim();
+            if text.is_empty() || text.len() > 80 {
+                continue;
+            }
+            if !clean_texts.iter().any(|t| t == text) {
+                clean_texts.push(text.to_string());
+            }
+            if clean_texts.len() >= 12 {
+                break;
+            }
+        }
+        profile.exam_boards = clean_boards;
+        profile.set_texts = clean_texts;
+        profile.rev = rev;
+        Ok(profile.clone())
     }
 
     fn ensure_subject_material(&mut self, now_ms: u64) {
@@ -1625,6 +1708,8 @@ mod tests {
             english_lit: true,
             options: vec!["history".into(), "cambridge-national-it".into(), "geography".into()],
             daily_goal: Some(20),
+            exam_boards: BTreeMap::new(),
+            set_texts: Vec::new(),
         }
     }
 

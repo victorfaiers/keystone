@@ -231,16 +231,35 @@ export function renderNoteEditorPanel(app: App, showDraft = true): string {
     <div class="ve-bar">
       <div class="seg-tabs mini md-mode-switch" role="tablist" aria-label="Editor mode">
         <button type="button" class="seg-tab ${mode === 'live' ? 'is-active' : ''}" data-action="note-mode" data-mode="live" role="tab" aria-selected="${mode === 'live'}">Live</button>
+        <button type="button" class="seg-tab ${mode === 'split' ? 'is-active' : ''}" data-action="note-mode" data-mode="split" role="tab" aria-selected="${mode === 'split'}">Split</button>
         <button type="button" class="seg-tab ${mode === 'source' ? 'is-active' : ''}" data-action="note-mode" data-mode="source" role="tab" aria-selected="${mode === 'source'}">Markdown</button>
       </div>
       <div class="note-toolbar" role="toolbar" aria-label="Formatting">
         ${FORMAT_BUTTONS.map((b) => `<button type="button" class="fmt-btn fmt-${b.tool}" data-action="note-format" data-tool="${b.tool}" title="${esc(b.title)}" aria-label="${esc(b.title)}">${esc(b.label)}</button>`).join('')}
+        <button type="button" class="fmt-btn fmt-help ${app.ui.notes.showMarkdownHelp ? 'is-active' : ''}" data-action="markdown-help-toggle" title="Markdown help" aria-label="Markdown help" aria-expanded="${app.ui.notes.showMarkdownHelp}">?</button>
       </div>
     </div>
+    ${app.ui.notes.showMarkdownHelp ? `<div class="md-help-panel">
+      <div><strong>Markdown basics</strong><span><code># Heading</code> · <code>## Section</code> · <code>**bold**</code> · <code>*italic*</code> · <code>- list</code> · <code>- [ ] task</code> · <code>&gt; quote</code> · <code>[[Note title]]</code> · <code>#tag</code> · <code>[label](url)</code></span></div>
+      <button type="button" class="link-btn small" data-action="open-help" data-topic="markdown">Full guide</button>
+    </div>` : ''}
     ${mode === 'live'
       ? `<div class="md-live" id="note-live">${renderNoteLiveBodyHtml(app)}</div>`
-      : `<div class="md-source"><textarea id="note-body-input" class="note-source-input" data-note-field="body" spellcheck="true" placeholder="Write Markdown here…" aria-label="Note Markdown">${esc(draft.body)}</textarea></div>`}
+      : mode === 'split'
+        ? `<div class="md-split">
+            <div class="md-source"><textarea id="note-body-input" class="note-source-input" data-note-field="body" spellcheck="true" placeholder="Write Markdown here…" aria-label="Note Markdown">${esc(draft.body)}</textarea></div>
+            <div class="md-split-preview" id="note-preview" aria-label="Preview">${renderMarkdown(draft.body, knownTitles)}</div>
+          </div>`
+        : `<div class="md-source"><textarea id="note-body-input" class="note-source-input" data-note-field="body" spellcheck="true" placeholder="Write Markdown here…" aria-label="Note Markdown">${esc(draft.body)}</textarea></div>`}
+    ${renderNoteLinks(app)}
   </section>`;
+}
+
+function renderNoteLinks(app: App): string {
+  const links = app.ui.noteLinks;
+  if (!links || (links.outgoing.length === 0 && links.backlinks.length === 0)) return '';
+  const row = (label: string, items: typeof links.outgoing) => items.length === 0 ? '' : `<div class="note-links-row"><span class="note-links-label">${icon(label === 'Links from this note' ? 'link-2' : 'arrow-down')} ${esc(label)}</span><div class="note-links-list">${items.map((ref) => `<button type="button" class="note-link-chip ${ref.exists ? '' : 'is-missing'}" data-action="open-wikilink" data-title="${esc(ref.title)}">${esc(ref.title)}</button>`).join('')}</div></div>`;
+  return `<div class="note-links-panel">${row('Links from this note', links.outgoing)}${row('Backlinks', links.backlinks)}</div>`;
 }
 
 // ----------------------------- vault view -----------------------------
@@ -295,7 +314,7 @@ export function renderNotes(app: App): string {
     <header class="vault-head">
       <div class="vault-head-title">
         <span class="vault-head-icon">${icon('notebook-pen')}</span>
-        <div><h1 class="view-title">Vault</h1><p class="view-sub">Obsidian-ready Markdown notes by subject.</p></div>
+        <div><h1 class="view-title">Vault</h1><p class="view-sub">Markdown notes, linked and ready for Obsidian.</p></div>
       </div>
       <div class="head-actions">
         ${vaultBadge}

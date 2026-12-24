@@ -242,15 +242,15 @@ export function renderOnboarding(app: App): string {
         <span class="brand-text"><strong>Keystone</strong><small>GCSE STUDY DESK</small></span>
       </div>
       <div class="ob-brand-copy">
-        <p class="ob-quote">“Revise less frantically.<br/><em>Remember more.</em>”</p>
-        <p class="ob-brand-sub">One calm workspace for every subject, every device and every exam.</p>
+        <p class="ob-quote">Everything for GCSE,<br/>in one place.</p>
+        <p class="ob-brand-sub">Revision, flashcards, exam practice and notes.</p>
       </div>
       <ul class="ob-features">
-        <li><span>${icon('brain-circuit')}</span><div><strong>Recall that adapts</strong><small>Spaced repetition schedules every card for you.</small></div></li>
-        <li><span>${icon('notebook-tabs')}</span><div><strong>Notes that sync with Obsidian</strong><small>Plain Markdown with wikilinks you can take anywhere.</small></div></li>
-        <li><span>${icon('shield-check')}</span><div><strong>Yours, on every device</strong><small>One account with cloud sync, offline files and encrypted device-to-device sync.</small></div></li>
+        <li><span>${icon('brain-circuit')}</span><div><strong>Flashcards that adapt</strong><small>Spaced repetition schedules each card for you.</small></div></li>
+        <li><span>${icon('clipboard-check')}</span><div><strong>Exam practice and mark schemes</strong><small>Full papers, quick sets and strict AI marking.</small></div></li>
+        <li><span>${icon('notebook-tabs')}</span><div><strong>Notes that sync with Obsidian</strong><small>Plain Markdown with wikilinks.</small></div></li>
       </ul>
-      <div class="ob-brand-foot">${icon('sparkles')} Built-in AI tutor · works offline first</div>
+      <div class="ob-brand-foot">${icon('sparkles')} Works offline. Sync when you want to.</div>
       <div class="ob-brand-orbit orbit-one"></div>
       <div class="ob-brand-orbit orbit-two"></div>
     </aside>

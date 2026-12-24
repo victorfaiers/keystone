@@ -255,7 +255,7 @@ export function restoreLocalBackup(id: string): Workspace {
  * Used when a student signs out on a shared computer, so the next student starts clean.
  */
 export function clearDeviceWorkspace(): void {
-  const drop = new Set<string>([STORAGE.state, STORAGE.sync, STORAGE.ui, STORAGE.touched, 'keystone.ai.v1', 'keystone.pending-restore.v1']);
+  const drop = new Set<string>([STORAGE.state, STORAGE.sync, STORAGE.ui, STORAGE.touched, 'keystone.ai.v1', 'keystone.pending-restore.v1', 'keystone.ui.prefs.v1', 'keystone.ui.notices.v1']);
   try {
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i);

@@ -325,11 +325,37 @@ export function matchSubjectId(title: string, catalog: { id: string; name: strin
 
 // ----------------------------- .ics parsing -----------------------------
 
+interface IcsZone {
+  mode: 'utc' | 'local' | 'zoned';
+  tzid?: string;
+}
+
+interface IcsWallTime {
+  y: number;
+  mo: number;
+  d: number;
+  h: number;
+  mi: number;
+  s: number;
+}
+
+interface IcsRule {
+  freq: 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
+  interval: number;
+  count: number;
+  until: number;
+  byday: string[];
+}
+
 interface RawIcsEvent {
   summary: string;
   location: string;
   start: Date;
   end: Date;
+  icsStart: string;
+  rrule: string;
+  exdates: number[];
+  zone: IcsZone;
 }
 
 function unfoldIcs(text: string): string[] {
@@ -355,30 +381,185 @@ function unescapeIcs(value: string): string {
     .trim();
 }
 
-function parseIcsDate(value: string): Date | null {
+function icsZone(value: string, params: string): IcsZone {
+  if (/Z$/i.test(value.trim())) return { mode: 'utc' };
+  const m = /TZID=(?:"([^"]+)"|([^;:]+))/i.exec(params || '');
+  const tzid = (m?.[1] || m?.[2] || '').trim();
+  return tzid ? { mode: 'zoned', tzid } : { mode: 'local' };
+}
+
+function icsWallTime(value: string): IcsWallTime | null {
   const v = value.trim();
-  let m = v.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/);
-  if (m) {
-    const y = Number(m[1]);
-    const mo = Number(m[2]);
-    const d = Number(m[3]);
-    const h = Number(m[4]);
-    const mi = Number(m[5]);
-    const s = Number(m[6]);
-    if (m[7] === 'Z') return new Date(Date.UTC(y, mo - 1, d, h, mi, s));
-    return new Date(y, mo - 1, d, h, mi, s);
+  const m = v.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?)?/);
+  if (!m) return null;
+  return {
+    y: Number(m[1]),
+    mo: Number(m[2]),
+    d: Number(m[3]),
+    h: Number(m[4] || 0),
+    mi: Number(m[5] || 0),
+    s: Number(m[6] || 0),
+  };
+}
+
+/** Convert a wall-clock time in an IANA time zone to the matching instant (handles DST). */
+function zonedTimeToDate(w: IcsWallTime, tzid: string): Date {
+  const guess = Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi, w.s);
+  try {
+    const fmt = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tzid,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const localAsUtc = (ms: number) => {
+      const o: Record<string, number> = {};
+      for (const p of fmt.formatToParts(new Date(ms))) {
+        if (p.type !== 'literal') o[p.type] = Number(p.value);
+      }
+      return Date.UTC(o.year, (o.month || 1) - 1, o.day || 1, o.hour || 0, o.minute || 0, o.second || 0);
+    };
+    const ts1 = guess - (localAsUtc(guess) - guess);
+    const ts2 = guess - (localAsUtc(ts1) - ts1);
+    return new Date(ts2);
+  } catch {
+    return new Date(w.y, w.mo - 1, w.d, w.h, w.mi, w.s);
   }
-  m = v.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(Z?)$/);
-  if (m) {
-    const y = Number(m[1]);
-    const mo = Number(m[2]);
-    const d = Number(m[3]);
-    const h = Number(m[4]);
-    const mi = Number(m[5]);
-    if (m[6] === 'Z') return new Date(Date.UTC(y, mo - 1, d, h, mi, 0));
-    return new Date(y, mo - 1, d, h, mi, 0);
+}
+
+function makeOccurrence(w: IcsWallTime, zone: IcsZone): Date {
+  if (zone.mode === 'utc') return new Date(Date.UTC(w.y, w.mo - 1, w.d, w.h, w.mi, w.s));
+  if (zone.mode === 'zoned' && zone.tzid) return zonedTimeToDate(w, zone.tzid);
+  return new Date(w.y, w.mo - 1, w.d, w.h, w.mi, w.s);
+}
+
+function parseIcsDate(value: string, params = ''): Date | null {
+  const w = icsWallTime(value);
+  if (!w || !/T\d{4}/.test(value)) return null;
+  const d = makeOccurrence(w, icsZone(value, params));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function parseIcsRule(value: string): IcsRule | null {
+  const parts: Record<string, string> = {};
+  for (const chunk of value.trim().split(';')) {
+    const eq = chunk.indexOf('=');
+    if (eq > 0) parts[chunk.slice(0, eq).toUpperCase()] = chunk.slice(eq + 1).trim();
   }
-  return null;
+  const freq = (parts.FREQ || '').toUpperCase();
+  if (!['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'].includes(freq)) return null;
+  let until = Number.POSITIVE_INFINITY;
+  if (parts.UNTIL) {
+    const u = icsWallTime(parts.UNTIL);
+    if (u) {
+      const isDateOnly = !/T\d{4}/.test(parts.UNTIL);
+      const endOfDay = isDateOnly ? { ...u, h: 23, mi: 59, s: 59 } : u;
+      const zone: IcsZone = /Z$/i.test(parts.UNTIL) ? { mode: 'utc' } : { mode: 'local' };
+      until = makeOccurrence(endOfDay, zone).getTime();
+    }
+  }
+  return {
+    freq: freq as IcsRule['freq'],
+    interval: Math.max(1, Math.min(52, Number(parts.INTERVAL) || 1)),
+    count: Math.max(0, Math.min(500, Number(parts.COUNT) || 0)),
+    until,
+    byday: (parts.BYDAY || '').toUpperCase().split(',').map((s) => s.trim()).filter(Boolean),
+  };
+}
+
+function addCivilDays(date: Date, days: number): Date {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + days, 12));
+}
+
+const ICS_WEEKDAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+
+/** Expand a recurring event inside the import window, keeping its wall-clock time across DST. */
+function expandIcsEvent(ev: RawIcsEvent, from: number, to: number): Date[] {
+  if (!ev.rrule) return [ev.start];
+  const rule = parseIcsRule(ev.rrule);
+  if (!rule) return [ev.start];
+  const wall = icsWallTime(ev.icsStart);
+  if (!wall) return [ev.start];
+  const startCivil = new Date(Date.UTC(wall.y, wall.mo - 1, wall.d, 12));
+  const startMs = ev.start.getTime();
+  const excluded = new Set(ev.exdates);
+  const out: Date[] = [];
+  let generated = 0;
+
+  const consider = (w: IcsWallTime): boolean => {
+    const dt = makeOccurrence(w, ev.zone).getTime();
+    if (dt > rule.until || dt > to) return false;
+    if (dt < startMs) return true;
+    if (rule.count && generated >= rule.count) return false;
+    generated += 1;
+    if (dt >= from && !excluded.has(dt) && out.length < 400) out.push(new Date(dt));
+    return true;
+  };
+
+  if (rule.freq === 'DAILY') {
+    for (let k = 0; k < 2000; k++) {
+      const c = addCivilDays(startCivil, k * rule.interval);
+      if (c.getTime() > to + 2 * DAY_MS) break;
+      if (!consider({ y: c.getUTCFullYear(), mo: c.getUTCMonth() + 1, d: c.getUTCDate(), h: wall.h, mi: wall.mi, s: wall.s })) break;
+    }
+  } else if (rule.freq === 'WEEKLY') {
+    const weekStart0 = addCivilDays(startCivil, -((startCivil.getUTCDay() + 6) % 7));
+    const wanted = rule.byday.length
+      ? rule.byday.map((code) => ICS_WEEKDAYS.indexOf(code.slice(-2))).filter((d) => d >= 0)
+      : [startCivil.getUTCDay()];
+    const ordered = Array.from(new Set(wanted)).sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
+    let stop = false;
+    for (let week = 0; week < 3000 && !stop; week++) {
+      const offsetDays = week * 7 * rule.interval;
+      const weekStart = addCivilDays(weekStart0, offsetDays);
+      if (weekStart.getTime() > to + 9 * DAY_MS) break;
+      for (const wd of ordered) {
+        const c = addCivilDays(weekStart, (wd + 6) % 7);
+        if (!consider({ y: c.getUTCFullYear(), mo: c.getUTCMonth() + 1, d: c.getUTCDate(), h: wall.h, mi: wall.mi, s: wall.s })) {
+          stop = true;
+          break;
+        }
+      }
+      if (out.length >= 400) break;
+    }
+  } else if (rule.freq === 'MONTHLY' || rule.freq === 'YEARLY') {
+    const step = rule.freq === 'MONTHLY' ? rule.interval : rule.interval * 12;
+    for (let k = 0; k < 600; k++) {
+      const monthIndex = wall.mo - 1 + k * step;
+      const y = wall.y + Math.floor(monthIndex / 12);
+      const mo = ((monthIndex % 12) + 12) % 12;
+      const first = new Date(Date.UTC(y, mo, 1, 12));
+      let day: number | null = null;
+      const byday = rule.byday[0] ? /^([+-]?\d+)?\s*(SU|MO|TU|WE|TH|FR|SA)$/.exec(rule.byday[0]) : null;
+      if (byday) {
+        const wd = ICS_WEEKDAYS.indexOf(byday[2]);
+        const nth = byday[1] ? Number(byday[1]) : 1;
+        const daysInMonth = new Date(Date.UTC(y, mo + 1, 0, 12)).getUTCDate();
+        const matches: number[] = [];
+        for (let d = 1; d <= daysInMonth; d++) {
+          if (new Date(Date.UTC(y, mo, d, 12)).getUTCDay() === wd) matches.push(d);
+        }
+        day = nth > 0 ? (matches[nth - 1] ?? null) : (matches[matches.length + nth] ?? null);
+      } else {
+        const daysInMonth = new Date(Date.UTC(y, mo + 1, 0, 12)).getUTCDate();
+        if (wall.d <= daysInMonth) day = wall.d;
+      }
+      if (first.getTime() > to + 32 * DAY_MS) break;
+      if (day === null) {
+        if (rule.freq === 'YEARLY') continue;
+        continue;
+      }
+      const c = new Date(Date.UTC(y, mo, day, 12));
+      if (!consider({ y, mo: mo + 1, d: day, h: wall.h, mi: wall.mi, s: wall.s })) break;
+      if (out.length >= 400) break;
+      void c;
+    }
+  }
+  return out;
 }
 
 function parseDuration(value: string): number {
@@ -392,10 +573,11 @@ function parseDuration(value: string): number {
   return (((weeks * 7 + days) * 24 + hours) * 60 + mins) * 60000 + secs * 1000;
 }
 
-function parseIcsRawEvents(text: string): { events: RawIcsEvent[]; total: number } {
+function parseIcsRawEvents(text: string): { events: RawIcsEvent[]; total: number; skipped: number } {
   const lines = unfoldIcs(text);
   const events: RawIcsEvent[] = [];
   let total = 0;
+  let skipped = 0;
   let cur: Record<string, { value: string; params: string }> | null = null;
   for (const line of lines) {
     if (line === 'BEGIN:VEVENT') {
@@ -406,11 +588,11 @@ function parseIcsRawEvents(text: string): { events: RawIcsEvent[]; total: number
       if (cur) {
         const startProp = cur.DTSTART;
         if (startProp && !/VALUE=DATE/i.test(startProp.params)) {
-          const start = parseIcsDate(startProp.value);
+          const start = parseIcsDate(startProp.value, startProp.params);
           if (start && !Number.isNaN(start.getTime())) {
             total += 1;
             let end: Date | null = null;
-            if (cur.DTEND && !/VALUE=DATE/i.test(cur.DTEND.params)) end = parseIcsDate(cur.DTEND.value);
+            if (cur.DTEND && !/VALUE=DATE/i.test(cur.DTEND.params)) end = parseIcsDate(cur.DTEND.value, cur.DTEND.params);
             if ((!end || Number.isNaN(end.getTime()) || end.getTime() <= start.getTime()) && cur.DURATION) {
               const ms = parseDuration(cur.DURATION.value);
               if (ms > 0) end = new Date(start.getTime() + ms);
@@ -420,11 +602,29 @@ function parseIcsRawEvents(text: string): { events: RawIcsEvent[]; total: number
             }
             const summary = unescapeIcs(cur.SUMMARY?.value || '');
             const location = unescapeIcs(cur.LOCATION?.value || '');
-            if (summary) events.push({ summary, location, start, end });
+            const zone = icsZone(startProp.value, startProp.params);
+            const exdates: number[] = [];
+            for (const raw of (cur.EXDATE?.value || '').split(',')) {
+              const d = parseIcsDate(raw.trim(), cur.EXDATE?.params || '');
+              if (d) exdates.push(d.getTime());
+            }
+            if (summary) {
+              events.push({
+                summary,
+                location,
+                start,
+                end,
+                icsStart: startProp.value,
+                rrule: cur.RRULE?.value || '',
+                exdates,
+                zone,
+              });
+            }
           }
         } else if (startProp) {
           // All-day event (holiday, INSET day, school trip): not a timed lesson.
           total += 1;
+          skipped += 1;
         }
       }
       cur = null;
@@ -436,10 +636,13 @@ function parseIcsRawEvents(text: string): { events: RawIcsEvent[]; total: number
     const head = line.slice(0, colon);
     const parts = head.split(';');
     const key = (parts[0] || '').toUpperCase();
-    if (!key || key in cur) continue;
-    cur[key] = { value: line.slice(colon + 1), params: parts.slice(1).join(';') };
+    if (!key) continue;
+    const entry = { value: line.slice(colon + 1), params: parts.slice(1).join(';') };
+    if (key === 'EXDATE' && cur[key]) cur[key].value += `,${entry.value}`;
+    else if (key in cur) continue;
+    else cur[key] = entry;
   }
-  return { events, total };
+  return { events, total, skipped };
 }
 
 export interface IcsImportOk {
@@ -462,7 +665,8 @@ export function importIcsText(
   if (!/BEGIN:VCALENDAR/i.test(text) || !/BEGIN:VEVENT/i.test(text)) {
     return { ok: false, error: 'That file is not an iCalendar (.ics) file. Export your school calendar as .ics and try again.' };
   }
-  const { events: raw, total } = parseIcsRawEvents(text);
+  const { events: raw, total: rawTotal, skipped } = parseIcsRawEvents(text);
+  let total = rawTotal;
   if (total === 0) {
     return { ok: false, error: 'No events were found in that calendar file.' };
   }
@@ -470,32 +674,43 @@ export function importIcsText(
   const to = now + 600 * DAY_MS;
   const seen = new Set<string>();
   const events: SchoolEvent[] = [];
+  let expandedTotal = total;
   for (const ev of raw) {
-    const startMs = ev.start.getTime();
-    if (startMs < from || startMs > to) continue;
     const dur = ev.end.getTime() - ev.start.getTime();
     if (dur <= 0 || dur > 8 * 60 * 60000) continue;
-    const d = dateKeyFromLocal(ev.start);
-    const s = hhmmFromLocal(ev.start);
-    const sameDay = dateKeyFromLocal(ev.end) === d;
-    const e = sameDay ? hhmmFromLocal(ev.end) : '23:59';
-    if (minutesOf(e) <= minutesOf(s)) continue;
-    const title = ev.summary.slice(0, 80);
-    const key = `${d}|${s}|${e}|${title.toLowerCase()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    events.push({
-      d,
-      s,
-      e,
-      t: title,
-      r: ev.location.slice(0, 40),
-      k: matchSubjectId(title, catalog),
-    });
+    const occurrences = expandIcsEvent(ev, from, to);
+    expandedTotal += Math.max(0, occurrences.length - 1);
+    for (const occ of occurrences) {
+      const occEnd = new Date(occ.getTime() + dur);
+      const d = dateKeyFromLocal(occ);
+      const s = hhmmFromLocal(occ);
+      const sameDay = dateKeyFromLocal(occEnd) === d;
+      const e = sameDay ? hhmmFromLocal(occEnd) : '23:59';
+      if (minutesOf(e) <= minutesOf(s)) continue;
+      const title = ev.summary.slice(0, 80);
+      const key = `${d}|${s}|${e}|${title.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      events.push({
+        d,
+        s,
+        e,
+        t: title,
+        r: ev.location.slice(0, 40),
+        k: matchSubjectId(title, catalog),
+      });
+    }
   }
   if (events.length === 0) {
-    return { ok: false, error: 'That calendar has no timed events in the next two years. Check that you exported your school timetable calendar.' };
+    const onlyAllDay = raw.length === 0 && skipped > 0;
+    return {
+      ok: false,
+      error: onlyAllDay
+        ? 'That calendar only has all-day events, with no lesson times. Export a timetable calendar that includes start and end times for lessons.'
+        : 'That calendar has no timed lessons in the next two years. Check that you exported your school timetable calendar.',
+    };
   }
+  total = expandedTotal;
   events.sort((a, b) => a.d.localeCompare(b.d) || a.s.localeCompare(b.s) || a.t.localeCompare(b.t));
   const cal: SchoolCalendar = {
     version: 1,

@@ -6,9 +6,9 @@ the web app, the Windows/Android shell, the sync server and the command line.
 - **A public website with accounts** — a welcome page at `/` with Android and Windows
 download cards, sign-in and account creation, and the full web app at `/app/`. One
 command starts the website, web server and a SQLite database, and the RAG tracker,
-knowledge organisers, past-paper practice, Pomodoro timer, school calendar import
-and revision timetable live inside the app.
-- **RAG (Red / Amber / Green) tracking** — 48 subjects and 1,598 subtopics across 281
+knowledge organisers, exam practice, progress tools, Pomodoro timer, school calendar
+import and revision timetable live inside the app.
+- **RAG (Red / Amber / Green) tracking** — 48 subjects and 1,610 subtopics across 283
   topics: the 11 core subjects (Chemistry, Biology and Physics Papers 1
   and 2, History Papers 1–3, Maths, English Language, English Literature, Spanish, IT
   (Cambridge National), Graphics GCSE and Religious Studies) plus 37 GCSE and Cambridge
@@ -18,18 +18,26 @@ and revision timetable live inside the app.
   Chemistry, Biology and Physics sheets together. The RAG tracker, knowledge library
   and exam practice show your core subjects plus the option subjects from your
   profile.
-- **Knowledge organisers, search and retrieval-augmented AI** — 281 organisers are
+- **Knowledge organisers, search and retrieval-augmented AI** — 283 organisers are
   bundled for offline search, one for every RAG topic, matched to the current AQA,
-  Edexcel, OCR and Eduqas specifications. Before the AI tutor answers, Keystone
-  retrieves the closest organisers, the student's notes and their Red/Amber subtopics
-  and shows the sources it used (`[KO: title]`).
-- **Past-paper practice** — 482 original exam-style questions with mark points and
-  exam technique across all 48 subjects, one or more for every RAG topic, timed
-  practice sets that put weak RAG topics first, honest self-marking, and links to the
-  official AQA, Edexcel, OCR and Eduqas past papers and mark schemes.
+  Edexcel, OCR and Eduqas specifications. Cover & Check tests recall from memory.
+  Before the AI tutor answers, Keystone retrieves the closest organisers, the
+  student's notes and their Red/Amber subtopics and shows the sources it used
+  (`[KO: title]`).
+- **Exam practice** — 433 original exam-style questions with mark schemes across all
+  48 subjects: full papers or quick practice, one question per page, connect-lines
+  matching, hints, knowledge organiser access, strict AI marking and a Grade 9 essay
+  coach for English and History. Import your own past papers and mark schemes from
+  PDF, text or JSON. Missed points feed the mistake bank. Official AQA, Edexcel, OCR
+  and Eduqas papers, plus Physics & Maths Tutor resources and English context notes,
+  are linked in each subject's practice view and in Knowledge → Revision resources.
+- **Progress** — readiness by subject, a spaced mistake bank, mock analysis and an
+  exam countdown planner. Exam attempts, mistakes, mocks, custom papers and Cover &
+  Check records are stored on this device and included in full backups.
 - **Pomodoro timer and Study hub** — configurable focus, short-break, long-break and
-round settings with a focus log. The Study section runs the timer beside your tasks
-and subjects. Start a task or subject there to open its page with the timer running.
+round settings with a focus log stored on this device. The Study section runs the
+timer beside your tasks and subjects. Start a task or subject there to open its page
+with the timer running.
 - **Calendar: your school timetable and revision plan** — Keystone ships no school
 timetable because every student's is different. In Settings → Timetable, import your
 own school calendar (`.ics`); the import auto-enables the timetable and you can turn
@@ -252,16 +260,19 @@ The CLI also creates and merges offline handoff files:
 ## 5. Windows app
 
 The desktop shell is in `apps/keystone-app/src-tauri` (Tauri 2). It bundles the same
-web client and starts Keystone's sync store, P2P relay and AI proxy **inside the app**
-on a random localhost port, so sync, AI and P2P work without installing the server.
-Obsidian folder sync uses the native folder picker and Rust file access.
+web client and starts a local Keystone server **inside the app** on a random
+`127.0.0.1` port. This local server serves this one app only: it stores local data and
+provides an AI proxy when AI keys are set, but it does not sync with other devices or
+act as a relay for them. For account sync and AI shared with your other devices, use
+your Keystone server in the browser. Obsidian folder sync uses the native folder
+picker and Rust file access.
 
 **Offline:** every page, font, WASM and icon is bundled in the installer, so the
 Windows app opens and works with no network: onboarding, Smart Mix, recall, decks and
 cards, notes and Markdown preview, tasks, exam sprint, local backups, handoff files,
-vault folder sync (preview and `.keystone-trash`) and the built-in local server. Only
-AI answers, server sync and P2P need a connection; the app shows offline mode and
-reconnects by itself.
+vault folder sync (preview and `.keystone-trash`) and the built-in local server. Live
+account sync, P2P with other devices and hosted AI answers need a reachable Keystone
+server; the app shows offline mode and reconnects by itself.
 
 ```powershell
 # Prerequisites: Rust, Node.js 20+, Microsoft C++ Build Tools, WebView2 (built into Windows 10/11)
@@ -271,7 +282,7 @@ npm run build:desktop
 
 Installers land in `apps/keystone-app/src-tauri/target/release/bundle/`
 (NSIS `.exe` / MSI, plus AppImage/deb on Linux or `.app`/dmg on macOS). The desktop
-app runs its own built-in server. For AI in it, set `OMNIROUTE_API_KEY` (and
+app runs a local-only built-in server. For AI in it, set `OMNIROUTE_API_KEY` (and
 optionally `OMNIROUTE_BASE_URL`) or `KEYSTONE_AI_CONFIG` as environment variables,
 or put `ai.config.json` in the folder the app starts from. For the same account, AI
 and cloud sync as your other devices, use the web app at your Keystone server's
@@ -298,8 +309,9 @@ Smart Mix, flashcards, notes, tasks, exam sprint, local backups, handoff files a
 progress tracking. It shows offline mode in the sync pill and keeps local changes
 until you reconnect. For the same account and AI as your other devices, open the web
 app at your Keystone server's address (for example `http://192.168.1.29:3000/app/`)
-in the phone browser, or add it to the home screen. The Android shell keeps its own
-in-process server; use **Account & sync → Offline transfer** or a backup file to move
+in the phone browser, or add it to the home screen. The Android shell does not run a
+local server, so live sync and the AI tutor need your Keystone server opened in the
+phone browser. Use **Account & sync → Offline transfer** or a backup file to move
 work between the shell and your main server. The Android app can import Markdown
 files, but it cannot connect a live vault folder — that option is disabled there. Sign
 release APKs with your own keystore before sharing them (`tauri android build --apk`
@@ -389,8 +401,8 @@ no RAG sheet, or the AI tutor's retrieval probes find no organiser (for example 
 Maths query, a Spanish grammar query or an RS quote). It also prints a per-subject
 count of RAG rows, organisers and questions; it also checks that every option subject
 has a RAG sheet, an organiser for every topic, practice questions for every paper and
-official paper link. Current total: 48 subjects, 1,598 RAG rows, 281 topics, 281
-knowledge organisers and 482 practice questions (37 option subjects).
+official paper link. Current total: 48 subjects, 1,610 RAG rows, 283 topics, 283
+knowledge organisers and 433 practice questions (37 option subjects).
 
 The Rust test suite covers curriculum, scheduling, notes, vault sync including trash
 backup, sync/CRDT, RAG marks, AI parsing, knowledge context and crypto, plus server
@@ -461,10 +473,11 @@ Keystone is offline-first on all three platforms:
   not read. Cloze cards use `{{c1::answer}}` and are exported with `#html:true`.
 - **Bluetooth / cable transfer** means moving the `.keystone` handoff file with your
   device's normal file sharing. The app does not drive Bluetooth radios itself.
-- **P2P** needs a reachable Keystone relay (your server, or the desktop app's
-  in-process server while it is open). It swaps full encrypted snapshots; nothing is
-  stored on the relay. A snapshot must fit in one relay message of 32 MB; for very
-  large workspaces use server sync or an offline handoff file.
+- **P2P** needs a reachable Keystone relay (your Keystone server). The desktop app's
+  local server listens only on `127.0.0.1` and cannot relay to other devices. P2P swaps
+  full encrypted snapshots; nothing is stored on the relay. A snapshot must fit in one
+  relay message of 32 MB; for very large workspaces use server sync or an offline
+  handoff file.
 - **Server security**: the website and app have accounts and login, and account
   passwords are stored only as PBKDF2 hashes. Cloud sync uses the signed-in session
   cookie (or the account's sync code for older clients) and workspace records are
@@ -507,7 +520,9 @@ server and the SQLite database together. Open `http://localhost:3000`.
 **Accounts and sync:** each account gets a sync code (four groups of four characters).
 When you sign in on the website, Keystone reads `/api/auth/me` and connects the
 browser to that code's workspace automatically, so a school PC, your phone and your
-laptop share the same RAG colours, cards, notes, tasks and focus sessions. If you use
+laptop share the same RAG colours, cards, notes, tasks and exam board preferences.
+Focus log, exam attempts, mistakes, mocks, custom papers and Cover & Check records
+stay on each device and are included in a full backup. If you use
 the app without signing in, everything stays on the device as before. On a shared
 school computer, sign out from the **More** menu on a phone or the menu button in the
 top bar on a computer. Keystone sends the last changes to

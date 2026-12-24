@@ -2,6 +2,10 @@ import type {
   AccountState, Card, CardType, ChatMsg, GeneratedCard, NoteLinks, OnboardingInput, P2PStatus, Priority,
   Profile, Route, ScienceRoute, Tier, VaultPlan,
 } from './types';
+import type { MistakeReason, PaperAttempt } from './examStore';
+import type { ImportDraft } from './paperImport';
+
+export type { PaperAttempt } from './examStore';
 
 export interface OnboardingDraft extends OnboardingInput {
   step: 1 | 2 | 3;
@@ -128,17 +132,57 @@ export interface PomodoroConfig {
 
 export type SelfMark = 'full' | 'partial' | 'none';
 
-export interface PaperAttempt {
-  /** Question ids in this practice set, in order. */
-  ids: string[];
-  index: number;
-  /** Self-marked results by question id. */
-  marks: Record<string, SelfMark>;
-  /** True when the mark scheme is visible for the current question. */
+export interface CoverCheckState {
+  entryId: string;
+  subjectId: string;
+  phase: 'recall' | 'check' | 'done';
+  written: string;
+  checked: Record<number, 'got' | 'missed'>;
   revealed: boolean;
   startedAt: number;
-  /** Seconds spent on the current question when it was marked. */
-  seconds: Record<string, number>;
+  timed: boolean;
+  endsAt: number | null;
+  result?: { total: number; missed: number };
+}
+
+export interface PapersUi {
+  subjectId: string;
+  paper: string;
+  topic: string;
+  tier: 'all' | 'foundation' | 'higher';
+  openId: string | null;
+  revealed: Record<string, boolean>;
+  results: Record<string, SelfMark>;
+  attempt: PaperAttempt | null;
+  answer: string;
+  /** Library list or the focused runner. */
+  view: 'library' | 'attempt';
+  /** Filter chips in the library. */
+  setFilter: 'all' | 'full' | 'quick' | 'essay' | 'weak';
+  showHistory: boolean;
+  hint: { open: boolean; loading: boolean; text: string; error: string };
+  importDraft: ImportDraft | null;
+  importError: string;
+  importBusy: boolean;
+  importFileError: string;
+  coachInput: string;
+  /** Left item selected for a connect-lines matching answer. */
+  matchActive: number | null;
+}
+
+export interface ProgressUi {
+  tab: 'overview' | 'mistakes' | 'mocks' | 'planner';
+  subjectId: string;
+  mistakeFilter: 'due' | 'open' | 'resolved';
+  showMistakeForm: boolean;
+  mistakeDraft: { question: string; subjectId: string; topic: string; marks: string; reason: MistakeReason; scheme: string };
+  mockDraft: { subjectId: string; title: string; date: string; score: string; total: string; rowsText: string };
+  planDraft: { subjectId: string; title: string; paper: string; date: string };
+  showMockForm: boolean;
+  showPlanForm: boolean;
+}
+export interface PapersUiSeed extends Partial<PapersUi> {
+  results?: Record<string, SelfMark>;
 }
 
 export type SyncTab = 'account' | 'offline' | 'p2p';
@@ -164,6 +208,8 @@ export type ModalKind =
   | 'revision-block'
   | 'palette'
   | 'menu'
+  | 'paper-import'
+  | 'help'
   | 'confirm-reset';
 
 export interface UIState {
@@ -196,13 +242,14 @@ export interface UIState {
   notes: {
     selectedId: string | null;
     search: string;
-    mode: 'live' | 'source';
+    mode: 'live' | 'source' | 'split';
     draft: NoteDraft | null;
     tagFilter: string;
     /** 'all' or a subject id for the vault rail. */
     subjectFilter: string;
     /** Index of the Markdown block open for editing in live mode. */
     editingBlock: number | null;
+    showMarkdownHelp: boolean;
   };
   studyHub: { picker: 'tasks' | 'subjects'; quickTitle: string; quickSubject: string; quickSubtopic: string };
   subjectPage: {
@@ -219,18 +266,13 @@ export interface UIState {
   focus: FocusState;
   pomodoro: PomodoroConfig;
   rag: { subjectId: string; filter: 'all' | 'red' | 'amber' | 'green' | 'untested'; openTopic: string | null };
-  knowledge: { subjectId: string; query: string; openId: string | null; tab: 'organisers' | 'techniques' | 'boards' };
-  papers: {
-    subjectId: string;
-    paper: string;
-    topic: string;
-    tier: 'all' | 'foundation' | 'higher';
-    openId: string | null;
-    revealed: Record<string, boolean>;
-    results: Record<string, SelfMark>;
-    attempt: PaperAttempt | null;
-    answer: string;
-  };
+  knowledge: { subjectId: string; query: string; openId: string | null; tab: 'organisers' | 'resources' | 'techniques' | 'boards' };
+  papers: PapersUi;
+  /** Offline Cover & Check overlay for a knowledge organiser. */
+  cover: CoverCheckState | null;
+  progress: ProgressUi;
+  /** Help article open in the help modal. */
+  helpTopic: string;
   timetable: { weekOffset: number };
   /** Revision block open in the editor modal (block id is date + start time). */
   revBlockId: string | null;

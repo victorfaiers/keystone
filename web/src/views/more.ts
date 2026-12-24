@@ -10,16 +10,17 @@ interface MenuItem {
 }
 
 const ITEMS: MenuItem[] = [
-  { route: 'home', label: 'Home', text: 'Today’s focus and plan', icon: 'house', group: 'Study' },
-  { route: 'subjects', label: 'Subjects', text: 'Subject pages and curriculum', icon: 'library', group: 'Study' },
-  { route: 'study', label: 'Study', text: 'Pomodoro timer and tasks', icon: 'timer', group: 'Study' },
+  { route: 'home', label: 'Home', text: 'Today’s plan', icon: 'house', group: 'Study' },
+  { route: 'subjects', label: 'Subjects', text: 'RAG, organisers, flashcards and practice by subject', icon: 'library', group: 'Study' },
+  { route: 'study', label: 'Study', text: 'Focus timer and tasks', icon: 'timer', group: 'Study' },
   { route: 'timetable', label: 'Calendar', text: 'School calendar and revision blocks', icon: 'calendar-days', group: 'Study' },
-  { route: 'notes', label: 'Vault', text: 'Markdown notes and Obsidian sync', icon: 'notebook-pen', group: 'Study' },
-  { route: 'tutor', label: 'AI tutor', text: 'Ask questions from your organisers', icon: 'sparkles', group: 'Study' },
-  { route: 'rag', label: 'RAG tracker', text: 'All subjects at a glance', icon: 'chart-column', group: 'More revision' },
-  { route: 'knowledge', label: 'Organisers', text: 'All knowledge organisers', icon: 'book-open', group: 'More revision' },
-  { route: 'recall', label: 'Flashcards', text: 'All decks and cards', icon: 'layers', group: 'More revision' },
-  { route: 'papers', label: 'Past papers', text: 'Exam-style questions and mark schemes', icon: 'clipboard-check', group: 'More revision' },
+  { route: 'papers', label: 'Exam practice', text: 'Questions, mark schemes and past papers', icon: 'clipboard-check', group: 'Practise' },
+  { route: 'progress', label: 'Progress', text: 'Readiness, mistakes, mocks and exam planner', icon: 'chart-column', group: 'Practise' },
+  { route: 'knowledge', label: 'Knowledge organisers', text: 'Key facts, Cover & Check and resources', icon: 'book-open', group: 'Practise' },
+  { route: 'recall', label: 'Flashcards', text: 'Decks and spaced repetition', icon: 'layers', group: 'Practise' },
+  { route: 'rag', label: 'RAG tracker', text: 'Rate every subtopic Red, Amber or Green', icon: 'chart-column', group: 'Practise' },
+  { route: 'notes', label: 'Vault', text: 'Markdown notes and Obsidian sync', icon: 'notebook-pen', group: 'Library' },
+  { route: 'tutor', label: 'AI tutor', text: 'Ask about your subjects', icon: 'sparkles', group: 'Library' },
 ];
 
 /** Slide-up "More" menu used on phones and small tablets. */
@@ -40,7 +41,7 @@ export function renderMoreMenu(app: App): string {
           <button type="button" class="btn btn-ghost btn-sm" data-action="account-signout">${icon('log-out')} Sign out</button>
         </div>` : `<div class="sheet-account sheet-guest">
           <span class="sheet-avatar">${icon('user-round')}</span>
-          <div><strong>Local mode</strong><small>Data stays on this device. Create an account or sign in to sync.</small></div>
+          <div><strong>On this device</strong><small>Sign in to sync across devices.</small></div>
         </div>`}
         ${groups.map((g) => `<section class="sheet-group">
           <h3>${esc(g)}</h3>
@@ -56,8 +57,9 @@ export function renderMoreMenu(app: App): string {
           <h3>App</h3>
           <div class="sheet-list">
             <button type="button" class="sheet-item" data-action="open-sync"><span class="sheet-item-icon">${icon('folder-sync')}</span><span class="sheet-item-text"><strong>Account &amp; sync</strong><small>${app.ui.account ? `Signed in as ${esc(app.ui.account.user.email)}` : 'Sign in, sync or restore a backup'}</small></span>${icon('chevron-right')}</button>
-            <button type="button" class="sheet-item" data-action="open-settings"><span class="sheet-item-icon">${icon('settings')}</span><span class="sheet-item-text"><strong>Settings</strong><small>Profile, AI, timetable and data</small></span>${icon('chevron-right')}</button>
-            <button type="button" class="sheet-item" data-action="open-palette"><span class="sheet-item-icon">${icon('search')}</span><span class="sheet-item-text"><strong>Search everything</strong><small>Jump to a view, subject or action</small></span><kbd>Ctrl K</kbd></button>
+            <button type="button" class="sheet-item" data-action="open-settings"><span class="sheet-item-icon">${icon('settings')}</span><span class="sheet-item-text"><strong>Settings</strong><small>Theme, exam boards, AI and data</small></span>${icon('chevron-right')}</button>
+            <button type="button" class="sheet-item" data-action="open-help" data-topic="start"><span class="sheet-item-icon">${icon('circle-help')}</span><span class="sheet-item-text"><strong>Help</strong><small>How Keystone works</small></span>${icon('chevron-right')}</button>
+            <button type="button" class="sheet-item" data-action="open-palette"><span class="sheet-item-icon">${icon('search')}</span><span class="sheet-item-text"><strong>Search</strong><small>Jump to a page or subject</small></span><kbd>Ctrl K</kbd></button>
           </div>
         </section>
       </div>

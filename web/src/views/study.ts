@@ -28,8 +28,8 @@ export function renderStudyOverlay(app: App): string {
         <div class="complete-burst" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
         <span class="complete-icon">${icon('party-popper')}</span>
         <p class="eyebrow">${esc(s.modeLabel)}</p>
-        <h2 class="complete-title">${total === 0 ? 'Nothing due — <em>nicely done.</em>' : 'Session <em>complete.</em>'}</h2>
-        <p class="complete-sub">${total === 0 ? 'There were no cards ready in this queue. Add cards or try another deck.' : `You reviewed ${total} card${total === 1 ? '' : 's'} in ${fmtDuration(elapsed)}. Keystone has scheduled every next review.`}</p>
+        <h2 class="complete-title">${total === 0 ? 'Nothing due.' : 'Session complete.'}</h2>
+        <p class="complete-sub">${total === 0 ? 'No cards are ready in this queue.' : `${total} card${total === 1 ? '' : 's'} reviewed in ${fmtDuration(elapsed)}. Next reviews are scheduled.`}</p>
         ${total > 0 ? `<div class="complete-stats">
           <div><strong>${total}</strong><span>Reviewed</span></div>
           <div><strong>${accuracy}%</strong><span>Recalled</span></div>
@@ -38,9 +38,9 @@ export function renderStudyOverlay(app: App): string {
           <div class="tone-good"><strong>${good}</strong><span>Good</span></div>
           <div class="tone-easy"><strong>${easy}</strong><span>Easy</span></div>
         </div>` : ''}
-        <div class="complete-next">${icon('calendar-days')} ${nextDue > 0 ? `${nextDue} card${nextDue === 1 ? '' : 's'} still due now — keep going if you have energy.` : 'Nothing else is due right now. Come back tomorrow or add new cards.'}</div>
+        <div class="complete-next">${icon('calendar-days')} ${nextDue > 0 ? `${nextDue} card${nextDue === 1 ? '' : 's'} still due.` : 'Nothing else is due right now.'}</div>
         <div class="complete-actions">
-          <button type="button" class="btn btn-primary btn-lg" data-action="study-again">${icon('zap')} Start another mix</button>
+          <button type="button" class="btn btn-primary btn-lg" data-action="study-again" data-autofocus>${icon('zap')} Start another mix</button>
           <button type="button" class="btn btn-secondary btn-lg" data-action="study-close">Back to ${esc(s.modeLabel === 'Smart Mix' ? 'dashboard' : 'Recall')}</button>
         </div>
       </div>
@@ -71,7 +71,7 @@ export function renderStudyOverlay(app: App): string {
     <div class="study-progress" aria-hidden="true"><span style="width:${progress}%"></span></div>
 
     <main class="study-stage">
-      <div class="study-card ${s.revealed ? 'is-revealed' : ''}" style="--subj:${subj.color};--subj-tint:${tint(subj.color, 0.12)}">
+      <div class="study-card ${s.revealed ? 'is-revealed' : ''}" tabindex="-1" style="--subj:${subj.color};--subj-tint:${tint(subj.color, 0.12)}">
         <div class="study-card-top">
           <span class="study-subject">${icon(subj.icon)} ${esc(subj.name)}${tier ? ` · ${tier === 'higher' ? 'Higher' : 'Foundation'}` : ''}</span>
           <span class="study-type">${isCloze ? 'Cloze' : 'Basic'} · ${esc(card.state === 'new' ? 'New card' : card.state === 'review' ? 'Review' : card.state === 'learning' ? 'Learning' : 'Relearning')}</span>
@@ -98,8 +98,8 @@ export function renderStudyOverlay(app: App): string {
               </button>`;
             }).join('')}
           </div>` : `<div class="study-reveal">
-            <button type="button" class="btn btn-primary btn-xl" data-action="study-reveal">Show answer ${icon('corner-down-left')} <kbd>Space</kbd></button>
-            <p>Say the answer out loud first, then reveal it.</p>
+            <button type="button" class="btn btn-primary btn-xl" data-action="study-reveal" data-autofocus>Show answer ${icon('corner-down-left')} <kbd>Space</kbd></button>
+            <p>Say the answer out loud, then reveal it.</p>
           </div>`}
       </div>
       <p class="study-tip">${icon('keyboard')} ${s.revealed ? 'Press 1–4 to rate · Space is disabled while choosing · U to undo' : 'Press Space or Enter to reveal'}</p>

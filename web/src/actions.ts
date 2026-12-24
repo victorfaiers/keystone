@@ -5,6 +5,7 @@ import {
   replaceEngineFromJson, replaceWorkspaceFromRecords, restoreLocalBackup, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
 } from './core';
 import { buildFullBackup, clearPendingRestore, parseBackup, restoreDeviceExtras, savePendingRestore } from './backup';
+import { cardsToCsv, csvToTsv, hasUnquotedTab } from './csv';
 import { activeCards, activeDecks, activeNotes, subjectIds, subjectInfo } from './derive';
 import { mountIcons } from './icons';
 import type {
@@ -320,6 +321,9 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       case 'export-tsv':
         exportTsv(app);
         break;
+      case 'export-csv':
+        exportCsv(app);
+        break;
       case 'open-import-tsv': {
         const decks = activeDecks(app.ws);
         const match = decks.find((d) => d.subject_id === app.ui.recallSubject) || decks[0];
@@ -434,7 +438,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         deleteNote(app, id);
         break;
       case 'note-mode': {
-        app.ui.notes.mode = ds.mode === 'source' ? 'source' : 'live';
+        app.ui.notes.mode = ds.mode === 'source' ? 'source' : ds.mode === 'split' ? 'split' : 'live';
         app.ui.notes.editingBlock = null;
         clearLiveCache();
         app.render();
@@ -967,6 +971,19 @@ function exportTsv(app: App): void {
   app.toast(`Exported ${plural(cards.length, 'card')} as Anki-friendly TSV.`, 'success');
 }
 
+function exportCsv(app: App): void {
+  const subjectId = app.ui.recallSubject !== 'all' ? app.ui.recallSubject : null;
+  const cards = activeCards(app.ws)
+    .filter((c) => !subjectId || c.subject_id === subjectId)
+    .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
+  if (cards.length === 0) {
+    app.toast('There are no cards to export in this view.', 'info');
+    return;
+  }
+  downloadFile(`keystone-cards-${subjectId || 'all'}-${todayKey()}.csv`, cardsToCsv(cards), 'text/csv');
+  app.toast(`Exported ${plural(cards.length, 'card')} as CSV.`, 'success');
+}
+
 async function submitCardEditor(app: App, form: HTMLFormElement): Promise<void> {
   const d = app.ui.cardDraft;
   if (!d) return;
@@ -1041,12 +1058,19 @@ async function submitImportTsv(app: App, form: HTMLFormElement): Promise<void> {
     return;
   }
   if (!text.trim()) {
-    app.ui.importError = 'Paste some rows or choose a TSV file first.';
+    app.ui.importError = 'Paste some rows or choose a TSV or CSV file first.';
     app.render();
     return;
   }
   try {
-    const res = command<{ count: number }>('import_anki_tsv', { deck_id: deckId, text });
+    const importText = hasUnquotedTab(text) ? text : csvToTsv(text);
+    if (!importText.trim()) {
+      app.ui.importError = 'No cards found. Each row needs a front and a back, with commas or tabs between the columns.';
+      app.ui.importText = text;
+      app.render();
+      return;
+    }
+    const res = command<{ count: number }>('import_anki_tsv', { deck_id: deckId, text: importText });
     app.applyState(res.state);
     app.ui.modal = null;
     app.ui.importText = '';
@@ -1207,6 +1231,7 @@ function revealStudy(app: App): void {
   if (!s || s.revealed || s.done) return;
   s.revealed = true;
   s.ai = null;
+  app.focusAfter = '.study-card';
   app.render();
 }
 
@@ -1228,6 +1253,7 @@ async function rateStudy(app: App, rating: number): Promise<void> {
     else app.loadStudyPreviews();
     app.refreshAnalytics();
     app.scheduleCloudSync();
+    if (!s.done) app.focusAfter = '[data-action="study-reveal"]';
     app.render();
   } catch (error) {
     app.toast(errMsg(error), 'error');
@@ -1251,7 +1277,8 @@ async function undoStudy(app: App): Promise<void> {
     app.loadStudyPreviews();
     app.refreshAnalytics();
     app.scheduleCloudSync();
-    app.toast('Last review undone — the card is back.', 'info');
+    app.toast('Previous review undone. The card is back.', 'info');
+    app.focusAfter = '[data-action="study-reveal"]';
     app.render();
   } catch (error) {
     app.toast(errMsg(error), 'error');
@@ -1455,7 +1482,7 @@ function autosizeTextarea(el: HTMLTextAreaElement): void {
 }
 
 function activeNoteTextarea(app: App): HTMLTextAreaElement | null {
-  if (app.ui.notes.mode === 'source') return document.getElementById('note-body-input') as HTMLTextAreaElement | null;
+  if (app.ui.notes.mode !== 'live') return document.getElementById('note-body-input') as HTMLTextAreaElement | null;
   const active = document.activeElement as HTMLTextAreaElement | null;
   if (active && active.dataset && active.dataset.noteBlock !== undefined) return active;
   return document.querySelector('.md-block-input') as HTMLTextAreaElement | null;
@@ -1604,6 +1631,7 @@ function onNoteFieldInput(app: App, fieldName: string, value: string): void {
   d.dirty = true;
   d.saveState = 'unsaved';
   app.updateNoteSaveDom();
+  if (fieldName === 'body' && app.ui.notes.mode === 'split') app.refreshNotePreviewDom();
   app.scheduleNoteSave();
 }
 

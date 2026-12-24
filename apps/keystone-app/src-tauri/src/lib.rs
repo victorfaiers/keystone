@@ -24,15 +24,33 @@ fn real_now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// Start the API server on 127.0.0.1 with an OS-assigned port. Returns that port.
+/// Read AI settings the same way as the standalone server: `KEYSTONE_AI_CONFIG`
+/// (default `ai.config.json`) first, then the OMNIROUTE_* environment fallback.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn start_local_api(data_dir: PathBuf) -> Result<u16, String> {
-    let ai = AiConfig::new(
+fn load_desktop_ai_config() -> AiConfig {
+    let path = std::env::var("KEYSTONE_AI_CONFIG").unwrap_or_else(|_| "ai.config.json".to_string());
+    let config_path = PathBuf::from(&path);
+    if config_path.is_file() {
+        match std::fs::read_to_string(&config_path)
+            .map_err(|e| format!("Could not read {}: {e}", config_path.display()))
+            .and_then(|text| AiConfig::from_json_str(&text))
+        {
+            Ok(config) => return config,
+            Err(message) => eprintln!("Warning: {message}. Using OMNIROUTE_* environment settings instead."),
+        }
+    }
+    AiConfig::new(
         std::env::var("OMNIROUTE_BASE_URL").unwrap_or_else(|_| "http://localhost:20128/v1".to_string()),
         std::env::var("OMNIROUTE_API_KEY").unwrap_or_default(),
         std::env::var("OMNIROUTE_MODEL").unwrap_or_else(|_| "auto".to_string()),
         std::env::var("OMNIROUTE_TIMEOUT_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(60),
-    );
+    )
+}
+
+/// Start the API server on 127.0.0.1 with an OS-assigned port. Returns that port.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn start_local_api(data_dir: PathBuf) -> Result<u16, String> {
+    let ai = load_desktop_ai_config();
     let state = AppState::new(data_dir, PathBuf::new(), ai);
     let router = api_router(state);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Could not bind local API port: {e}"))?;

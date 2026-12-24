@@ -1,6 +1,8 @@
 import type { App } from '../app';
+import { subjectIds } from '../derive';
 import { KNOWLEDGE } from '../data/ko';
 import { STUDY_TECHNIQUES } from '../data/school';
+import { RESOURCE_PROVIDER, resourcesForSubjects } from '../data/resources';
 import type { KnowledgeEntry } from '../data/schema';
 import { esc, icon, plural, tint } from '../ui';
 import { visibleRagSubjects } from './rag';
@@ -127,8 +129,9 @@ export function koCard(app: App, entry: KnowledgeEntry, forceOpen: boolean): str
       ${entry.examTip ? `<div class="ko-tip">${icon('lightbulb')}<div><strong>Exam tip</strong><p>${esc(entry.examTip)}</p></div></div>` : ''}
       ${entry.keywords && entry.keywords.length ? `<div class="ko-keywords">${entry.keywords.map((k) => `<span class="ko-keyword">${esc(k)}</span>`).join('')}</div>` : ''}
       <div class="ko-card-actions">
-        <button type="button" class="btn btn-primary btn-sm" data-action="ko-ask" data-id="${esc(entry.id)}">${icon('sparkles')} Quiz me on this</button>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="ko-to-rag" data-id="${esc(entry.id)}">${icon('chart-column')} Rate it in RAG</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="ko-cover" data-id="${esc(entry.id)}">${icon('book-open-check')} Cover &amp; Check</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="ko-ask" data-id="${esc(entry.id)}">${icon('sparkles')} Quiz with AI</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="ko-to-rag" data-id="${esc(entry.id)}">${icon('chart-column')} Rate in RAG</button>
       </div>
     </div>` : ''}
   </article>`;
@@ -138,7 +141,14 @@ function koTab(app: App): string {
   const state = app.ui.knowledge;
   const subjects = koSubjects(app);
   const visibleIds = new Set(subjects.map((s) => s.id));
-  const available = KNOWLEDGE.filter((e) => visibleIds.has(e.subjectId));
+  const profile = app.ws.profile;
+  const selectedTexts = (profile?.set_texts || []).map((t) => t.toLowerCase());
+  const matchesSetTexts = (e: { subjectId: string; title: string; topic: string }) => {
+    if (selectedTexts.length === 0 || e.subjectId !== 'english-literature') return true;
+    const hay = `${e.title} ${e.topic}`.toLowerCase();
+    return selectedTexts.some((t) => hay.includes(t)) || /unseen poetry|context|essay/i.test(e.title);
+  };
+  const available = KNOWLEDGE.filter((e) => visibleIds.has(e.subjectId) && matchesSetTexts(e));
   const terms = queryTerms(state.query);
   const searching = state.query.trim().length > 0;
   const forceOpen = searching && !state.openId;
@@ -169,6 +179,52 @@ function koTab(app: App): string {
     </section>`).join('')}`;
 }
 
+function resourceCard(r: ReturnType<typeof resourcesForSubjects>[number]): string {
+  return `<article class="res-card res-kind-${r.kind.toLowerCase().replace(/[^a-z]+/g, '-')}">
+    <div class="res-card-top"><span class="res-provider">${esc(RESOURCE_PROVIDER)}</span><span class="res-kind">${esc(r.kind)}</span></div>
+    <h3>${esc(r.title)}</h3>
+    <p class="res-desc">${esc(r.description)}</p>
+    ${r.board ? `<p class="res-board">${icon('graduation-cap')} ${esc(r.board)}</p>` : ''}
+    ${r.quickNotes?.length ? `<div class="res-notes"><strong>${icon('lightbulb')} Context quick notes</strong><ul>${r.quickNotes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></div>` : ''}
+    <a class="res-link" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">Open on ${esc(RESOURCE_PROVIDER)} ${icon('external-link')}</a>
+  </article>`;
+}
+
+function resourcesTab(app: App): string {
+  const sheets = visibleRagSubjects(app);
+  const ids = sheets.map((s) => s.subjectId);
+  const profileIds = app.ws.profile ? subjectIds(app.ws.profile) : [];
+  if (profileIds.includes('combined-science') && !ids.includes('combined-science')) {
+    ids.push('combined-science');
+  }
+  const setTexts = app.ws.profile?.set_texts || [];
+  const list = resourcesForSubjects(ids, setTexts);
+  const labels = new Map<string, { label: string; icon: string; color: string }>();
+  for (const sheet of sheets) {
+    const info = app.catalog.find((s) => s.id === sheet.subjectId);
+    labels.set(sheet.subjectId, { label: sheet.label, icon: info?.icon || 'book-open', color: info?.color || '#1d6252' });
+  }
+  if (ids.includes('combined-science') && !labels.has('combined-science')) {
+    const info = app.catalog.find((s) => s.id === 'combined-science');
+    labels.set('combined-science', { label: 'Combined Science', icon: info?.icon || 'flask-conical', color: info?.color || '#1d6252' });
+  }
+  const groups = Array.from(labels.entries())
+    .map(([id, meta]) => ({ id, ...meta, items: list.filter((r) => r.subjectId === id) }))
+    .filter((g) => g.items.length > 0);
+  const contextCount = list.filter((r) => r.kind === 'Context notes').length;
+  return `<div class="res-intro">
+      <div><h2>Revision resources</h2><p>Past papers, revision notes and English context notes from ${esc(RESOURCE_PROVIDER)}, matched to your subjects${setTexts.length ? ' and set texts' : ''}.</p></div>
+      <span class="res-count">${plural(list.length, 'resource')}</span>
+    </div>
+    ${setTexts.length ? `<p class="res-filter-note">${icon('info')} English Literature resources are filtered to your set texts. Change them in Settings → Exam boards &amp; set texts.</p>` : contextCount === 0 && ids.includes('english-literature') ? `<p class="res-filter-note">${icon('info')} Add your English set texts in Settings to see context notes for your texts.</p>` : ''}
+    ${groups.length === 0 ? `<div class="empty-state compact">${icon('book-open')}<h3>No resources for these subjects yet</h3><p>Choose more subjects in your profile, or browse every subject on ${esc(RESOURCE_PROVIDER)}.</p><a class="btn btn-secondary btn-sm" href="https://physicsandmathstutor.com/past-papers/" target="_blank" rel="noopener noreferrer">${icon('external-link')} Open ${esc(RESOURCE_PROVIDER)}</a></div>`
+      : groups.map((g) => `<section class="res-group" style="--subj:${g.color};--subj-tint:${tint(g.color, 0.09)}">
+          <header class="res-group-head"><span class="res-group-icon">${icon(g.icon)}</span><h2>${esc(g.label)}</h2><span>${plural(g.items.length, 'resource')}</span></header>
+          <div class="res-grid">${g.items.map((r) => resourceCard(r)).join('')}</div>
+        </section>`).join('')}
+    <p class="res-disclaimer">${icon('info')} Links open ${esc(RESOURCE_PROVIDER)} in a new tab. Keystone is not affiliated with them; always check the board, tier and specification for your exam.</p>`;
+}
+
 function techniquesTab(): string {
   return `<div class="tech-intro">
       <h2>How to revise so it actually sticks</h2>
@@ -191,9 +247,11 @@ function boardsTab(app: App): string {
   const sheets = visibleRagSubjects(app);
   const rows = sheets.map((sheet) => {
     const info = app.catalog.find((x) => x.id === sheet.subjectId);
+    const preferred = app.ws.profile?.exam_boards?.[sheet.subjectId];
+    const board = preferred || sheet.examBoard || 'GCSE';
     return `<tr>
       <td><span class="school-subj">${icon(info?.icon || 'book-open')} ${esc(sheet.label)}</span></td>
-      <td><strong>${esc(sheet.examBoard || 'GCSE')}</strong></td>
+      <td><strong>${esc(board)}</strong>${preferred ? '' : ' <small>(default)</small>'}</td>
       <td>${esc(sheet.spec || 'Check your specification')}</td>
       <td><span class="badge badge-soft">Check your exam entry</span></td>
     </tr>`;
@@ -202,8 +260,8 @@ function boardsTab(app: App): string {
       <section class="school-hero panel">
         <div>
           <p class="eyebrow">Exam boards</p>
-          <h2>Know your board and specification.</h2>
-          <p class="school-summary">Every RAG sheet, knowledge organiser and practice question in Keystone is matched to the exam board and specification named below. Boards and tiers can differ between schools and year groups: always check your exam entry statement or ask your teacher before you rely on one.</p>
+          <h2>Exam boards</h2>
+          <p class="school-summary">Keystone materials are matched to the boards named below. Boards and tiers can differ between schools, so check your exam entry statement or ask your teacher.</p>
           <div class="school-principles">
             <span class="principle">AQA</span>
             <span class="principle">Pearson Edexcel</span>
@@ -231,21 +289,23 @@ function boardsTab(app: App): string {
 
 export function renderKnowledge(app: App): string {
   const state = app.ui.knowledge;
-  if (state.tab !== 'organisers' && state.tab !== 'techniques' && state.tab !== 'boards') state.tab = 'organisers';
+  if (state.tab !== 'organisers' && state.tab !== 'resources' && state.tab !== 'techniques' && state.tab !== 'boards') state.tab = 'organisers';
   const tabs: { key: typeof state.tab; label: string; icon: string }[] = [
     { key: 'organisers', label: 'Knowledge organisers', icon: 'book-open' },
+    { key: 'resources', label: 'Revision resources', icon: 'library' },
     { key: 'techniques', label: 'Study techniques', icon: 'lightbulb' },
     { key: 'boards', label: 'Exam boards', icon: 'graduation-cap' },
   ];
-  const content = state.tab === 'techniques' ? techniquesTab() : state.tab === 'boards' ? boardsTab(app) : koTab(app);
+  const content = state.tab === 'resources' ? resourcesTab(app) : state.tab === 'techniques' ? techniquesTab() : state.tab === 'boards' ? boardsTab(app) : koTab(app);
   return `<div class="view knowledge-view">
     <header class="view-head">
       <div>
-        <p class="eyebrow">Knowledge organisers</p>
-        <h1 class="view-title">Revise the <em>key facts.</em></h1>
-        <p class="view-sub">Search every organiser offline. The AI tutor uses them too.</p>
+        <p class="eyebrow">Organisers</p>
+        <h1 class="view-title">Knowledge organisers</h1>
+        <p class="view-sub">Read the key facts, then use Cover &amp; Check to test yourself.</p>
       </div>
       <div class="head-actions">
+        <button type="button" class="btn btn-secondary" data-action="open-help" data-topic="cover">${icon('circle-help')} How Cover &amp; Check works</button>
         <button type="button" class="btn btn-primary" data-action="go" data-route="tutor">${icon('sparkles')} Ask the tutor</button>
       </div>
     </header>

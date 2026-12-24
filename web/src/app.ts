@@ -11,7 +11,7 @@ import type {
   SyncRecord, VaultPlan, Workspace,
 } from './types';
 import {
-  dateKey, esc, fmtRelative, generateSyncCode, greeting, icon, initials, loadJson, parseTags, plural, saveJson, todayKey, uid,
+  dateKey, esc, fmtRelative, generateSyncCode, greeting, icon, initials, loadJson, parseTags, plural, renderMarkdown, saveJson, todayKey, uid,
 } from './ui';
 import type { FocusState, NoteDraft, PomodoroMode, UIState } from './uistate';
 import { profileToDraft } from './uistate';
@@ -40,18 +40,26 @@ import {
 } from './views/editors';
 import { activeRagMarks, ragSubjects, renderRag } from './views/rag';
 import { renderKnowledge } from './views/knowledge';
-import { renderPapers } from './views/papers';
+import { mountMatchLines, renderPapers } from './views/papers';
+import { findQuestion } from './paperBank';
+import { setQuestionResolver } from './views/papers';
+import { renderProgress } from './views/progress';
+import { renderCoverCheckOverlay } from './views/coverCheck';
+import { renderPaperImportModal } from './views/paperImport';
+import { renderHelpModal, renderNotices } from './views/help';
+import { PAPER_SUBJECTS, firstPaperId } from './data/paperSubjects';
+import { applyTheme, loadActiveAttempt, localDateInput } from './examStore';
 import { pomoTargetText } from './views/pomodoro';
 import { renderRevisionBlockModal, renderTimetable } from './views/timetable';
 import { renderMoreMenu } from './views/more';
 import {
   completeFocusBlock, handleStudyAction, handleStudyChange, handleStudyForm, handleStudyInput, handleStudyKeydown,
-  loadPaperResults, updatePaperTimer,
+  loadPaperResults, updateCoverTimer, updatePaperTimer,
 } from './actions-study';
 import { clampConfig, formatTimer, loadPomo } from './pomodoro';
 import { buildKnowledgeContext, retrieveKnowledge, sourceLabels } from './retrieval';
 
-const ROUTES: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'tutor', 'notes', 'tasks', 'focus'];
+const ROUTES: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'notes', 'tasks', 'focus'];
 
 const NAV_GROUPS: { label: string; items: { route: Route; label: string; icon: string }[] }[] = [
   {
@@ -61,6 +69,15 @@ const NAV_GROUPS: { label: string; items: { route: Route; label: string; icon: s
       { route: 'subjects', label: 'Subjects', icon: 'library' },
       { route: 'study', label: 'Study', icon: 'timer' },
       { route: 'timetable', label: 'Calendar', icon: 'calendar-days' },
+    ],
+  },
+  {
+    label: 'Practise',
+    items: [
+      { route: 'papers', label: 'Exam practice', icon: 'clipboard-check' },
+      { route: 'progress', label: 'Progress', icon: 'chart-column' },
+      { route: 'knowledge', label: 'Organisers', icon: 'book-open' },
+      { route: 'recall', label: 'Flashcards', icon: 'layers' },
     ],
   },
   {
@@ -76,7 +93,7 @@ const MOBILE_NAV: { route: Route | 'menu'; label: string; icon: string }[] = [
   { route: 'home', label: 'Home', icon: 'house' },
   { route: 'subjects', label: 'Subjects', icon: 'library' },
   { route: 'study', label: 'Study', icon: 'timer' },
-  { route: 'notes', label: 'Vault', icon: 'notebook-pen' },
+  { route: 'papers', label: 'Practice', icon: 'clipboard-check' },
   { route: 'menu', label: 'More', icon: 'menu' },
 ];
 
@@ -111,6 +128,8 @@ export class App {
 
   static async boot(root: HTMLElement): Promise<App> {
     const app = new App(root);
+    applyTheme();
+    setQuestionResolver(findQuestion);
     const info = await initCore();
     app.catalog = info.catalog;
     app.version = info.version;
@@ -156,6 +175,7 @@ export class App {
     window.addEventListener('hashchange', () => {
       const route = app.routeFromHash();
       if (route && route !== app.ui.route && !app.ui.study && app.ws.profile) {
+        if (route === 'papers' || app.ui.route === 'papers') app.clearFinishedPaperResults();
         app.ui.route = route;
         app.render();
       }
@@ -256,7 +276,7 @@ export class App {
       recallSearch: '',
       recallSubject: 'all',
       recallLimit: 20,
-      notes: { selectedId: null, search: '', mode: 'live', draft: null, tagFilter: '', subjectFilter: 'all', editingBlock: null },
+      notes: { selectedId: null, search: '', mode: 'live', draft: null, tagFilter: '', subjectFilter: 'all', editingBlock: null, showMarkdownHelp: false },
       subjectPage: { id: null, tab: 'rag', openTopicId: null, focusTopicId: null, focusSubtopicId: null },
       studyHub: { picker: 'tasks', quickTitle: '', quickSubject: '', quickSubtopic: '' },
       tasks: { filter: 'today', subject: 'all' },
@@ -267,10 +287,20 @@ export class App {
       pomodoro,
       rag: { subjectId: 'chemistry', filter: 'all', openTopic: null },
       knowledge: { subjectId: 'all', query: '', openId: null, tab: 'organisers' },
-      papers: {
-        subjectId: 'chemistry', paper: 'chemistry-p1', topic: 'all', tier: 'all', openId: null,
-        revealed: {}, results: loadPaperResults(), attempt: null, answer: '',
+      papers: this.defaultPapersUi(),
+      cover: null,
+      progress: {
+        tab: 'overview',
+        subjectId: 'all',
+        mistakeFilter: 'open',
+        showMistakeForm: false,
+        mistakeDraft: { question: '', subjectId: '', topic: '', marks: '2', reason: 'knowledge', scheme: '' },
+        mockDraft: { subjectId: '', title: '', date: localDateInput(), score: '', total: '', rowsText: '' },
+        planDraft: { subjectId: '', title: '', paper: '', date: '' },
+        showMockForm: false,
+        showPlanForm: false,
       },
+      helpTopic: 'start',
       timetable: { weekOffset: 0 },
       revBlockId: null,
       revBlockSubject: '',
@@ -284,6 +314,45 @@ export class App {
       noteLinks: null,
       handoffMessage: '',
     };
+  }
+
+  defaultPapersUi() {
+    const profile = this.ws.profile;
+    const ids = profile
+      ? [
+          profile.english_lit ? 'english-literature' : 'english-language',
+          'mathematics',
+          ...(profile.science_route === 'triple' ? ['biology', 'chemistry', 'physics'] : ['combined-science']),
+          ...profile.options,
+        ]
+      : [];
+    const match = PAPER_SUBJECTS.find((s) => ids.includes(s.id)) || PAPER_SUBJECTS[0];
+    const subjectId = match?.id || 'chemistry';
+    const paper = match?.papers[0]?.id || firstPaperId(subjectId);
+    const tiered = subjectId === 'mathematics' || ['combined-science', 'biology', 'chemistry', 'physics'].includes(subjectId);
+    const tier = tiered && profile ? (subjectId === 'mathematics' ? profile.maths_tier : profile.science_tier) : 'all';
+    const attempt = loadActiveAttempt();
+    return {
+      subjectId,
+      paper,
+      topic: 'all',
+      tier,
+      openId: null,
+      revealed: {},
+      results: loadPaperResults(),
+      attempt,
+      answer: '',
+      view: attempt ? 'attempt' : 'library',
+      setFilter: 'all',
+      showHistory: false,
+      hint: { open: false, loading: false, text: '', error: '' },
+      importDraft: null,
+      importError: '',
+      importBusy: false,
+      importFileError: '',
+      coachInput: '',
+      matchActive: null,
+    } as UIState['papers'];
   }
 
   routeFromHash(): Route | null {
@@ -334,6 +403,7 @@ export class App {
       const el = event.target as HTMLElement | null;
       if (el?.closest?.('.note-toolbar [data-action="note-format"]')) event.preventDefault();
     });
+    window.addEventListener('resize', () => mountMatchLines());
     // Clicking away from a live Markdown block renders it back to formatted HTML.
     document.addEventListener('focusout', (event) => {
       const el = event.target as HTMLTextAreaElement | null;
@@ -380,10 +450,11 @@ export class App {
         return;
       }
       const view = this.renderActiveView();
-      this.root.innerHTML = `${this.renderShell(view)}${renderStudyOverlay(this)}${this.renderModal()}${this.ui.modal === 'palette' ? renderPalette(this) : ''}<div class="toasts" id="toast-root">${this.toastItemsHtml()}</div>`;
+      this.root.innerHTML = `${this.renderShell(view)}${renderStudyOverlay(this)}${renderCoverCheckOverlay(this)}${this.renderModal()}${this.ui.modal === 'palette' ? renderPalette(this) : ''}<div class="toasts" id="toast-root">${this.toastItemsHtml()}</div>`;
       this.lastRoute = this.ui.route;
     }
     mountIcons();
+    mountMatchLines();
 
     const newMain = document.querySelector('#main-scroll') as HTMLElement | null;
     if (newMain && sameRoute) newMain.scrollTop = scrollTop;
@@ -398,7 +469,8 @@ export class App {
       // Move keyboard focus into the newly opened dialog so screen readers and Tab start inside it.
       const dialog = document.querySelector('.study-overlay, .modal, .onboarding') as HTMLElement | null;
       if (dialog && !dialog.contains(document.activeElement)) {
-        const first = dialog.querySelector<HTMLElement>('input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [href]');
+        const auto = dialog.querySelector<HTMLElement>('[data-autofocus]');
+        const first = auto || dialog.querySelector<HTMLElement>('input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [href]');
         if (first) first.focus({ preventScroll: true });
       }
     } else if (activeId && !this.ui.modal) {
@@ -444,6 +516,8 @@ export class App {
         return renderRecall(this);
       case 'papers':
         return renderPapers(this);
+      case 'progress':
+        return renderProgress(this);
       case 'tutor':
         return renderTutor(this);
       case 'notes':
@@ -483,6 +557,10 @@ export class App {
         return renderRevisionBlockModal(this);
       case 'menu':
         return renderMoreMenu(this);
+      case 'paper-import':
+        return renderPaperImportModal(this);
+      case 'help':
+        return renderHelpModal(this);
       case 'confirm-reset':
         return renderConfirmReset(this);
       default:
@@ -618,7 +696,7 @@ export class App {
             <button type="button" class="topbar-avatar" data-action="open-settings" aria-label="Open settings">${esc(initials(profile.name))}</button>
           </div>
         </header>
-        <main class="main" id="main-scroll">${view}</main>
+        <main class="main" id="main-scroll">${renderNotices(this)}${view}</main>
       </div>
       <nav class="mobile-nav" aria-label="Mobile navigation">${mobileNav}</nav>
     </div>`;
@@ -630,8 +708,17 @@ export class App {
     mountIcons();
   }
 
+  /** Leave finished exam results for the library; unfinished attempts stay resumable. */
+  clearFinishedPaperResults(): void {
+    if (this.ui.papers.attempt?.finished) {
+      this.ui.papers.attempt = null;
+      this.ui.papers.view = 'library';
+    }
+  }
+
   go(route: Route): void {
     if (!ROUTES.includes(route)) return;
+    if (route === 'papers' || this.ui.route === 'papers') this.clearFinishedPaperResults();
     this.ui.route = route;
     this.ui.modal = null;
     this.persistUi();
@@ -821,6 +908,13 @@ export class App {
     const el = document.getElementById('note-live');
     if (el) {
       el.innerHTML = renderNoteLiveBodyHtml(this);
+      mountIcons();
+    }
+    const preview = document.getElementById('note-preview');
+    const draft = this.ui.notes.draft;
+    if (preview && draft) {
+      const known = new Set(activeNotes(this.ws).map((n) => n.title.toLowerCase()));
+      preview.innerHTML = renderMarkdown(draft.body, known);
       mountIcons();
     }
   }
@@ -1146,6 +1240,7 @@ export class App {
       }
     }
     updatePaperTimer(this);
+    updateCoverTimer(this);
   }
 
   /** Read the signed-in account from the website server, when Keystone is served over HTTP. */

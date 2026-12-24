@@ -35,8 +35,8 @@ export function renderHome(app: App): string {
     <header class="view-head home-head">
       <div>
         <p class="eyebrow">${esc(dateKey(now) === today ? new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(now)) : '')}</p>
-        <h1 class="view-title">${greeting()}, <em>${esc(profile.name)}.</em></h1>
-        <p class="view-sub">${due > 0 ? `${plural(due, 'card')} due and ${plural(buckets.todayCount, 'task')} for today.` : `No cards due. ${plural(buckets.todayCount, 'task')} for today.`}</p>
+        <h1 class="view-title">${greeting()}, ${esc(profile.name)}.</h1>
+        <p class="view-sub">${due > 0 ? `${plural(due, 'card')} due · ${plural(buckets.todayCount, 'task')} today` : `No cards due · ${plural(buckets.todayCount, 'task')} today`}</p>
       </div>
       <div class="head-actions">
         <button type="button" class="btn btn-secondary" data-action="open-task-modal">${icon('plus')} Add task</button>
@@ -55,8 +55,8 @@ export function renderHome(app: App): string {
           </div>
           <div class="focus-main">
             <div class="focus-copy">
-              <h2 class="focus-title">${due > 0 ? `${due} card${due === 1 ? '' : 's'} ready to <em>recall.</em>` : `All caught up. <em>Go deeper.</em>`}</h2>
-              <p class="focus-sub">${sprint.active ? `${icon('flame')} Exam sprint: ${plural(sprint.days, 'day')} until your first exam. Smart Mix raised to ${sprint.sprintGoal} cards.` : due > 0 ? 'A smart mix across your subjects, weighted to what is due.' : 'Nothing is due this minute. Add cards or review a deck ahead of schedule.'}</p>
+              <h2 class="focus-title">${due > 0 ? `${due} card${due === 1 ? '' : 's'} ready to recall` : 'All caught up'}</h2>
+              <p class="focus-sub">${sprint.active ? `${icon('flame')} ${plural(sprint.days, 'day')} until your first exam. Smart Mix has ${sprint.sprintGoal} cards queued.` : due > 0 ? 'A mix across your subjects, weighted to what is due.' : 'Nothing is due right now. Add cards or review ahead of schedule.'}</p>
             </div>
             <div class="goal-ring" style="--pct:${goalPct}">
               <svg viewBox="0 0 88 88" aria-hidden="true">
@@ -70,7 +70,7 @@ export function renderHome(app: App): string {
             <button type="button" class="btn btn-lime btn-lg" data-action="${due > 0 ? 'start-smart-mix' : 'go-recall'}">
               ${icon(due > 0 ? 'play' : 'library')} ${due > 0 ? 'Start Smart Mix' : 'Open Recall'}
             </button>
-            <span class="focus-note">${reviewed >= goal ? `${icon('check-check')} Daily goal complete.` : `${icon('target')} ${goal - reviewed} more to hit today's goal.`}</span>
+            <span class="focus-note">${reviewed >= goal ? `${icon('check-check')} Daily goal complete.` : `${icon('target')} ${goal - reviewed} cards to your daily goal.`}</span>
           </div>
         </section>
 
@@ -78,12 +78,12 @@ export function renderHome(app: App): string {
           <div class="panel-head">
             <div>
               <h2 class="panel-title">Today's plan</h2>
-              <p class="panel-sub">${buckets.todayCount === 0 ? 'Clear for now' : `${plural(buckets.todayCount, 'task')} to finish`}</p>
+              <p class="panel-sub">${buckets.todayCount === 0 ? 'Nothing due' : `${plural(buckets.todayCount, 'task')} today`}</p>
             </div>
             <button type="button" class="link-btn small" data-action="go" data-route="study">Study ${icon('arrow-right')}</button>
           </div>
           <div class="plan-list">
-            ${planTasks.length === 0 ? `<div class="empty-soft">${icon('check-check')}<p>Nothing due today. Add a small task to keep momentum.</p></div>` : planTasks.map((t) => {
+            ${planTasks.length === 0 ? `<div class="empty-soft">${icon('check-check')}<p>Nothing planned today. Add a task below if you want a focus.</p></div>` : planTasks.map((t) => {
               const due = dueLabel(t.due_date, today);
               const subj = t.subject_id ? subjectInfo(catalog, t.subject_id) : null;
               const link = findTaskSubtopic(app, t);
@@ -113,7 +113,7 @@ export function renderHome(app: App): string {
           <div class="section-head">
             <div>
               <h2 class="section-title">Your subjects</h2>
-              <p class="section-sub">${plural(subjects.length, 'subject')} · open one to revise</p>
+              <p class="section-sub">${plural(subjects.length, 'subject')}</p>
             </div>
             <button type="button" class="link-btn" data-action="go" data-route="subjects">All subjects ${icon('arrow-right')}</button>
           </div>

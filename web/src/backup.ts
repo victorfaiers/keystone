@@ -14,6 +14,15 @@ export const DEVICE_KEYS = {
   revision: 'keystone.revision.v1',
   pomodoro: 'keystone.pomodoro.v1',
   papers: 'keystone.papers.v1',
+  attempt: 'keystone.papers.attempt.v1',
+  history: 'keystone.papers.history.v1',
+  customPapers: 'keystone.papers.custom.v1',
+  mistakes: 'keystone.papers.mistakes.v1',
+  mocks: 'keystone.papers.mocks.v1',
+  examPlan: 'keystone.papers.examplan.v1',
+  coverChecks: 'keystone.papers.cover.v1',
+  prefs: 'keystone.ui.prefs.v1',
+  notices: 'keystone.ui.notices.v1',
 } as const;
 
 export type DeviceKey = keyof typeof DEVICE_KEYS;

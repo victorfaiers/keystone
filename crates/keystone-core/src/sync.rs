@@ -327,6 +327,8 @@ mod tests {
             english_lit: true,
             options: vec!["history".into(), "cambridge-national-it".into()],
             daily_goal: Some(20),
+            exam_boards: Default::default(),
+            set_texts: Default::default(),
         }
     }
 

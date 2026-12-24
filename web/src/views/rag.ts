@@ -18,13 +18,21 @@ export function ragSubjects(app: App): RagSubjectSeed[] {
   return allRagSubjects(app.catalog);
 }
 
-/** RAG sheets shown in the RAG tracker: timetable subjects plus the student's own option subjects. */
+/** RAG sheets shown for the student's own subjects (Combined Science uses all three science sheets). */
 export function visibleRagSubjects(app: App): RagSubjectSeed[] {
-  const ids = new Set<string>(TIMETABLE_SUBJECT_IDS);
   const profile = app.ws.profile;
-  if (profile) {
-    for (const id of subjectIds(profile)) ids.add(id === 'combined-science' ? 'chemistry' : id);
+  if (!profile) return ragSubjects(app);
+  const ids = new Set<string>();
+  for (const id of subjectIds(profile)) {
+    if (id === 'combined-science') {
+      ids.add('chemistry');
+      ids.add('biology');
+      ids.add('physics');
+    } else {
+      ids.add(id);
+    }
   }
+  if (ids.size === 0) return ragSubjects(app);
   return ragSubjects(app).filter((s) => ids.has(s.subjectId));
 }
 
@@ -214,12 +222,12 @@ export function renderRag(app: App): string {
   return `<div class="view rag-view" style="--subj:${color};--subj-tint:${tint(color, 0.1)}">
     <header class="view-head">
       <div>
-        <p class="eyebrow">Red · Amber · Green tracker</p>
-        <h1 class="view-title">Know what to <em>revise next.</em></h1>
-        <p class="view-sub">Rate each subtopic Red, Amber or Green. Red rows become your revision queue, and the AI tutor reads them too.</p>
+        <p class="eyebrow">RAG tracker</p>
+        <h1 class="view-title">Know what to revise next</h1>
+        <p class="view-sub">Rate each subtopic Red, Amber or Green. Red rows come first.</p>
       </div>
       <div class="head-actions">
-        <button type="button" class="btn btn-secondary" data-action="go" data-route="papers">${icon('clipboard-check')} Past-paper practice</button>
+        <button type="button" class="btn btn-secondary" data-action="go" data-route="papers">${icon('clipboard-check')} Exam practice</button>
         <button type="button" class="btn btn-primary" data-action="rag-smart-pick" data-subject="${esc(current.subjectId)}">${icon('zap')} Revise weakest ${current.shortLabel || current.label}</button>
       </div>
     </header>
@@ -243,7 +251,7 @@ export function renderRag(app: App): string {
 
     <div class="rag-subjects" role="tablist" aria-label="RAG subject">${subjectTabs}</div>
 
-    ${starters ? `<div class="notice notice-info">${icon('info')}<div><strong>Starter sheet for ${esc(current.label)}.</strong><span>This sheet uses the Keystone curriculum topics until you add ${esc(current.label)}'s own RAG sheet. You can still rate every row and see your progress.</span></div></div>` : ''}
+    ${starters ? `<div class="notice notice-info">${icon('info')}<div><strong>Starter sheet for ${esc(current.label)}.</strong><span>Uses the Keystone curriculum topics for this subject. Rate each row to build your revision queue.</span></div></div>` : ''}
 
     <div class="rag-toolbar">
       <div class="rag-filters" role="group" aria-label="Filter by confidence">${filterChips}</div>

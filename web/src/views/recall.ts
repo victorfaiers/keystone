@@ -93,12 +93,12 @@ export function renderRecall(app: App): string {
   return `<div class="view recall-view">
     <header class="view-head">
       <div>
-        <p class="eyebrow">Spaced repetition</p>
-        <h1 class="view-title">Recall it <em>for good.</em></h1>
-        <p class="view-sub">Spaced repetition cards that adapt to your memory.</p>
+        <p class="eyebrow">Flashcards</p>
+        <h1 class="view-title">Flashcards</h1>
+        <p class="view-sub">Spaced repetition that adapts to your memory.</p>
       </div>
       <div class="head-actions">
-        <button type="button" class="btn btn-ghost" data-action="open-import-tsv">${icon('file-up')} Import TSV</button>
+        <button type="button" class="btn btn-ghost" data-action="open-import-tsv">${icon('file-up')} Import cards</button>
         <button type="button" class="btn btn-secondary" data-action="new-deck">${icon('layers')} New deck</button>
         <button type="button" class="btn btn-secondary" data-action="new-card">${icon('square-pen')} New card</button>
         <button type="button" class="btn btn-primary" data-action="open-ai-cards">${icon('sparkles')} Generate with AI</button>
@@ -109,7 +109,7 @@ export function renderRecall(app: App): string {
       <section class="mix-card">
         <div class="focus-orb focus-orb-one"></div>
         <div class="mix-top"><span class="pill pill-lime">${icon('zap')} Smart Mix</span><span class="focus-time">${plural(smartQueueSize, 'card')} queued</span></div>
-        <h2>Your daily mix, <em>interleaved.</em></h2>
+        <h2>Your daily mix</h2>
         <p>Keystone rotates between your subjects, brings learning steps back first and keeps new cards in check. Rate each card honestly — the schedule does the rest.</p>
         <div class="mix-foot">
           <button type="button" class="btn btn-lime btn-lg" data-action="start-smart-mix">${icon('play')} Start Smart Mix</button>
@@ -159,13 +159,14 @@ export function renderRecall(app: App): string {
             ${subjects.map((s) => `<option value="${esc(s.id)}" ${subjectFilter === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
           </select>
           <button type="button" class="btn btn-ghost btn-sm" data-action="export-tsv">${icon('file-down')} Export TSV</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="export-csv">${icon('file-down')} Export CSV</button>
         </div>
         ${filtered.length === 0
           ? `<div class="empty-state compact">${icon('layers')}<h3>${cards.length === 0 ? 'No cards yet' : 'No cards match those filters'}</h3><p>${cards.length === 0 ? 'Add a card by hand or let the AI Tutor generate a starter set.' : 'Try a different search or choose another subject.'}</p><button type="button" class="btn btn-primary btn-sm" data-action="new-card">${icon('plus')} New card</button></div>`
           : `<div class="lib-list">${shown.map((c) => cardRow(app, c, now)).join('')}</div>
              ${filtered.length > shown.length ? `<div class="library-more"><button type="button" class="btn btn-ghost btn-sm" data-action="recall-load-more">Show ${Math.min(30, filtered.length - shown.length)} more cards ${icon('chevron-down')}</button><span>Showing ${shown.length} of ${filtered.length}</span></div>` : ''}`}
       </div>
-      <p class="curriculum-note">${icon('info')} Import tab-separated exports from Anki (Front, Back, Tags) or export this library as TSV for any spaced-repetition app. Cloze cards use <code>{{c1::answer}}</code> syntax.</p>
+      <p class="curriculum-note">${icon('info')} Import or export Front, Back and Tags as TSV or CSV. Cloze cards use <code>{{c1::answer}}</code> syntax.</p>
     </section>
   </div>`;
 }

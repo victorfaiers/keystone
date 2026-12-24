@@ -78,9 +78,9 @@ export function renderTutor(app: App): string {
   return `<div class="view tutor-view">
     <header class="view-head">
       <div>
-        <p class="eyebrow">AI tutor</p>
-        <h1 class="view-title">Your <em>study tutor.</em></h1>
-        <p class="view-sub">Hints, examples, quizzes and essay plans for your subjects.</p>
+        <p class="eyebrow">Tutor</p>
+        <h1 class="view-title">AI tutor</h1>
+        <p class="view-sub">Ask about your subjects, or work through an exam question.</p>
       </div>
       <div class="head-actions">
         <button type="button" class="btn btn-secondary" data-action="open-ai-settings">${icon('settings')} AI settings</button>

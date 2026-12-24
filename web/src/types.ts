@@ -12,6 +12,7 @@ export type Route =
   | 'knowledge'
   | 'recall'
   | 'papers'
+  | 'progress'
   | 'tutor'
   | 'notes'
   | 'tasks'
@@ -51,6 +52,10 @@ export interface Profile {
   english_lit: boolean;
   options: string[];
   daily_goal: number;
+  /** Preferred exam board by subject id. */
+  exam_boards?: Record<string, string>;
+  /** Chosen English Literature set texts. */
+  set_texts?: string[];
   created_at: number;
   rev: Rev;
   deleted: boolean;
@@ -66,6 +71,8 @@ export interface OnboardingInput {
   english_lit: boolean;
   options: string[];
   daily_goal?: number;
+  exam_boards?: Record<string, string>;
+  set_texts?: string[];
 }
 
 export interface Deck {

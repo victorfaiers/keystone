@@ -218,7 +218,7 @@ export function renderImportModal(app: App): string {
       <div class="modal-body"><div class="empty-state compact">${icon('layers')}<h3>Create a deck first</h3><p>Imported cards need a deck. Create one, then import your TSV.</p><button type="button" class="btn btn-primary" data-action="new-deck">${icon('plus')} New deck</button></div></div>`);
   }
   const body = `<div class="modal-body">
-    <p class="modal-lede">Bring cards from Anki or a spreadsheet. Each line needs a <strong>front</strong> and a <strong>back</strong> separated by a tab, plus optional space-separated tags. Anki header lines starting with <code>#</code> are ignored.</p>
+    <p class="modal-lede">Bring cards from Anki or a spreadsheet. Use <strong>Front</strong>, <strong>Back</strong> and optional <strong>Tags</strong> columns, separated by tabs or commas. Header lines are skipped.</p>
     <form class="modal-form" data-form="import-tsv">
       <div class="form-grid-2">
         <div class="field">
@@ -228,8 +228,8 @@ export function renderImportModal(app: App): string {
           </select>
         </div>
         <div class="field field-align-end">
-          <input type="file" id="import-tsv-file" accept=".tsv,.txt,.csv,text/tab-separated-values,text/plain" hidden />
-          <button type="button" class="btn btn-secondary btn-block" data-action="import-tsv-pick">${icon('file-up')} Choose a .tsv or .txt file</button>
+          <input type="file" id="import-tsv-file" accept=".tsv,.csv,.txt,text/tab-separated-values,text/csv,text/plain" hidden />
+          <button type="button" class="btn btn-secondary btn-block" data-action="import-tsv-pick">${icon('file-up')} Choose a .tsv, .csv or .txt file</button>
         </div>
       </div>
       <div class="field">
