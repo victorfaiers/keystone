@@ -5,7 +5,7 @@ use axum::{Json, Router};
 use http_body_util::BodyExt;
 use keystone_core::sync::{records_from_workspace, workspace_id};
 use keystone_core::{merge_records, NoteInput, Workspace};
-use keystone_server::{build_router, AiConfig, AppState};
+use keystone_server::{build_router, normalize_cors_origin, AiConfig, AppState};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -379,4 +379,16 @@ async fn ai_proxy_reports_unreachable_omniroute() {
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body["error"], "omniroute_unreachable");
     assert!(!body["message"].as_str().unwrap().contains("some-key"));
+}
+
+#[test]
+fn cors_origin_normalisation_accepts_only_clean_http_origins() {
+    assert_eq!(normalize_cors_origin("https://app.example.com").as_deref(), Some("https://app.example.com"));
+    assert_eq!(normalize_cors_origin("  http://192.168.1.29:3000/ ").as_deref(), Some("http://192.168.1.29:3000"));
+    assert_eq!(normalize_cors_origin("https://app.example.com/path?x=1").as_deref(), Some("https://app.example.com"));
+    assert_eq!(normalize_cors_origin("ftp://app.example.com"), None);
+    assert_eq!(normalize_cors_origin("https://user@app.example.com"), None);
+    assert_eq!(normalize_cors_origin("https://"), None);
+    assert_eq!(normalize_cors_origin("null"), None);
+    assert_eq!(normalize_cors_origin("*.example.com"), None);
 }

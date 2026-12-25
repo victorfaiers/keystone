@@ -133,6 +133,89 @@ async fn register_login_me_and_logout() {
 }
 
 #[tokio::test]
+async fn native_app_shell_signs_in_with_bearer_token_and_cors() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(state_in(&dir));
+    let origin = "http://tauri.localhost";
+
+    // The website keeps using the HttpOnly cookie and never receives the raw token.
+    let web = call(&app, post("/api/auth/register", json!({ "name": "Web", "email": "web@example.com", "password": "longenough1" }), None)).await;
+    assert_eq!(web.status, StatusCode::OK);
+    assert!(web.body.get("token").is_none());
+    assert!(web.headers.get("access-control-allow-origin").is_none());
+
+    // An app shell (Tauri WebView) asks for the session token in the JSON reply from an allowed origin.
+    let mut signup = post("/api/auth/register", json!({ "name": "App", "email": "app@example.com", "password": "longenough1" }), None);
+    signup.headers_mut().insert("origin", origin.parse().unwrap());
+    signup.headers_mut().insert("x-keystone-token", "1".parse().unwrap());
+    let created = call(&app, signup).await;
+    assert_eq!(created.status, StatusCode::OK, "{:?}", created.body);
+    let token = created.body["token"].as_str().expect("app reply carries the session token").to_string();
+    assert!(token.len() >= 16);
+    let code = created.body["code"].as_str().unwrap().to_string();
+    assert_eq!(created.headers.get("access-control-allow-origin").unwrap(), origin);
+    assert_eq!(created.headers.get("access-control-allow-credentials").unwrap(), "true");
+
+    // Preflight from the app origin is allowed for JSON + the token header.
+    let preflight = Request::builder()
+        .method("OPTIONS")
+        .uri("/api/auth/login")
+        .header("origin", origin)
+        .header("access-control-request-method", "POST")
+        .header("access-control-request-headers", "content-type, x-keystone-token, authorization")
+        .body(Body::empty())
+        .unwrap();
+    let pre = call(&app, preflight).await;
+    assert!(pre.status == StatusCode::OK || pre.status == StatusCode::NO_CONTENT, "{}", pre.status);
+    assert_eq!(pre.headers.get("access-control-allow-origin").unwrap(), origin);
+    assert_eq!(pre.headers.get("access-control-allow-credentials").unwrap(), "true");
+    let allowed_headers = pre.headers.get("access-control-allow-headers").unwrap().to_str().unwrap().to_lowercase();
+    assert!(allowed_headers.contains("authorization") && allowed_headers.contains("x-keystone-token"), "{allowed_headers}");
+
+    // A random website gets no CORS permission to read replies.
+    let mut foreign = post("/api/auth/login", json!({ "email": "app@example.com", "password": "longenough1" }), None);
+    foreign.headers_mut().insert("origin", "https://not-keystone.example".parse().unwrap());
+    let blocked = call(&app, foreign).await;
+    assert!(blocked.headers.get("access-control-allow-origin").is_none());
+
+    // The bearer token identifies the account without any cookie.
+    let bearer = format!("Bearer {token}");
+    let mut me = get("/api/auth/me", None);
+    me.headers_mut().insert("authorization", bearer.parse().unwrap());
+    let who = call(&app, me).await;
+    assert_eq!(who.body["authenticated"], true);
+    assert_eq!(who.body["code"], code);
+
+    // It also authorises writes to the account workspace (and reads stay open to the sync code).
+    let ws_id = workspace_id(&code);
+    let mut laptop = Workspace::new("laptop", 1_000);
+    laptop.upsert_note(&NoteInput { title: "App note".into(), body: "Synced from Android".into(), ..Default::default() }, 2_000).unwrap();
+    let records = records_from_workspace(&laptop);
+    let mut push = post("/api/sync", json!({ "workspace": ws_id, "since": 0, "records": records }), None);
+    push.headers_mut().insert("authorization", bearer.parse().unwrap());
+    push.headers_mut().insert("origin", origin.parse().unwrap());
+    let pushed = call(&app, push).await;
+    assert_eq!(pushed.status, StatusCode::OK, "{:?}", pushed.body);
+    assert_eq!(pushed.body["applied"].as_u64().unwrap() as usize, records.len());
+    assert_eq!(pushed.headers.get("access-control-allow-origin").unwrap(), origin);
+
+    // A wrong bearer token is rejected like a missing cookie.
+    let mut forged = post("/api/sync", json!({ "workspace": ws_id, "since": 0, "records": records }), None);
+    forged.headers_mut().insert("authorization", "Bearer not-a-real-session-token".parse().unwrap());
+    let denied = call(&app, forged).await;
+    assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+
+    // Logout with the bearer token ends that session.
+    let mut out = post("/api/auth/logout", json!({}), None);
+    out.headers_mut().insert("authorization", bearer.parse().unwrap());
+    let out = call(&app, out).await;
+    assert_eq!(out.status, StatusCode::OK);
+    let mut after = get("/api/auth/me", None);
+    after.headers_mut().insert("authorization", bearer.parse().unwrap());
+    assert_eq!(call(&app, after).await.body["authenticated"], false);
+}
+
+#[tokio::test]
 async fn account_code_syncs_with_a_second_device() {
     let dir = TempDir::new().unwrap();
     let app = build_router(state_in(&dir));

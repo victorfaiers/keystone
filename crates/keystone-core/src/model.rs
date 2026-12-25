@@ -9,6 +9,7 @@ use crate::util::{
     slugify, strip_basic_html, local_date_key, DAY_MS,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -572,6 +573,36 @@ impl Entity for ReviewLog {
     }
 }
 
+/// A generic synced document. Calendars, the revision plan, device settings and
+/// saved exam-practice data sync through these records, so every device gets the
+/// same data and offline edits merge with the same newest-wins rules as cards and notes.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Doc {
+    pub id: String,
+    /// Grouping used by the client (for example `calendar`, `revision-config`, `store-item`).
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub data: Value,
+    #[serde(default)]
+    pub updated_at: u64,
+    pub rev: Rev,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+impl Entity for Doc {
+    fn entity_id(&self) -> &str {
+        &self.id
+    }
+    fn entity_rev(&self) -> &Rev {
+        &self.rev
+    }
+    fn entity_rev_mut(&mut self) -> &mut Rev {
+        &mut self.rev
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Inputs
 // ---------------------------------------------------------------------------
@@ -703,6 +734,9 @@ pub struct Workspace {
     /// Traffic-light (Red / Amber / Green) confidence marks for curriculum subtopics.
     #[serde(default)]
     pub rag_marks: Vec<RagMark>,
+    /// Synced documents: school calendar, revision plan, settings and practice data.
+    #[serde(default)]
+    pub docs: Vec<Doc>,
 }
 
 fn default_schema() -> u32 {
@@ -726,6 +760,7 @@ impl Workspace {
             tasks: Vec::new(),
             review_logs: Vec::new(),
             rag_marks: Vec::new(),
+            docs: Vec::new(),
         }
     }
 
@@ -1590,6 +1625,71 @@ impl Workspace {
         };
         self.rag_marks.push(mark.clone());
         Ok(mark)
+    }
+
+    // ----------------------------- Synced documents ------------------------------
+
+    fn check_doc_id(id: &str) -> Result<String, String> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Err("Missing document id.".into());
+        }
+        if trimmed.len() > 160 {
+            return Err("That document id is too long.".into());
+        }
+        if !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.' | '%')) {
+            return Err("That document id has characters that are not allowed.".into());
+        }
+        Ok(trimmed.to_string())
+    }
+
+    /// Create or replace a synced document. The revision comes from the device clock,
+    /// so a newer edit always beats an older copy on another device.
+    pub fn set_doc(&mut self, id: &str, kind: &str, data: Value, now_ms: u64) -> Result<Doc, String> {
+        let id = Self::check_doc_id(id)?;
+        let kind: String = kind.trim().chars().take(40).collect();
+        if kind.is_empty() {
+            return Err("Missing document kind.".into());
+        }
+        let rev = self.tick(now_ms);
+        if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) {
+            doc.kind = kind;
+            doc.data = data;
+            doc.updated_at = now_ms;
+            doc.deleted = false;
+            doc.rev = rev;
+            return Ok(doc.clone());
+        }
+        let doc = Doc { id, kind, data, updated_at: now_ms, rev, deleted: false };
+        self.docs.push(doc.clone());
+        Ok(doc)
+    }
+
+    /// Delete a synced document with a tombstone so older copies cannot bring it back.
+    pub fn delete_doc(&mut self, id: &str, now_ms: u64) -> Result<(), String> {
+        let id = Self::check_doc_id(id)?;
+        let rev = self.tick(now_ms);
+        if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) {
+            doc.deleted = true;
+            doc.data = Value::Null;
+            doc.updated_at = now_ms;
+            doc.rev = rev;
+            return Ok(());
+        }
+        self.docs.push(Doc {
+            id,
+            kind: "tombstone".into(),
+            data: Value::Null,
+            updated_at: now_ms,
+            rev,
+            deleted: true,
+        });
+        Ok(())
+    }
+
+    /// One active (not deleted) document.
+    pub fn doc(&self, id: &str) -> Option<&Doc> {
+        self.docs.iter().find(|d| d.id == id && !d.deleted)
     }
 
     // ----------------------------- Analytics ------------------------------

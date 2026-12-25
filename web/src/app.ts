@@ -1,9 +1,10 @@
 import {
-  P2PClient, STORAGE, accountRestoreCloud, apiFetch, clearDeviceWorkspace, command, ensureDailyLocalBackup, fetchServerInfo,
+  P2PClient, STORAGE, accountRestoreCloud, apiFetch, clearDeviceWorkspace, clearNativeStorage, command, ensureDailyLocalBackup, fetchServerInfo,
   getCloudMeta, initCore, isAbortError, isAiConfigured, isOnline, isWorkspaceUntouched, markWorkspaceTouched,
   replaceWorkspaceFromRecords, resolveServerBase, saveCloudMeta, setConnectivity, stateJson, syncTransport, workspaceIdFor,
 } from './core';
 import { clearPendingRestore, loadPendingRestore } from './backup';
+import { invalidateDocs, setDocListener } from './syncDocs';
 import { emptyAnalytics, activeDecks, activeNotes, examSprint, subjectIds, subjectInfo } from './derive';
 import { mountIcons } from './icons';
 import type {
@@ -128,12 +129,17 @@ export class App {
 
   static async boot(root: HTMLElement): Promise<App> {
     const app = new App(root);
+    // A document edit (timetable, revision plan, settings, practice data) schedules a cloud sync.
+    setDocListener(() => app.scheduleCloudSync());
     applyTheme();
     setQuestionResolver(findQuestion);
     const info = await initCore();
+    invalidateDocs();
     app.catalog = info.catalog;
     app.version = info.version;
     app.ws = JSON.parse(stateJson()) as Workspace;
+    // Synced preferences may differ from the early mirror read before the engine started.
+    applyTheme();
     app.ui = app.defaultUi();
     if (app.ws.profile) {
       try {
@@ -739,7 +745,10 @@ export class App {
   // ----------------------------- state helpers -----------------------------
 
   applyState(state?: Workspace): void {
-    if (state) this.ws = state;
+    if (state) {
+      this.ws = state;
+      invalidateDocs();
+    }
   }
 
   syncWsFromEngine(): void {
@@ -1029,6 +1038,11 @@ export class App {
       const mergeRes = command<{ summary: MergeSummary }>('merge_records', { records: response.records });
       this.applyState(mergeRes.state);
       applied = mergeRes.data.summary.applied;
+      if (applied > 0) {
+        applyTheme();
+        // Pick up synced Pomodoro settings (the timer form reads app.ui.pomodoro).
+        try { this.ui.pomodoro = clampConfig(loadPomo().config); } catch { /* keep the current settings */ }
+      }
       const next = { ...meta, cursor: response.cursor, lastSyncAt: Date.now(), connected: true };
       saveCloudMeta(next);
       this.ui.cloudStatus = 'synced';
@@ -1271,13 +1285,35 @@ export class App {
       settings: { cloud_sync: cloudSync },
     };
     const meta = getCloudMeta();
+    // Keep the server the account signed in to (blank means this website's own server).
+    const serverUrl = (meta.serverUrl || '').trim().replace(/\/+$/, '');
+    // App shells get a bearer token at sign-in; /api/auth/me replies do not repeat it, so keep
+    // the stored token for the same account and drop it when a different account signs in.
+    const sessionToken = typeof data.token === 'string' && data.token ? data.token : meta.code === data.code ? meta.sessionToken || '' : '';
     if (!cloudSync) {
       // The account opted out of server storage: keep everything on this device.
-      if (meta.connected && meta.code === data.code) {
-        saveCloudMeta({ ...meta, connected: false, cursor: 0, lastSyncAt: null });
+      if (meta.code && meta.code !== data.code && this.ws.profile) {
+        // A shared device holds another student's work. This account has no server copy,
+        // so start clean instead of leaving the previous student's desk on screen.
+        await clearNativeStorage();
+        clearDeviceWorkspace();
+        saveCloudMeta({ serverUrl, code: data.code, autoSync: meta.autoSync !== false, connected: false, cursor: 0, lastSyncAt: null, sessionToken });
+        window.location.reload();
+        return 'adopted';
       }
+      // Keep the account code, server and app-shell session token even while cloud sync
+      // is off, so turning sync on later (and the next app start) uses this account.
+      saveCloudMeta({
+        serverUrl,
+        code: data.code,
+        autoSync: meta.autoSync !== false,
+        connected: false,
+        cursor: 0,
+        lastSyncAt: null,
+        sessionToken,
+      });
       this.ui.syncDraft.code = data.code;
-      this.ui.syncDraft.serverUrl = '';
+      this.ui.syncDraft.serverUrl = serverUrl;
       this.ui.cloudStatus = 'offline';
       this.ui.cloudMessage = '';
       return 'opted-out';
@@ -1285,7 +1321,7 @@ export class App {
     if (meta.code && meta.code !== data.code && this.ws.profile) {
       // Another Keystone account's workspace is on this device (for example a shared school PC).
       // Never upload one student's work into another student's account.
-      await this.adoptAccountWorkspace(data.code);
+      await this.adoptAccountWorkspace(data.code, sessionToken);
       return 'adopted';
     }
     // The account's sync code links every device and browser the student signs in on:
@@ -1295,16 +1331,19 @@ export class App {
       // This device still has only the starter workspace. When the account already has work,
       // join cleanly and open the account's copy instead of merging duplicates into it.
       try {
-        const remote = await syncTransport('', workspaceIdFor(data.code), 0, []);
+        const remote = await syncTransport(serverUrl, workspaceIdFor(data.code), 0, []);
         if (remote.records.length > 0) {
           this.ws = replaceWorkspaceFromRecords(remote.records);
+          invalidateDocs();
+          applyTheme();
+          try { this.ui.pomodoro = clampConfig(loadPomo().config); } catch { /* keep the current settings */ }
           this.ui.notes.draft = null;
           this.ui.notes.selectedId = null;
           this.ensureNoteDraft(null, true);
           this.refreshAnalytics();
-          saveCloudMeta({ serverUrl: '', code: data.code, autoSync: meta.autoSync !== false, connected: true, cursor: remote.cursor, lastSyncAt: Date.now() });
+          saveCloudMeta({ serverUrl, code: data.code, autoSync: meta.autoSync !== false, connected: true, cursor: remote.cursor, lastSyncAt: Date.now(), sessionToken });
           this.ui.syncDraft.code = data.code;
-          this.ui.syncDraft.serverUrl = '';
+          this.ui.syncDraft.serverUrl = serverUrl;
           this.ui.cloudStatus = 'synced';
           this.ui.cloudMessage = '';
           markWorkspaceTouched();
@@ -1316,15 +1355,16 @@ export class App {
       }
     }
     saveCloudMeta({
-      serverUrl: '',
+      serverUrl,
       code: data.code,
       autoSync: meta.autoSync !== false,
       connected: true,
       cursor: same ? meta.cursor : 0,
       lastSyncAt: same ? meta.lastSyncAt : null,
+      sessionToken,
     });
     this.ui.syncDraft.code = data.code;
-    this.ui.syncDraft.serverUrl = '';
+    this.ui.syncDraft.serverUrl = serverUrl;
     return 'needs-sync';
   }
 
@@ -1332,10 +1372,14 @@ export class App {
    * Open the signed-in account's workspace on a device that holds another account's work.
    * The account's synced copy replaces the local copy; an account with nothing stored starts clean.
    */
-  private async adoptAccountWorkspace(code: string): Promise<void> {
+  private async adoptAccountWorkspace(code: string, sessionToken: string): Promise<void> {
+    const before = getCloudMeta();
+    const serverUrl = (before.serverUrl || '').trim().replace(/\/+$/, '');
+    // Store the new account's token before the first pull so the request is authorised.
+    saveCloudMeta({ ...before, serverUrl, code, connected: false, cursor: 0, lastSyncAt: null, sessionToken: sessionToken || before.sessionToken || '' });
     let remote: { cursor: number; records: SyncRecord[] };
     try {
-      remote = await syncTransport('', workspaceIdFor(code), 0, []);
+      remote = await syncTransport(serverUrl, workspaceIdFor(code), 0, []);
     } catch (error) {
       this.toast(`Could not open your account workspace: ${errorMessage(error)}`, 'error');
       return;
@@ -1343,12 +1387,15 @@ export class App {
     if (remote.records.length > 0) {
       try {
         this.ws = replaceWorkspaceFromRecords(remote.records);
+        invalidateDocs();
+        applyTheme();
+        try { this.ui.pomodoro = clampConfig(loadPomo().config); } catch { /* keep the current settings */ }
         this.ui.notes.draft = null;
         this.ui.notes.selectedId = null;
         this.ensureNoteDraft(null, true);
         this.refreshAnalytics();
-        saveCloudMeta({ serverUrl: '', code, autoSync: true, connected: true, cursor: remote.cursor, lastSyncAt: Date.now() });
-        this.ui.syncDraft.serverUrl = '';
+        saveCloudMeta({ serverUrl, code, autoSync: true, connected: true, cursor: remote.cursor, lastSyncAt: Date.now(), sessionToken: sessionToken || before.sessionToken || '' });
+        this.ui.syncDraft.serverUrl = serverUrl;
         this.ui.syncDraft.code = code;
         this.ui.cloudStatus = 'synced';
         this.ui.cloudMessage = '';
@@ -1360,8 +1407,9 @@ export class App {
       }
     }
     // This account has nothing stored yet: remove the previous student's copy from this computer.
+    await clearNativeStorage();
     clearDeviceWorkspace();
-    saveCloudMeta({ serverUrl: '', code, autoSync: true, connected: true, cursor: 0, lastSyncAt: null });
+    saveCloudMeta({ serverUrl, code, autoSync: true, connected: true, cursor: 0, lastSyncAt: null, sessionToken: sessionToken || before.sessionToken || '' });
     window.location.reload();
   }
 

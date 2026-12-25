@@ -8,7 +8,7 @@ Obsidian vault sync, tasks, an Omniroute AI tutor, and multi-device sync.
 
 | Requirement | How Keystone delivers it |
 | --- | --- |
-| Rust app for Windows, Android and web | One Rust workspace. `keystone-core` holds all domain logic and compiles to native + `wasm32`. `keystone-server` is an Axum sync/AI server. The web client runs the real Rust core in WebAssembly. `apps/keystone-app` is a Tauri 2 host that packages the same UI for Windows and Android. |
+| Rust app for Windows, Android and web | One Rust workspace. `keystone-core` holds all domain logic and compiles to native + `wasm32`. `keystone-server` is an Axum sync/AI server. The web client runs the real Rust core in WebAssembly. `apps/keystone-app` is a Tauri 2 Rust host for Windows and Android: native Rust commands keep an atomic workspace autosave file, sync Obsidian folders and apply Android safe areas, while every page and study file is bundled inside the app; the UI layer is the shared Keystone web client inside that host, not a separate native widget toolkit. |
 | Optimised | Release builds use LTO, size optimisation and a single codegen unit. The core is dependency-light, deterministic and clock-injected for tests. The UI lazy-renders only the active view and syncs deltas, not polls. |
 | GCSE subjects, core + options + tiers | A versioned curriculum in Rust covers core subjects and ~40 option subjects across humanities, languages, computing/business, arts, design/technology, PE and Cambridge Nationals (IT, Creative iMedia, Enterprise & Marketing, Health & Social Care, Sport Science, Engineering). Students choose Maths tier, science route (Combined or Triple) and tier, and any option subjects with search and category filters. |
 | Useful study features + organisation | Dashboard with exam countdown, daily goal, streak, due counts and today's plan; subject mastery; interleaved "Smart mix"; focus timer; weekly activity; command palette (`Ctrl/⌘ K`); per-subject decks and task links. |
@@ -30,12 +30,14 @@ crates/
                       notes/markdown/wikilinks, vault sync planning, sync CRDT,
                       HLC, bundles, P2P sealing, Omniroute client, starter data
   keystone-wasm/      wasm-bindgen Engine wrapper (one JSON command boundary)
-  keystone-server/    Axum: static web app, /api/sync, /api/ws (relay), /api/ai,
-                      /api/health, atomic JSON workspace store
+  keystone-server/    Axum: static web app, accounts (cookie on the web, bearer token
+                      for app shells), /api/sync, /api/ws (relay), /api/ai, /api/health,
+                      atomic JSON workspace store
   keystone-cli/       native command line: serve, pull/push sync bundles,
                       vault sync, LAN direct sync
 web/                  Vite + TypeScript UI, local fonts, WASM from keystone-wasm
-apps/keystone-app/    Tauri 2 host for Windows + Android (vault folder command)
+apps/keystone-app/    Tauri 2 Rust host for Windows + Android (atomic native workspace
+                      autosave, vault folder commands, Android safe areas, bundled UI)
 scripts/              setup, build, update, Android/Windows helpers
 ```
 
@@ -47,6 +49,7 @@ scripts/              setup, build, update, Android/Windows helpers
 - `Note`: title, body Markdown, folder, tags, frontmatter extras, created/updated.
 - `Task`: title, subject, due date, priority, estimate minutes, done, completed_at.
 - `ReviewLog`: append-only review events for streaks, retention and weekly charts.
+- `Doc`: generic synced document (`calendar`, `revision-config`, `revision-override:<blockId>`, `pomodoro-config`, `pomodoro-log:<at>-<mode>-<subject>`, and `store.<name>` values or per-item list entries for exam practice, preferences and notices). Uses the same `Rev`, merge rule and tombstones as the entities above, so server sync, P2P and handoff bundles carry timetables, revision plans, Pomodoro logs and practice data with full offline merge.
 - Revisions use `Rev { wall_ms, counter, device_id }` ordered lexicographically, forming a hybrid logical clock that tolerates clock skew and ties.
 
 ### Spaced repetition
@@ -108,7 +111,8 @@ Onboarding wizard (3 steps): identity/exam date → core tiers/science route →
 
 ## 6. Honest limits / notes
 
-- Android and Windows packaging need the platform toolchains (Android SDK/NDK, Windows WebView2/build tools); this Linux workspace compiles and tests the core, server, WASM and web app, and compile-checks what it can for those targets.
+- Android and Windows packaging need the platform toolchains (Android SDK/NDK, Windows WebView2/build tools); this Linux workspace compiles and tests the core, server, WASM and web app, and compile-checks what it can for those targets. The Windows and Android apps are Tauri 2 Rust hosts that bundle the shared Keystone web UI; they are not native widget-toolkit rewrites, and app startup time (the <1 ms target) has not been benchmarked on a physical device, so it is not claimed.
+- The timetable export writes a Google Calendar-ready `.ics` file. Google has no public endpoint that silently adds a file to a personal calendar without OAuth, so the user imports the downloaded file in Google Calendar (the app opens Settings → Import & export and shows the two steps); nothing is uploaded automatically.
 - Bluetooth transport is provided through offline handoff bundle files (share via the OS Bluetooth/file sharing), not a custom BLE radio stack. Online P2P uses an E2E-encrypted relay rather than direct WebRTC/TCP NAT traversal.
 - Anki package (`.apkg`) binary import is not implemented; TSV import and TSV/CSV export are.
 - AI features need a reachable Omniroute instance or cloud endpoint and a valid key. Without it, all offline study features still work and AI controls explain how to connect.

@@ -1,7 +1,7 @@
 import type { App } from './app';
 import {
-  P2PClient, STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, command, createLocalBackup,
-  fetchServerInfo, getCloudMeta, isAiConfigured, isOnline, isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards,
+  P2PClient, STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, clearDeviceWorkspace, clearNativeStorage, command,
+  createLocalBackup, fetchServerInfo, getCloudMeta, isAiConfigured, isOnline, isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards,
   replaceEngineFromJson, replaceWorkspaceFromRecords, restoreLocalBackup, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
 } from './core';
 import { buildFullBackup, clearPendingRestore, parseBackup, restoreDeviceExtras, savePendingRestore } from './backup';
@@ -12,6 +12,9 @@ import type {
   Analytics, Card, ChatMsg, Deck, GeneratedCard, MergeSummary, Note, OnboardingInput, Priority, Route,
   SyncRecord, Task, Workspace,
 } from './types';
+import { applyTheme } from './examStore';
+import { invalidateDocs } from './syncDocs';
+import { setAuthDraft } from './views/sync';
 import type { AiCardsDraft, OnboardingDraft, SyncDraft } from './uistate';
 import { profileToDraft } from './uistate';
 import {
@@ -583,6 +586,8 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         try {
           const ws = restoreLocalBackup(id);
           app.ws = ws;
+          invalidateDocs();
+          applyTheme();
           app.ui.notes.draft = null;
           app.ui.notes.selectedId = null;
           app.ensureNoteDraft(null, true);
@@ -1642,13 +1647,14 @@ function onNoteFieldInput(app: App, fieldName: string, value: string): void {
 function openSync(app: App): void {
   const meta = getCloudMeta();
   app.ui.syncDraft = {
-    serverUrl: '',
+    serverUrl: meta.serverUrl || '',
     code: app.ui.account?.code || app.ui.syncDraft.code || meta.code,
     autoSync: meta.autoSync,
     p2pServerUrl: app.ui.syncDraft.p2pServerUrl || '',
     p2pCode: app.ui.syncDraft.p2pCode || app.ui.account?.code || meta.code,
     joinMode: !meta.connected ? (isWorkspaceUntouched() ? 'replace' : 'merge') : app.ui.syncDraft.joinMode,
   };
+  setAuthDraft(null);
   app.ui.authError = '';
   app.ui.modal = 'sync';
   app.ui.syncTab = 'account';
@@ -1669,6 +1675,15 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
   const email = field(form, '[name="email"]').trim();
   const password = field(form, '[name="password"]');
   const name = mode === 'register' ? field(form, '[name="name"]').trim() : '';
+  const serverField = form.querySelector<HTMLInputElement>('[name="serverUrl"]');
+  const raw = serverField ? serverField.value.trim().replace(/\/+$/, '') : '';
+  // Keep everything typed so an error lets the student fix one field and retry.
+  setAuthDraft({
+    name: mode === 'register' ? field(form, '[name="name"]') : '',
+    email: field(form, '[name="email"]'),
+    password,
+    serverUrl: serverField ? serverField.value : '',
+  });
   app.ui.authError = '';
   if (mode === 'register' && name.length < 2) {
     app.ui.authError = 'Enter your name (at least 2 characters).';
@@ -1690,6 +1705,22 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
     app.render();
     return;
   }
+  // Apps (Android, Windows) can sign in to a Keystone server the student enters here.
+  if (serverField) {
+    if (raw && !/^https?:\/\/[^\s/]+/i.test(raw)) {
+      app.ui.authError = 'Enter the full server address, starting with http:// or https://.';
+      app.render();
+      return;
+    }
+    if (raw && isMobileShell() && /^http:\/\//i.test(raw)) {
+      // Android and iOS WebViews block plain HTTP in release builds, so say why up front.
+      app.ui.authError = 'This app needs an https:// server address. Phones block plain http:// addresses.';
+      app.render();
+      return;
+    }
+    const current = getCloudMeta();
+    if (raw !== (current.serverUrl || '')) saveCloudMeta({ ...current, serverUrl: raw });
+  }
   const submit = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
   if (submit) {
     submit.disabled = true;
@@ -1697,6 +1728,7 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
   }
   try {
     const data = await accountAuth(mode, mode === 'register' ? { name, email, password } : { email, password });
+    setAuthDraft(null);
     app.ui.authError = '';
     const outcome = await app.applyAccountSession(data);
     if (outcome === 'needs-sync') {
@@ -1732,7 +1764,7 @@ async function changeCloudSync(app: App, enabled: boolean): Promise<void> {
     app.ui.account = { ...account, settings: { cloud_sync: res.cloud_sync } };
     const meta = getCloudMeta();
     if (enabled) {
-      saveCloudMeta({ ...meta, serverUrl: '', code: account.code, connected: true, cursor: 0, lastSyncAt: null });
+      saveCloudMeta({ ...meta, serverUrl: meta.serverUrl || '', code: account.code, connected: true, cursor: 0, lastSyncAt: null });
       app.ui.syncDraft.code = account.code;
       app.ui.cloudStatus = 'offline';
       app.ui.cloudMessage = '';
@@ -1740,7 +1772,7 @@ async function changeCloudSync(app: App, enabled: boolean): Promise<void> {
       await app.syncCloud(false);
     } else {
       clearPendingRestore();
-      saveCloudMeta({ ...meta, serverUrl: '', code: account.code, connected: false, cursor: 0, lastSyncAt: null });
+      saveCloudMeta({ ...meta, serverUrl: meta.serverUrl || '', code: account.code, connected: false, cursor: 0, lastSyncAt: null });
       app.ui.cloudStatus = 'offline';
       app.ui.cloudMessage = '';
       app.toast('Cloud sync is off. The server copy is deleted; your work stays on this device.', 'success');
@@ -2110,6 +2142,8 @@ async function processBackupRestore(app: App, file: File): Promise<void> {
       ws = replaceEngineFromJson(JSON.stringify(parsed.workspace));
     }
     app.ws = ws;
+    invalidateDocs();
+    applyTheme();
     app.ui.importErrorSettings = '';
     app.ui.notes.draft = null;
     app.ui.notes.selectedId = null;
@@ -2135,7 +2169,7 @@ async function processBackupRestore(app: App, file: File): Promise<void> {
         try {
           await accountRestoreCloud(records);
           clearPendingRestore();
-          saveCloudMeta({ ...getCloudMeta(), serverUrl: '', code: account.code, connected: true, cursor: 0, lastSyncAt: Date.now() });
+          saveCloudMeta({ ...getCloudMeta(), serverUrl: getCloudMeta().serverUrl || '', code: account.code, connected: true, cursor: 0, lastSyncAt: Date.now() });
           app.toast('Backup restored on this device and in your account.', 'success');
         } catch (error) {
           savePendingRestore(accountEmail, records);
@@ -2167,17 +2201,11 @@ async function performReset(app: App): Promise<void> {
   } catch {
     /* the folder connection is best-effort; workspace data is still cleared below */
   }
-  try {
-    localStorage.removeItem(STORAGE.state);
-    localStorage.removeItem(STORAGE.sync);
-    localStorage.removeItem(STORAGE.ui);
-    localStorage.removeItem(STORAGE.touched);
-    // Calendar import and revision plan are device-local too.
-    localStorage.removeItem('keystone.calendar.v1');
-    localStorage.removeItem('keystone.revision.v1');
-  } catch {
-    /* ignore */
-  }
+  // Wipe the native autosave file (Windows/Android apps), the workspace and every local
+  // mirror (timetable, revision plan, Pomodoro log, practice data, prefs) so nothing can
+  // come back on the next start.
+  await clearNativeStorage();
+  clearDeviceWorkspace();
   try {
     history.replaceState(null, '', window.location.pathname);
   } catch {

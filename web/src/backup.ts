@@ -1,5 +1,6 @@
-// Full user backup: one JSON file with the workspace, sync records and device-only study data
-// (calendar, revision plan, Pomodoro settings and past-paper results). Works signed in or not.
+// Full user backup: one JSON file with the workspace (including synced documents), sync
+// records and the local mirrors of study data (calendar, revision plan, Pomodoro settings
+// and past-paper results). Works signed in or not.
 
 import { command } from './core';
 import type { AccountState, SyncRecord, Workspace } from './types';
@@ -8,11 +9,12 @@ export const BACKUP_FORMAT = 'keystone-backup';
 export const BACKUP_VERSION = 2;
 export const PENDING_RESTORE_KEY = 'keystone.pending-restore.v1';
 
-/** Device-local study data that is not part of the synced workspace. */
+/** Study-data mirrors kept in localStorage; the synced documents in the workspace hold the same data. */
 export const DEVICE_KEYS = {
   calendar: 'keystone.calendar.v1',
   revision: 'keystone.revision.v1',
   pomodoro: 'keystone.pomodoro.v1',
+  results: 'keystone.papers.v1',
   papers: 'keystone.papers.v1',
   attempt: 'keystone.papers.attempt.v1',
   history: 'keystone.papers.history.v1',

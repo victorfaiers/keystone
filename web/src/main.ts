@@ -12,6 +12,21 @@ import { App } from './app';
 const root = document.getElementById('app');
 if (!root) throw new Error('Missing #app root element.');
 
+// Tell CSS and the UI which device shell is running, so touch devices never show
+// keyboard-shortcut hints and each app gets device-sized controls.
+(() => {
+  const tauri = '__TAURI_INTERNALS__' in window;
+  const mobileShell = (window as unknown as { __KEYSTONE_MOBILE__?: boolean }).__KEYSTONE_MOBILE__ === true;
+  document.documentElement.dataset.platform = mobileShell ? 'android' : tauri ? 'windows' : 'web';
+  let touch = mobileShell;
+  try {
+    touch = touch || (Boolean(window.matchMedia?.('(pointer: coarse)').matches) && !window.matchMedia?.('(any-pointer: fine)').matches);
+  } catch {
+    /* matchMedia unavailable */
+  }
+  if (touch) document.documentElement.dataset.touch = 'true';
+})();
+
 // Offline mode for the web / installed PWA. The Windows and Android apps already bundle every file.
 if ('serviceWorker' in navigator && !('__TAURI_INTERNALS__' in window) && window.isSecureContext) {
   window.addEventListener('load', () => {

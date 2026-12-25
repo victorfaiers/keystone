@@ -226,6 +226,29 @@ impl Engine {
                 let records = records_from_workspace(&self.ws);
                 Ok((json!({ "records": records }), false))
             }
+            "docs_list" => {
+                // Includes tombstones so clients can tell “never stored” from “deleted everywhere”.
+                let kind = opt_string(args, "kind");
+                let docs: Vec<&keystone_core::Doc> = self
+                    .ws
+                    .docs
+                    .iter()
+                    .filter(|d| kind.as_deref().map(|k| d.kind == k).unwrap_or(true))
+                    .collect();
+                Ok((json!({ "docs": docs }), false))
+            }
+            "doc_set" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("Missing document id.")?;
+                let kind = args.get("kind").and_then(|v| v.as_str()).ok_or("Missing document kind.")?;
+                let data = args.get("data").cloned().unwrap_or(Value::Null);
+                let doc = self.ws.set_doc(id, kind, data, now)?;
+                Ok((json!({ "doc": doc }), true))
+            }
+            "doc_delete" => {
+                let id = args.get("id").and_then(|v| v.as_str()).ok_or("Missing document id.")?;
+                self.ws.delete_doc(id, now)?;
+                Ok((json!(null), true))
+            }
             "merge_records" => {
                 let records: Vec<SyncRecord> = parse_value(args.get("records"), "sync records")?;
                 let summary = merge_sync_records(&mut self.ws, &records);

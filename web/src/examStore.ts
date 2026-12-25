@@ -2,12 +2,14 @@
 // mock analysis, exam planner, cover checks, custom papers and local prefs.
 import type { MarkPoint, PaperQuestion } from './data/schema';
 import type { SelfMark } from './uistate';
+import { isSyncedStoreKey, mirrorStore, readSyncedStore, removeSyncedStore, writeSyncedStore } from './syncDocs';
 
 export type Confidence = 'low' | 'medium' | 'high';
 export type AttemptKind = 'practice' | 'paper' | 'retry';
 export type MistakeReason = 'knowledge' | 'method' | 'wording' | 'timing' | 'careless' | 'other';
 
 export const STORAGE = {
+  results: 'keystone.papers.v1',
   attempt: 'keystone.papers.attempt.v1',
   history: 'keystone.papers.history.v1',
   custom: 'keystone.papers.custom.v1',
@@ -22,7 +24,18 @@ export const STORAGE = {
 export function readStore<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    const legacy: unknown = raw ? (JSON.parse(raw) as unknown) : undefined;
+    if (isSyncedStoreKey(key)) {
+      // Synced documents are the source of truth; the local mirror seeds them once on upgrade.
+      const synced = readSyncedStore(key, legacy);
+      if (synced.found) {
+        // Documents win; refresh the local mirror so backups carry the same values.
+        mirrorStore(key, synced.value);
+        if (synced.value === null || synced.value === undefined) return fallback;
+        return synced.value as T;
+      }
+    }
+    return legacy !== undefined ? (legacy as T) : fallback;
   } catch {
     return fallback;
   }
@@ -32,7 +45,14 @@ export function writeStore(key: string, value: unknown): void {
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    /* storage is full or blocked; the current view still works */
+    /* storage is full or blocked; the synced documents and the current view still work */
+  }
+  if (isSyncedStoreKey(key)) {
+    try {
+      writeSyncedStore(key, value);
+    } catch {
+      /* the local mirror above keeps the data; it uploads on the next sync */
+    }
   }
 }
 
@@ -41,6 +61,13 @@ export function removeStore(key: string): void {
     localStorage.removeItem(key);
   } catch {
     /* ignore */
+  }
+  if (isSyncedStoreKey(key)) {
+    try {
+      removeSyncedStore(key);
+    } catch {
+      /* ignore */
+    }
   }
 }
 

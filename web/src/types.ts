@@ -183,6 +183,8 @@ export interface AccountPayload {
   code: string;
   workspace?: string;
   settings?: Partial<AccountSettings>;
+  /** Session token returned only to app shells; the website uses the HttpOnly cookie instead. */
+  token?: string;
 }
 
 export interface ReviewLog {
@@ -193,6 +195,15 @@ export interface ReviewLog {
   reviewed_at: number;
   elapsed_ms: number;
   scheduled_days: number;
+  rev: Rev;
+  deleted: boolean;
+}
+
+export interface SyncedDoc {
+  id: string;
+  kind: string;
+  data: unknown;
+  updated_at: number;
   rev: Rev;
   deleted: boolean;
 }
@@ -208,6 +219,8 @@ export interface Workspace {
   tasks: Task[];
   review_logs: ReviewLog[];
   rag_marks: RagMark[];
+  /** Synced documents: school calendar, revision plan, settings and practice data. */
+  docs?: SyncedDoc[];
 }
 
 export interface DayStat {
@@ -314,6 +327,8 @@ export interface CloudMeta {
   connected: boolean;
   cursor: number;
   lastSyncAt: number | null;
+  /** App shells only: bearer token for the signed-in Keystone server (never set on the website). */
+  sessionToken?: string;
 }
 
 export interface LinkRef {

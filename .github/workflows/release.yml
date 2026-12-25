@@ -143,8 +143,14 @@ jobs:
           SDKMANAGER="$(find "$SDK/cmdline-tools" -path '*/bin/sdkmanager' 2>/dev/null | sort -V | tail -n 1)"
           if [ -z "$SDKMANAGER" ]; then echo "sdkmanager was not found under $SDK/cmdline-tools"; exit 1; fi
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "ndk;27.0.12077973" "platforms;android-35" "build-tools;35.0.0" "platforms;android-36" "build-tools;36.0.0"
-          NDK_DIR="$SDK/ndk/27.0.12077973"
+          # Tauri CLI 2.13.1 builds with compileSdk/targetSdk 37 on AGP 9.5, Gradle 9 and NDK 29.
+          # API 37 ships as platforms;android-37.0 (there is no plain platforms;android-37).
+          "$SDKMANAGER" \
+            "ndk;29.0.13846066" \
+            "platforms;android-35" "build-tools;35.0.0" \
+            "platforms;android-36" "build-tools;36.0.0" \
+            "platforms;android-37.0" "build-tools;37.0.0"
+          NDK_DIR="$SDK/ndk/29.0.13846066"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"

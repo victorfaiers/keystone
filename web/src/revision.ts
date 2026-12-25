@@ -1,10 +1,14 @@
-// School calendar import (.ics) and the revision timetable.
+// School calendar import/export (.ics) and the revision timetable.
 //
 // Keystone ships no school timetable: every student's timetable is different.
 // A student imports their own school calendar file in Settings -> Timetable.
-// The imported events and the revision plan are stored on this device only.
+// The imported events and the revision plan are synced documents: they upload to the
+// account on the next sync and merge newest-wins with offline edits from other devices.
 
 import type { RagSubjectSeed } from './data/schema';
+import {
+  batchDocs, deleteDoc, docVersion, docsWithPrefix, getDoc, hasDocRecord, mirrorStore, putDoc,
+} from './syncDocs';
 
 export interface SchoolEvent {
   /** Local date key YYYY-MM-DD. */
@@ -160,54 +164,75 @@ export function hhmmFromMinutes(mins: number): string {
 
 // ----------------------------- storage -----------------------------
 
+const CALENDAR_DOC = 'calendar';
+const REVISION_CONFIG_DOC = 'revision-config';
+const REVISION_OVERRIDE_PREFIX = 'revision-override:';
+
 let calendarCache: SchoolCalendar | null | undefined;
+let calendarCacheVersion = -1;
+
+function normalizeCalendar(parsed: Partial<SchoolCalendar> | null | undefined): SchoolCalendar | null {
+  if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.events)) return null;
+  const events: SchoolEvent[] = parsed.events
+    .filter((e): e is SchoolEvent => Boolean(e && typeof e.d === 'string' && typeof e.s === 'string' && typeof e.e === 'string' && typeof e.t === 'string'))
+    .map((e) => ({
+      d: e.d.split('T')[0],
+      s: e.s,
+      e: e.e,
+      t: e.t,
+      r: typeof e.r === 'string' ? e.r : '',
+      k: typeof e.k === 'string' && e.k ? e.k : null,
+    }));
+  return {
+    version: 1,
+    enabled: parsed.enabled !== false,
+    fileName: typeof parsed.fileName === 'string' ? parsed.fileName : 'school-calendar.ics',
+    importedAt: Number(parsed.importedAt) || 0,
+    events,
+    total: Number(parsed.total) || events.length,
+  };
+}
 
 export function loadCalendar(): SchoolCalendar | null {
-  if (calendarCache !== undefined) return calendarCache;
+  const v = docVersion();
+  if (calendarCache !== undefined && calendarCacheVersion === v) return calendarCache;
+  let cal: SchoolCalendar | null = null;
+  let mirrored = false;
   try {
-    const raw = localStorage.getItem(CALENDAR_KEY);
-    if (!raw) {
-      calendarCache = null;
-      return null;
+    const doc = getDoc<Partial<SchoolCalendar>>(CALENDAR_DOC);
+    if (doc) {
+      cal = normalizeCalendar(doc);
+      mirrored = true;
+    } else if (!hasDocRecord(CALENDAR_DOC)) {
+      // Upgrade path: the timetable was device-only before documents were synced.
+      // Move it into the workspace so the next sync uploads it to the account.
+      const raw = localStorage.getItem(CALENDAR_KEY);
+      if (raw) {
+        const legacy = normalizeCalendar(JSON.parse(raw) as Partial<SchoolCalendar>);
+        if (legacy) {
+          putDoc(CALENDAR_DOC, 'calendar', legacy);
+          cal = legacy;
+        }
+      }
+    } else {
+      // A tombstone exists: the timetable was removed on another device.
+      mirrored = true;
     }
-    const parsed = JSON.parse(raw) as Partial<SchoolCalendar>;
-    if (parsed.version !== 1 || !Array.isArray(parsed.events)) {
-      calendarCache = null;
-      return null;
-    }
-    const events: SchoolEvent[] = parsed.events
-      .filter((e): e is SchoolEvent => Boolean(e && typeof e.d === 'string' && typeof e.s === 'string' && typeof e.e === 'string' && typeof e.t === 'string'))
-      .map((e) => ({
-        d: e.d.split('T')[0],
-        s: e.s,
-        e: e.e,
-        t: e.t,
-        r: typeof e.r === 'string' ? e.r : '',
-        k: typeof e.k === 'string' && e.k ? e.k : null,
-      }));
-    calendarCache = {
-      version: 1,
-      enabled: parsed.enabled !== false,
-      fileName: typeof parsed.fileName === 'string' ? parsed.fileName : 'school-calendar.ics',
-      importedAt: Number(parsed.importedAt) || 0,
-      events,
-      total: Number(parsed.total) || events.length,
-    };
-    return calendarCache;
+    if (mirrored) mirrorStore(CALENDAR_KEY, cal);
   } catch {
-    calendarCache = null;
-    return null;
+    cal = null;
   }
+  calendarCache = cal;
+  calendarCacheVersion = docVersion();
+  return cal;
 }
 
 export function saveCalendar(calendar: SchoolCalendar | null): void {
   calendarCache = calendar;
-  try {
-    if (calendar) localStorage.setItem(CALENDAR_KEY, JSON.stringify(calendar));
-    else localStorage.removeItem(CALENDAR_KEY);
-  } catch {
-    // Storage full or blocked: the calendar still works for this session.
-  }
+  mirrorStore(CALENDAR_KEY, calendar);
+  if (calendar) putDoc(CALENDAR_DOC, 'calendar', calendar);
+  else deleteDoc(CALENDAR_DOC);
+  calendarCacheVersion = docVersion();
 }
 
 export function clearCalendarCache(): void {
@@ -233,23 +258,75 @@ function cleanOverrides(input: unknown): Record<string, RevisionOverride> {
   return out;
 }
 
-export function loadRevisionStore(): RevisionStore {
+function readLegacyRevision(): RevisionStore | null {
   try {
     const raw = localStorage.getItem(REVISION_KEY);
-    if (!raw) return { config: null, overrides: {} };
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<RevisionStore>;
     const config = parsed.config && typeof parsed.config === 'object' ? (parsed.config as RevisionConfig) : null;
-    return { config, overrides: cleanOverrides(parsed.overrides) };
+    const overrides = cleanOverrides(parsed.overrides);
+    if (!config && Object.keys(overrides).length === 0) return null;
+    return { config, overrides };
   } catch {
-    return { config: null, overrides: {} };
+    return null;
+  }
+}
+
+export function loadRevisionStore(): RevisionStore {
+  try {
+    const overrideDocs = docsWithPrefix(REVISION_OVERRIDE_PREFIX);
+    if (hasDocRecord(REVISION_CONFIG_DOC) || overrideDocs.length > 0) {
+      const stored = getDoc<Partial<RevisionConfig>>(REVISION_CONFIG_DOC);
+      const config = stored && typeof stored === 'object' ? (stored as RevisionConfig) : null;
+      const overrides: Record<string, RevisionOverride> = {};
+      for (const doc of overrideDocs) {
+        if (doc.deleted) continue;
+        const id = doc.id.slice(REVISION_OVERRIDE_PREFIX.length);
+        const cleaned = cleanOverrides({ [id]: doc.data });
+        if (cleaned[id]) overrides[id] = cleaned[id];
+      }
+      // Keep the mirror fresh so backups and early boot see the same plan.
+      mirrorStore(REVISION_KEY, { config, overrides });
+      return { config, overrides };
+    }
+    // Upgrade path: move the device-only plan into synced documents.
+    const legacy = readLegacyRevision();
+    if (!legacy) return { config: null, overrides: {} };
+    batchDocs(() => {
+      if (legacy.config) putDoc(REVISION_CONFIG_DOC, 'revision-config', legacy.config, { notify: false });
+      for (const [id, override] of Object.entries(legacy.overrides)) {
+        putDoc(`${REVISION_OVERRIDE_PREFIX}${id}`, 'revision-override', override, { notify: false });
+      }
+    });
+    return legacy;
+  } catch {
+    return readLegacyRevision() ?? { config: null, overrides: {} };
   }
 }
 
 export function saveRevisionStore(store: RevisionStore): void {
+  mirrorStore(REVISION_KEY, { config: store.config, overrides: store.overrides });
   try {
-    localStorage.setItem(REVISION_KEY, JSON.stringify({ config: store.config, overrides: store.overrides }));
-  } catch {
-    // Storage full or blocked: the plan still works for this session.
+    const prev = loadRevisionStore();
+    batchDocs(() => {
+      if (JSON.stringify(prev.config) !== JSON.stringify(store.config)) {
+        if (store.config) putDoc(REVISION_CONFIG_DOC, 'revision-config', store.config, { notify: false });
+        else if (hasDocRecord(REVISION_CONFIG_DOC)) deleteDoc(REVISION_CONFIG_DOC, { notify: false });
+      }
+      const prevIds = new Set(Object.keys(prev.overrides));
+      const nextIds = new Set(Object.keys(store.overrides));
+      for (const id of nextIds) {
+        if (JSON.stringify(prev.overrides[id]) === JSON.stringify(store.overrides[id])) continue;
+        putDoc(`${REVISION_OVERRIDE_PREFIX}${id}`, 'revision-override', store.overrides[id], { notify: false });
+      }
+      for (const id of prevIds) {
+        if (nextIds.has(id)) continue;
+        if (hasDocRecord(`${REVISION_OVERRIDE_PREFIX}${id}`)) deleteDoc(`${REVISION_OVERRIDE_PREFIX}${id}`, { notify: false });
+      }
+    });
+  } catch (error) {
+    // The local mirror above keeps the plan; it uploads on the next sync.
+    console.warn('Could not store the revision plan in synced documents', error);
   }
 }
 
@@ -967,4 +1044,124 @@ export function subtopicTitle(sheets: RagSubjectSeed[], subjectId: string, subto
     }
   }
   return null;
+}
+
+// ----------------------------- .ics export (Google Calendar-ready) -----------------------------
+
+function icsEscape(text: string): string {
+  return text
+    .replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r|\n/g, '\\n')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,');
+}
+
+/** Fold a content line at 75 octets without splitting a UTF-8 character (RFC 5545 §3.1). */
+function icsFold(line: string): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(line).length <= 75) return line;
+  const parts: string[] = [];
+  let current = '';
+  let bytes = 0;
+  let limit = 75;
+  for (const ch of line) {
+    const size = encoder.encode(ch).length;
+    if (bytes + size > limit) {
+      parts.push(current);
+      current = ' ';
+      bytes = 1;
+    }
+    current += ch;
+    bytes += size;
+  }
+  if (current) parts.push(current);
+  return parts.join('\r\n');
+}
+
+function icsUtcStamp(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}T${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`;
+}
+
+/** Convert a lesson's device-local date and time into a UTC stamp for iCalendar. */
+function icsEventStamp(dateKey: string, hhmm: string): string {
+  const [y, mo, d] = dateKey.split('-').map(Number);
+  const [h, mi] = hhmm.split(':').map(Number);
+  // `new Date(y, mo - 1, d, h, mi)` uses the device's offset for that date, so DST is handled.
+  return icsUtcStamp(new Date(y || 1970, (mo || 1) - 1, d || 1, h || 0, mi || 0, 0, 0).getTime());
+}
+
+function deviceTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
+}
+
+/** Stable UID for an event, so re-exporting the same timetable produces the same identities. */
+function icsUid(parts: string[]): string {
+  const text = parts.join('|');
+  let a = 0x811c9dc5;
+  let b = 0x9e3779b9;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 0x01000193) >>> 0;
+    b = (Math.imul(b ^ code, 0x85ebca6b) + i) >>> 0;
+  }
+  return `ks-${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}@keystone.study`;
+}
+
+export interface TimetableExport {
+  text: string;
+  count: number;
+  fileName: string;
+}
+
+/**
+ * Export only the school timetable as a clean iCalendar file that Google Calendar,
+ * Outlook and Apple Calendar accept. Times are written as UTC instants computed from the
+ * device's own time zone and the date (so summer time is right and no VTIMEZONE is
+ * needed), every line is CRLF-terminated and folded at 75 octets, and every event has a
+ * stable UID, DTSTAMP, DTSTART and DTEND. All-day entries, blank titles and duplicates
+ * never reach the file.
+ */
+export function exportTimetableIcs(calendar: SchoolCalendar, now = Date.now()): TimetableExport {
+  const events = [...calendar.events]
+    .filter((ev) => /^\d{4}-\d{2}-\d{2}$/.test(ev.d) && /^\d{2}:\d{2}$/.test(ev.s) && /^\d{2}:\d{2}$/.test(ev.e) && minutesOf(ev.e) > minutesOf(ev.s) && ev.t.trim().length > 0)
+    .sort((a, b) => a.d.localeCompare(b.d) || a.s.localeCompare(b.s) || a.t.localeCompare(b.t));
+  const stamp = icsUtcStamp(now);
+  const lines: string[] = [
+    'BEGIN:VCALENDAR',
+    'PRODID:-//Keystone//School Timetable//EN',
+    'VERSION:2.0',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'X-WR-CALNAME:School timetable',
+    `X-WR-TIMEZONE:${deviceTimeZone()}`,
+  ];
+  const seen = new Set<string>();
+  let count = 0;
+  for (const ev of events) {
+    const uid = icsUid([ev.d, ev.s, ev.e, ev.t, ev.r]);
+    // Keep one event per lesson; a repeated row in the import would confuse calendar apps.
+    const fingerprint = `${ev.d}|${ev.s}|${ev.e}|${ev.t.toLowerCase()}`;
+    if (seen.has(fingerprint)) continue;
+    seen.add(fingerprint);
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:${uid}`,
+      `DTSTAMP:${stamp}`,
+      `DTSTART:${icsEventStamp(ev.d, ev.s)}`,
+      `DTEND:${icsEventStamp(ev.d, ev.e)}`,
+      `SUMMARY:${icsEscape(ev.t.trim())}`,
+    );
+    if (ev.r.trim()) lines.push(`LOCATION:${icsEscape(ev.r.trim())}`);
+    lines.push('DESCRIPTION:School lesson from your Keystone timetable', 'END:VEVENT');
+    count += 1;
+  }
+  lines.push('END:VCALENDAR');
+  const text = `${lines.map(icsFold).join('\r\n')}\r\n`;
+  return { text, count, fileName: 'school-timetable.ics' };
 }
