@@ -1,5 +1,6 @@
 import type { App } from '../app';
 import { subjectInfo } from '../derive';
+import { renderMusicMini } from './music';
 import { esc, fmtDuration, icon, renderCloze, renderMarkdown, tint } from '../ui';
 
 const RATING_META = [
@@ -102,7 +103,8 @@ export function renderStudyOverlay(app: App): string {
             <p>Say the answer out loud, then reveal it.</p>
           </div>`}
       </div>
-      <p class="study-tip">${icon('keyboard')} ${s.revealed ? 'Press 1–4 to rate · Space is disabled while choosing · U to undo' : 'Press Space or Enter to reveal'}</p>
+      ${renderMusicMini()}
+      <p class="study-tip keyboard-only-hint">${icon('keyboard')} ${s.revealed ? 'Press 1–4 to rate · Space is disabled while choosing · U to undo' : 'Press Space or Enter to reveal'}</p>
     </main>
   </div>`;
 }

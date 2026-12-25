@@ -5,7 +5,7 @@
 
 import type { App } from './app';
 import { openAiCards, sendTutorMessage } from './actions';
-import { apiFetch, clearAuthToken, clearDeviceWorkspace, command, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta } from './core';
+import { apiFetch, clearAuthToken, clearDeviceWorkspace, clearNativeStorage, command, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta } from './core';
 import { activeDecks, activeNotes, subjectIds } from './derive';
 import { KNOWLEDGE } from './data/ko';
 import { PAPER_QUESTIONS } from './data/papers';
@@ -17,7 +17,7 @@ import type { PomoTarget } from './pomodoro';
 import { findSubtopic, subtopicSelectHtml } from './taskLinks';
 import {
   applyTheme, checkedPoints, customPaperId, customPaperKey, dismissNotice, gradeFromPoints, loadActiveAttempt, loadCustomPapers,
-  loadExamPlan, loadHistory, loadMistakes, loadMocks, loadPrefs, newId, questionTotal, recordMistakesFromAttempt, removeStore,
+  loadExamPlan, loadHistory, loadMistakes, loadMocks, loadPrefs, newId, questionTotal, readStore, recordMistakesFromAttempt, removeStore,
   saveActiveAttempt, saveCoverCheck, saveCustomPapers, saveExamPlan, saveHistory, saveMistakes, saveMocks, savePrefs,
   scoreQuestion, summarizeAttempt, updateMistakeAfterRetry, isCustomPaperKey, STORAGE, writeStore,
   type AiMarkResult, type AttemptKind, type CoverCheckRecord, type CustomPaper, type EssayCoachState, type ExamEntry,
@@ -27,9 +27,12 @@ import { aiHintForQuestion, aiMarkAnswer, aiPointsToAwards, aiPointsToChecks, co
 import { allQuestions, customQuestions, findQuestion, questionsForPaper } from './paperBank';
 import { blankDraftQuestion, blankImportDraft, draftsToQuestions, extractPdfText, parsePaperJson, parsePaperText, type ImportDraft } from './paperImport';
 import {
-  defaultRevisionSubjects, importIcsText, loadCalendar, loadRevisionStore, normalizeRevisionConfig,
+  defaultRevisionSubjects, exportTimetableIcs, importIcsText, loadCalendar, loadRevisionStore, normalizeRevisionConfig,
   saveCalendar, saveRevisionStore, type RevisionConfig, type RevisionOverride,
 } from './revision';
+import { getMusic, playSpotify, setMusicTrack, setMusicVolume, setSpotifyUrl, spotifyEmbedUrl, stopAllMusic, stopSpotify, toggleMusic } from './music';
+import { setSpotifyDraft, setSpotifyError } from './views/music';
+import { downloadFile } from './ui';
 import { currentPlan } from './views/timetable';
 import { activeRagMarks, markFor, ragSubjects, sheetsForSubject } from './views/rag';
 import { findKnowledgeForTopic } from './views/knowledge';
@@ -41,9 +44,7 @@ const PAPER_RESULTS_KEY = 'keystone.papers.v1';
 
 export function loadPaperResults(): Record<string, SelfMark> {
   try {
-    const raw = localStorage.getItem(PAPER_RESULTS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, string>;
+    const parsed = readStore<Record<string, string>>(PAPER_RESULTS_KEY, {});
     const out: Record<string, SelfMark> = {};
     for (const [id, mark] of Object.entries(parsed || {})) {
       if (mark === 'full' || mark === 'partial' || mark === 'none') out[id] = mark;
@@ -55,11 +56,7 @@ export function loadPaperResults(): Record<string, SelfMark> {
 }
 
 function savePaperResults(results: Record<string, SelfMark>): void {
-  try {
-    localStorage.setItem(PAPER_RESULTS_KEY, JSON.stringify(results));
-  } catch {
-    // Storage blocked: results still last for this session.
-  }
+  writeStore(PAPER_RESULTS_KEY, results);
 }
 
 function go(app: App, route: Route): void {
@@ -1902,6 +1899,74 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement)
       return true;
     }
 
+    // ---------------- Study soundtrack ----------------
+    case 'music-toggle': {
+      toggleMusic();
+      setSpotifyError('');
+      app.render();
+      return true;
+    }
+    case 'music-off': {
+      stopAllMusic();
+      app.render();
+      return true;
+    }
+    case 'music-spotify-play': {
+      const input = document.getElementById('music-spotify-url') as HTMLInputElement | null;
+      const raw = (input ? input.value : getMusic().spotifyUrl).trim();
+      if (!spotifyEmbedUrl(raw)) {
+        // Keep what the user typed in the box so they can fix it.
+        setSpotifyDraft(raw);
+        setSpotifyError('That is not a Spotify playlist, album or track link. In Spotify use Share → Copy link, then paste it here.');
+        app.render();
+        return true;
+      }
+      setSpotifyDraft(null);
+      setSpotifyError('');
+      setSpotifyUrl(raw);
+      playSpotify();
+      app.toast('Spotify player opened in the corner.', 'success');
+      app.render();
+      return true;
+    }
+    case 'music-spotify-stop': {
+      stopSpotify();
+      app.render();
+      return true;
+    }
+    case 'music-spotify-clear': {
+      setSpotifyDraft(null);
+      setSpotifyError('');
+      stopSpotify();
+      setSpotifyUrl('');
+      app.render();
+      return true;
+    }
+
+    // ---------------- Export the school timetable for Google Calendar ----------------
+    case 'tt-export-ics': {
+      const cal = loadCalendar();
+      if (!cal || cal.events.length === 0) {
+        app.toast('Import a school timetable first.', 'info');
+        return true;
+      }
+      const out = exportTimetableIcs(cal);
+      if (out.count === 0) {
+        app.toast('That timetable has no timed lessons to export.', 'info');
+        return true;
+      }
+      downloadFile(out.fileName, out.text, 'text/calendar;charset=utf-8');
+      const message = `Exported ${out.count} lessons to ${out.fileName}. In Google Calendar open Settings → Import & export → Import, choose the file and pick your home calendar.`;
+      app.ui.timetableNotice = { message, ok: true };
+      app.toast('Timetable file downloaded. Import it in Google Calendar.', 'success');
+      app.render();
+      return true;
+    }
+    case 'tt-open-google-import': {
+      window.open('https://calendar.google.com/calendar/u/0/r/settings/export', '_blank', 'noopener,noreferrer');
+      return true;
+    }
+
     // ---------------- Menu, account, tutor ----------------
     case 'open-menu':
       app.ui.modal = 'menu';
@@ -1936,6 +2001,7 @@ async function signOut(app: App): Promise<void> {
     synced = app.ui.cloudStatus === 'synced' && Boolean(getCloudMeta().lastSyncAt);
   }
   try {
+    // apiFetch sends the app shell's bearer token (or the website cookie) so the server ends the session.
     await apiFetch('/api/auth/logout', { method: 'POST' });
   } catch {
     // Offline or server unreachable: sign out locally anyway.
@@ -1947,6 +2013,7 @@ async function signOut(app: App): Promise<void> {
   lastRagRow = null;
   if (synced) {
     // Everything is safe in the account. Shared school computers keep no copy of the work.
+    await clearNativeStorage();
     clearDeviceWorkspace();
     if (location.pathname.startsWith('/app')) window.location.assign('/');
     else window.location.reload();
@@ -1954,7 +2021,7 @@ async function signOut(app: App): Promise<void> {
   }
   // Offline or the last sync failed: keep this device's copy, but mark it as belonging to a
   // signed-out account so the next account that signs in here starts clean instead of inheriting it.
-  saveCloudMeta({ ...before, serverUrl: '', connected: false, code: accountCode, cursor: 0 });
+  saveCloudMeta({ ...before, serverUrl: before.serverUrl || '', connected: false, code: accountCode, cursor: 0, sessionToken: '' });
   app.ui.cloudStatus = 'offline';
   app.ui.cloudMessage = '';
   app.refreshSyncPillDom();
@@ -1970,6 +2037,17 @@ async function signOut(app: App): Promise<void> {
 /** Input events. Returns true when handled. */
 export function handleStudyInput(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean {
   const kind = el.dataset.input || '';
+  if (kind === 'music-volume') {
+    setMusicVolume(Number(el.value));
+    const label = document.querySelector('[data-music-volume-label]');
+    if (label) label.textContent = `${getMusic().volume}%`;
+    return true;
+  }
+  if (kind === 'music-spotify-url') {
+    setSpotifyDraft(el.value);
+    setSpotifyError('');
+    return true;
+  }
   if (kind === 'ko-query') {
     app.ui.knowledge.query = el.value;
     app.ui.knowledge.openId = null;
@@ -2041,6 +2119,11 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
     return true;
   }
   const kind = el.dataset.change || '';
+  if (kind === 'music-track') {
+    setMusicTrack(el.value as Parameters<typeof setMusicTrack>[0]);
+    app.render();
+    return true;
+  }
   if (kind === 'rev-block-subject') {
     const subjectId = el.value || '';
     app.ui.revBlockSubject = subjectId;

@@ -197,6 +197,7 @@ If GitHub cannot be reached, the download page falls back to files in `downloads
 | `KEYSTONE_GITHUB_TOKEN` | empty | Token for a private repository or higher GitHub API limits |
 | `KEYSTONE_RELEASES_URL` | empty | Overrides the Releases link (default: the repository's Releases page) |
 | `KEYSTONE_AI_CONFIG` | `ai.config.json` | Path to the AI provider config file |
+| `KEYSTONE_CORS_ORIGINS` | empty | Extra browser origins allowed to call the API (comma-separated), for a web client hosted on another origin. The Windows and Android app origins are always allowed |
 | `OMNIROUTE_BASE_URL` | `http://localhost:20128/v1` | Fallback AI endpoint root when `ai.config.json` is missing |
 | `OMNIROUTE_API_KEY` | empty | Fallback server-wide AI key |
 | `OMNIROUTE_MODEL` | `auto` | Fallback model name |

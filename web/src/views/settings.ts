@@ -4,7 +4,7 @@ import { subjectIds, subjectInfo } from '../derive';
 import { esc, examCountdown, fmtDateKeyLong, fmtRelative, icon, initials, plural, tint } from '../ui';
 import { loadCalendar } from '../revision';
 import { loadPrefs } from '../examStore';
-import { isMobileShell, isTauri } from '../vault';
+import { isMobileShell, isTauri, isTouchUI } from '../vault';
 import { modalHeader } from './sync';
 
 function profilePanel(app: App): string {
@@ -26,7 +26,7 @@ function profilePanel(app: App): string {
       <button type="button" class="btn btn-secondary btn-sm" data-action="edit-subjects">${icon('sliders-horizontal')} Edit subjects &amp; tiers</button>
     </div>
     <div class="settings-block">
-      <div class="settings-block-head"><h3>Appearance</h3><span>Saved on this device</span></div>
+      <div class="settings-block-head"><h3>Appearance</h3><span>Synced with your account</span></div>
       <div class="theme-picker" role="group" aria-label="Theme">
         ${([['light', 'Light', 'sun'], ['dark', 'Dark', 'moon'], ['contrast', 'High contrast', 'eye']] as const).map(([key, label, ic]) => {
           const active = loadPrefs().theme === key;
@@ -124,14 +124,17 @@ function timetablePanel(app: App): string {
       <div class="tt-settings-actions">
         <input type="file" id="settings-timetable-input" accept=".ics,.ical,text/calendar" hidden />
         <button type="button" class="btn ${cal ? 'btn-secondary' : 'btn-primary'}" data-action="tt-pick-calendar">${icon('upload')} ${cal ? 'Replace calendar (.ics)' : 'Import school calendar (.ics)'}</button>
+        ${cal ? `<button type="button" class="btn btn-primary" data-action="tt-export-ics">${icon('download')} Export for Google Calendar (.ics)</button>` : ''}
+        ${cal ? `<button type="button" class="btn btn-secondary" data-action="tt-open-google-import">${icon('external-link')} Open Google Calendar import</button>` : ''}
         ${cal ? `<button type="button" class="btn btn-secondary" data-action="tt-remove-calendar">${icon('trash-2')} Remove calendar</button>` : ''}
         <button type="button" class="btn btn-ghost" data-action="go" data-route="timetable">${icon('calendar-days')} Open Calendar</button>
       </div>
     </div>
     <div class="settings-note">${icon('info')} <span><strong>Where to get the file:</strong> in Google Calendar open Settings → Import &amp; export → Export, or in Outlook use File → Save calendar. Pick your school calendar's <code>.ics</code> file. Timed events become lessons; all-day events are ignored. Lesson names such as “Maths” or “Chemistry” link to your Keystone subjects.</span></div>
+    <div class="settings-note">${icon('upload')} <span><strong>Sending it to your home Google account:</strong> if the school's file is corrupted or will not upload, press <strong>Export for Google Calendar</strong> above. Keystone writes a clean <code>.ics</code> with only your timed lessons. Then in Google Calendar open Settings → Import &amp; export → Import, choose <code>school-timetable.ics</code> and pick your home calendar.</span></div>
     <div class="settings-block">
       <div class="settings-block-head"><h3>${icon('timer')} Revision timetable</h3><span>20-minute blocks</span></div>
-      <p class="field-help">Build and edit your revision plan on the Calendar: choose subjects, blocks per day for school weeks and holiday weeks, then link any block to a task or RAG subtopic. School-week blocks start after your last lesson; holiday-week blocks start earlier and there are more of them. The calendar and revision plan are stored on this device only.</p>
+      <p class="field-help">Build and edit your revision plan on the Calendar: choose subjects, blocks per day for school weeks and holiday weeks, then link any block to a task or RAG subtopic. School-week blocks start after your last lesson; holiday-week blocks start earlier and there are more of them. Your timetable and revision plan sync to your account and merge across your devices, and keep working offline.</p>
       <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="timetable">${icon('arrow-right')} Open Calendar</button>
     </div>
   </div>`;
@@ -269,6 +272,7 @@ function aboutPanel(app: App): string {
     { icon: 'cloud', title: 'One account, every device', text: 'Sign in to sync automatically, opt out of server storage, keep a full backup, or move work offline by USB, Bluetooth or peer relay.' },
     { icon: 'list-checks', title: 'Tasks and focus', text: 'Subject-linked tasks, estimates, priorities, a daily plan and a built-in focus timer.' },
   ];
+  const touchUI = isTouchUI();
   const shortcuts = [
     ['Ctrl / ⌘ + K', 'Open the command palette'],
     ['G then H / S / R / A / N / T', 'Go to Home, Subjects, Recall, AI Tutor, Notes, Tasks'],
@@ -289,12 +293,14 @@ function aboutPanel(app: App): string {
     <div class="about-features">
       ${features.map((f) => `<div class="about-feature"><span>${icon(f.icon)}</span><div><strong>${esc(f.title)}</strong><p>${esc(f.text)}</p></div></div>`).join('')}
     </div>
-    <div class="settings-block">
+    ${touchUI
+      ? `<div class="settings-block"><div class="settings-block-head"><h3>${icon('smartphone')} Made for touch</h3><span>Phone and tablet</span></div><p class="field-help">Every button works with a tap. There are no keyboard shortcuts to learn on this device. The timetable, revision plan, notes and practice history stay in sync with your other devices when you are online, and everything works offline.</p></div>`
+      : `<div class="settings-block">
       <div class="settings-block-head"><h3>Keyboard shortcuts</h3><span>Work faster without the mouse</span></div>
       <div class="shortcut-list">
         ${shortcuts.map(([keys, desc]) => `<div class="shortcut-row"><span>${esc(desc)}</span><span class="shortcut-keys">${keys.split(' / ').map((k) => `<kbd>${esc(k)}</kbd>`).join('')}</span></div>`).join('')}
       </div>
-    </div>
+    </div>`}
     <p class="modal-note">${icon('heart')} <span>Made for students revising for GCSEs and Cambridge Nationals. Exam board specifications and codes are indicative — always check your school's options booklet and the awarding body's specification. AI answers can be wrong: verify them.</span></p>
   </div>`;
 }
@@ -306,7 +312,7 @@ export function renderSettingsModal(app: App): string {
     { id: 'timetable', label: 'Timetable', icon: 'calendar-days' },
     { id: 'ai', label: 'AI', icon: 'sparkles' },
     { id: 'data', label: 'Data & updates', icon: 'database' },
-    { id: 'about', label: 'About & shortcuts', icon: 'info' },
+    { id: 'about', label: isTouchUI() ? 'About' : 'About & shortcuts', icon: 'info' },
   ];
   return `<div class="modal-backdrop" data-action="modal-backdrop">
     <div class="modal modal-xl" role="dialog" aria-modal="true" aria-label="Settings">

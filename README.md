@@ -32,12 +32,22 @@ import and revision timetable live inside the app.
   and Eduqas papers, plus Physics & Maths Tutor resources and English context notes,
   are linked in each subject's practice view and in Knowledge → Revision resources.
 - **Progress** — readiness by subject, a spaced mistake bank, mock analysis and an
-  exam countdown planner. Exam attempts, mistakes, mocks, custom papers and Cover &
-  Check records are stored on this device and included in full backups.
+  exam countdown planner. Exam practice data syncs to your account as documents:
+  mistakes, history, mocks, custom papers, exam dates and Cover & Check records are
+  kept one item per document, so work saved offline on two devices merges; the saved
+  results summary and the attempt in progress are single documents where the newest
+  change wins. All of it is included in full backups.
 - **Pomodoro timer and Study hub** — configurable focus, short-break, long-break and
-round settings with a focus log stored on this device. The Study section runs the
-timer beside your tasks and subjects. Start a task or subject there to open its page
-with the timer running.
+round settings with a focus log. The Study section runs the timer beside your tasks
+and subjects. Start a task or subject there to open its page with the timer running.
+Timer settings and every finished focus block sync to your account, so your log
+follows you to a new device; only the running countdown stays on the device.
+- **Study soundtrack** — calming beats (lo-fi, weightless piano) and ASMR weather
+  sounds (rain, thunderstorm, ocean, crackling fire, wind) generated on the device,
+  so they work offline. Pick a track, set the volume and turn the sound off from the
+  Study hub or the flashcard mini controls. Prefer Spotify? Paste a public playlist,
+  album or track link and it plays in a corner player that keeps playing while you
+  move around the app. Spotify needs the internet; the built-in sounds do not.
 - **Calendar: your school timetable and revision plan** — Keystone ships no school
 timetable because every student's is different. In Settings → Timetable, import your
 own school calendar (`.ics`); the import auto-enables the timetable and you can turn
@@ -48,7 +58,18 @@ lessons, the Calendar plans 20-minute revision blocks: a separate plan for schoo
 weeks (fewer blocks, starting after your last lesson or event) and holiday weeks
 (more blocks, starting earlier), so revision never overlaps school. Choose your own
 subjects and block counts or shuffle the order, and link each block to a task or RAG
-subtopic. The calendar and revision plan are stored on this device only.
+subtopic. Your imported timetable, calendar and revision plan sync to your account
+as workspace documents: sign in on a new phone or computer and they arrive by
+themselves, edits made offline merge when you reconnect, and a block hidden or
+deleted on one device stays deleted. **Download timetable (.ics)** in Settings →
+Timetable or on the Calendar exports only your school timetable as a clean iCalendar
+file that Google Calendar, Outlook and Apple Calendar accept (CRLF line endings,
+75-octet folding, UTC times that respect summer time, stable event IDs so a repeat
+import can match the same events in the same calendar instead of adding duplicates
+where the calendar app supports it). Google Calendar imports it from Settings →
+Import & export → Import; the card has a button that opens that page and explains
+the two clicks, because Google has no way to push a calendar file into a personal
+account silently.
 - **Works for any school** — no school names in the app. Exam boards and
   specifications are shown per subject (Knowledge → Exam boards), study techniques
   (Knowledge → Study techniques) are school-neutral and evidence-based, and the school
@@ -171,10 +192,10 @@ Open **Account & sync** from the sidebar (or the sync pill).
 | Feature | How it works |
 | --- | --- |
 | **Account** | Create an account or sign in inside the app (or on the welcome page at `/`). Passwords are stored hashed (PBKDF2) on your server, and the browser gets an HttpOnly session cookie. Your work is stored in the same SQLite database (`keystone.db`), so it is safe if a device is lost. |
-| **Cloud sync** | On by default. Every device signed in to the same account shows the same profile, cards, notes, tasks, RAG colours and review history. Changes merge per item, newest wins. |
+| **Cloud sync** | On by default. Every device signed in to the same account shows the same profile, cards, notes, tasks, RAG colours, review history, imported timetable, calendar, revision plan, Pomodoro settings and focus log, preferences and exam-practice data (attempts, mistakes, mocks, planner, Cover & Check). Changes merge per item with newest wins, including when two devices edit while offline; lists are kept as one document per item, so additions from both devices are kept. A fresh device pulls everything as soon as you sign in. |
 | **Offline and reconnect** | Everything works offline and saves on the device. The sync pill shows **Offline mode**, and changes sync by themselves when you reconnect. |
 | **Opt out of server storage** | Turn off **Store my work on this server** in the account tab. The server deletes the cloud copy, keeps only your name, email and password hash, and refuses further sync for that account until you turn it back on. Your work stays on the device. |
-| **User backup** | **Download my backup** saves one JSON file with the workspace, sync records and device-only data (school calendar, revision plan, Pomodoro settings, past-paper results). **Restore a backup** loads it on this device and, when signed in with cloud sync on, replaces the account copy too. Older workspace-only JSON exports still restore. |
+| **User backup** | **Download my backup** saves one JSON file with the workspace (including the synced timetable, calendar, revision plan, Pomodoro log and practice data), sync records and the local copies of that study data. **Restore a backup** loads it on this device and, when signed in with cloud sync on, replaces the account copy too. Older workspace-only JSON exports still restore. |
 | **Offline transfer** | **Create handoff file** saves a `.keystone` file with the whole workspace. Copy it by USB cable, Bluetooth, AirDrop or a USB stick; open **Open handoff file** on the other device. Changes merge. Handoff files are not encrypted. |
 | **Device to device** | Both devices open the **Device to device** tab, enter the same pairing code and start a session. Snapshots are encrypted with ChaCha20-Poly1305 and relayed through the server, which stores nothing. Both devices must be online with the window open. |
 
@@ -259,20 +280,37 @@ The CLI also creates and merges offline handoff files:
 
 ## 5. Windows app
 
-The desktop shell is in `apps/keystone-app/src-tauri` (Tauri 2). It bundles the same
-web client and starts a local Keystone server **inside the app** on a random
-`127.0.0.1` port. This local server serves this one app only: it stores local data and
-provides an AI proxy when AI keys are set, but it does not sync with other devices or
-act as a relay for them. For account sync and AI shared with your other devices, use
-your Keystone server in the browser. Obsidian folder sync uses the native folder
-picker and Rust file access.
+The Windows app lives in `apps/keystone-app` (Tauri 2). A Rust host loads the Keystone
+UI bundled inside the binary, runs the Rust study engine, and exposes native Rust
+commands for files. Every page, font, icon, WASM module, exam question, knowledge
+organiser and revision resource is inside the installer, so the app opens and works
+with no network. It is not a browser shortcut to a website.
 
-**Offline:** every page, font, WASM and icon is bundled in the installer, so the
-Windows app opens and works with no network: onboarding, Smart Mix, recall, decks and
-cards, notes and Markdown preview, tasks, exam sprint, local backups, handoff files,
-vault folder sync (preview and `.keystone-trash`) and the built-in local server. Live
-account sync, P2P with other devices and hosted AI answers need a reachable Keystone
-server; the app shows offline mode and reconnects by itself.
+- **Native workspace autosave** — the workspace is written atomically to
+  `workspace-state.json` in the app data folder (temporary file, then rename), so a
+  crash, update or WebView storage clean-up cannot lose work. The app reads it back at
+  launch before any network call.
+- **Built-in local server** — a Keystone API server (accounts, sync storage, AI proxy
+  and encrypted P2P relay from `keystone-server`) starts inside the app on a random
+  `127.0.0.1` port. Local accounts and local sync work with no setup; set
+  `OMNIROUTE_API_KEY` (and optionally `OMNIROUTE_BASE_URL`) or `KEYSTONE_AI_CONFIG`
+  as environment variables, or put `ai.config.json` in the folder the app starts from,
+  to enable AI through it.
+- **Your Keystone server** — open **Account & sync**, enter your server address in
+  **Keystone server URL** and sign in with the account you use on the web. The app
+  then downloads your profile, timetable, calendar, revision plan, Pomodoro log,
+  practice data, notes and cards and syncs by default; edits made offline merge when
+  you reconnect. App shells sign in with a bearer session token and the server allows
+  the `tauri.localhost` origin, so this works where browser cookies cannot cross sites.
+- **Desktop controls** — keyboard shortcuts (Ctrl/⌘ K and the rest) stay available on
+  Windows; touch devices hide them.
+
+**Offline:** onboarding, Smart Mix, recall, decks and cards, notes and Markdown
+preview, tasks, exam sprint, timetable and calendar, exam practice, local backups,
+handoff files, vault folder sync (preview and `.keystone-trash`) and the built-in
+local server all work with no network. Live account sync, P2P with other devices and
+hosted AI answers need a reachable Keystone server; the app shows offline mode and
+reconnects by itself.
 
 ```powershell
 # Prerequisites: Rust, Node.js 20+, Microsoft C++ Build Tools, WebView2 (built into Windows 10/11)
@@ -281,12 +319,7 @@ npm run build:desktop
 ```
 
 Installers land in `apps/keystone-app/src-tauri/target/release/bundle/`
-(NSIS `.exe` / MSI, plus AppImage/deb on Linux or `.app`/dmg on macOS). The desktop
-app runs a local-only built-in server. For AI in it, set `OMNIROUTE_API_KEY` (and
-optionally `OMNIROUTE_BASE_URL`) or `KEYSTONE_AI_CONFIG` as environment variables,
-or put `ai.config.json` in the folder the app starts from. For the same account, AI
-and cloud sync as your other devices, use the web app at your Keystone server's
-address (for example `http://192.168.1.29:3000/app/`).
+(NSIS `.exe` / MSI, plus AppImage/deb on Linux or `.app`/dmg on macOS).
 
 ## 6. Android app
 
@@ -304,18 +337,31 @@ so the top bar is never behind the camera), and builds an APK under
 into `downloads/` to offer it on the website. For development on a connected device,
 run `cd apps/keystone-app && npx tauri android dev`.
 
-On Android the app is fully usable **offline** from bundled assets: onboarding,
-Smart Mix, flashcards, notes, tasks, exam sprint, local backups, handoff files and
-progress tracking. It shows offline mode in the sync pill and keeps local changes
-until you reconnect. For the same account and AI as your other devices, open the web
-app at your Keystone server's address (for example `http://192.168.1.29:3000/app/`)
-in the phone browser, or add it to the home screen. The Android shell does not run a
-local server, so live sync and the AI tutor need your Keystone server opened in the
-phone browser. Use **Account & sync → Offline transfer** or a backup file to move
-work between the shell and your main server. The Android app can import Markdown
-files, but it cannot connect a live vault folder — that option is disabled there. Sign
-release APKs with your own keystore before sharing them (`tauri android build --apk`
-prompts for signing setup).
+The app is a Tauri 2 Rust host with the full Keystone UI and every file bundled inside
+the APK. All content is available offline from the first launch: onboarding, Smart
+Mix, flashcards, notes, tasks, timetable and calendar, exam practice, exam sprint,
+local backups, handoff files and progress tracking.
+
+- **Sign in and sync** — open **Account & sync**, enter your Keystone server address
+  (required in the Android app) and sign in. Your timetable, calendar, revision plan,
+  Pomodoro log, practice data, notes and cards download to the phone and sync by
+  default; offline edits merge when you reconnect. The app keeps a bearer session
+  token, so sign-in and sync work from the app's WebView to your server (use HTTPS in
+  public; Android may block a plain `http://` server address on a local network).
+- **Made for a phone** — keyboard-shortcut hints, shortcut lists and palette key
+  hints are hidden on touch screens and in the Android app; tap targets are larger;
+  inputs use a 16 px font so Android does not zoom on focus; the safe-area fix keeps
+  the top bar clear of the status bar, camera cutout and keyboard.
+- **Native workspace autosave** — the workspace is written atomically to
+  `workspace-state.json` in the app data folder and restored at launch, so the study
+  desk is on screen without waiting for a download.
+- **Limits** — the Android shell does not run a local API server, so accounts and AI
+  need a reachable Keystone server address. Live vault folder sync is disabled on
+  phones; use notes sync, handoff files or Markdown import. The Android UI is the
+  shared Keystone web client inside the Rust host, not a separate native widget
+  toolkit, and startup time has not been measured on a physical device. Sign release
+  APKs with your own keystore before sharing them (`tauri android build --apk`
+  prompts for signing setup).
 
 ## 7. Updating, versions and auto-restart
 
@@ -344,7 +390,8 @@ build; `setup.sh` does the same unless a parent script already bumped.
   volume keeps your data.
 - **Windows/Android app:** run `npm run build:desktop` or `npm run build:android`
   (each bumps the version) and install the new package over the old one. Your data
-  stays in the app's local storage and syncs from your server.
+  stays in the app's native autosave file and WebView storage, and syncs from your
+  server once you sign in to it in Account & sync.
 - **GitHub flow:** the public repository is
   <https://github.com/victorfaiers/keystone>. The `Release Keystone` workflow
   (`.github/workflows/release.yml`) sets the version from the pushed tag, builds the
@@ -454,8 +501,9 @@ Keystone is offline-first on all three platforms:
   is no cache to warm up. The web client skips service-worker registration inside the
   Tauri shell.
 - **What still works offline:** onboarding and profile, Smart Mix, recall and decks,
-  cards and cloze, notes and Markdown preview, wikilinks, tasks, exam sprint, local
-  backups, handoff files, and vault sync on Windows/browsers with a saved folder.
+  cards and cloze, notes and Markdown preview, wikilinks, tasks, timetable and
+  calendar, exam practice, built-in study music, exam sprint, local backups, handoff
+  files, and vault sync on Windows/browsers with a saved folder.
 - **What needs a connection:** AI tutor, AI card generation, AI explanations, server
   sync and P2P. While offline these show friendly messages, skip network calls and
   switch back on when the `online` event fires; server sync then pushes local edits

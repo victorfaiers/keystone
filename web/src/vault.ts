@@ -63,6 +63,17 @@ export function isTauri(): boolean {
 /** True inside the Android/iOS Tauri shell. */
 export { isMobileShell };
 
+/** True on a phone or tablet where tapping is the main way to use the screen. */
+export function isTouchUI(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isMobileShell()) return true;
+  try {
+    return Boolean(window.matchMedia?.('(pointer: coarse)').matches) && !window.matchMedia?.('(any-pointer: fine)').matches;
+  } catch {
+    return false;
+  }
+}
+
 /** True when Keystone is shown inside an embedded preview iframe, where folder pickers are blocked. */
 export function vaultEmbedded(): boolean {
   try {

@@ -41,8 +41,32 @@ export interface CommandResult<T> {
 let engine: Engine | null = null;
 let deviceId = '';
 let catalogCache: Subject[] = [];
+let nativeSaveTimer: number | null = null;
 
-/** Initialise WebAssembly and load saved state. Throws if saved state is unreadable. */
+interface NativeCore {
+  invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+}
+
+/** The Tauri app shell's native commands, when this page runs inside the Windows or Android app. */
+function nativeCore(): NativeCore | null {
+  if (typeof window === 'undefined') return null;
+  const g = (window as unknown as { __TAURI__?: { core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } } }).__TAURI__;
+  if (!g?.core || typeof g.core.invoke !== 'function') return null;
+  return { invoke: g.core.invoke.bind(g.core) };
+}
+
+/** Ask the native shell to delete its autosaved workspace (before a reload or sign-out). */
+export async function clearNativeStorage(): Promise<void> {
+  const native = nativeCore();
+  if (!native) return;
+  try {
+    await native.invoke('native_state_clear');
+  } catch (error) {
+    console.warn('Could not clear the native workspace file', error);
+  }
+}
+
+/** Initialise the Rust study engine and load saved state. Throws if saved state is unreadable. */
 export async function initCore(): Promise<{ version: string; catalog: Subject[]; fresh: boolean }> {
   await init();
   deviceId = localStorage.getItem(STORAGE.device) || generateDeviceId();
@@ -52,7 +76,22 @@ export async function initCore(): Promise<{ version: string; catalog: Subject[];
     /* ignore */
   }
   catalogCache = JSON.parse(catalogJson()) as Subject[];
-  const saved = localStorage.getItem(STORAGE.state);
+  let saved = localStorage.getItem(STORAGE.state);
+  let nativeLoaded = false;
+  // In the Windows and Android apps the native autosave is authoritative when present:
+  // it lives in the app data folder and survives WebView storage clean-ups.
+  const native = nativeCore();
+  if (native) {
+    try {
+      const nativeSaved = await native.invoke('native_state_load');
+      if (typeof nativeSaved === 'string' && nativeSaved.trim()) {
+        saved = nativeSaved;
+        nativeLoaded = true;
+      }
+    } catch (error) {
+      console.warn('Native workspace file could not be read; using WebView storage:', error);
+    }
+  }
   let loaded = false;
   if (saved) {
     try {
@@ -69,7 +108,24 @@ export async function initCore(): Promise<{ version: string; catalog: Subject[];
     }
   }
   if (!engine) engine = new Engine(deviceId, Date.now());
+  // First run in the native app with an older WebView-only save, or a fresh engine:
+  // write the native copy straight away so the next launch opens from it.
+  if (native && !nativeLoaded) persistState();
   return { version: wasmVersion(), catalog: catalogCache, fresh: !loaded };
+}
+
+/** Debounced atomic save to the native app data folder (Tauri Windows and Android apps). */
+function scheduleNativePersist(): void {
+  if (!nativeCore() || typeof window === 'undefined') return;
+  if (nativeSaveTimer !== null) window.clearTimeout(nativeSaveTimer);
+  nativeSaveTimer = window.setTimeout(() => {
+    nativeSaveTimer = null;
+    const native = nativeCore();
+    if (!native || !engine) return;
+    void native.invoke('native_state_save', { stateJson: engine.stateJson() }).catch((error) => {
+      console.warn('Native workspace save failed', error);
+    });
+  }, 200);
 }
 
 export function getDeviceId(): string {
@@ -93,13 +149,14 @@ export function stateJson(): string {
   return requireEngine().stateJson();
 }
 
-/** Persist the WASM workspace to localStorage. */
+/** Persist the workspace to localStorage and, in the native apps, to the app data folder. */
 export function persistState(): void {
   try {
     localStorage.setItem(STORAGE.state, requireEngine().stateJson());
   } catch (error) {
     console.warn('Could not save workspace locally', error);
   }
+  scheduleNativePersist();
 }
 
 /** Replace the in-memory engine (used by data import and native vault sync). */
@@ -260,7 +317,7 @@ export function restoreLocalBackup(id: string): Workspace {
  * Used when a student signs out on a shared computer, so the next student starts clean.
  */
 export function clearDeviceWorkspace(): void {
-  const drop = new Set<string>([STORAGE.state, STORAGE.sync, STORAGE.ui, STORAGE.touched, STORAGE.snapshot, 'keystone.ai.v1', 'keystone.pending-restore.v1', 'keystone.ui.prefs.v1', 'keystone.ui.notices.v1']);
+  const drop = new Set<string>([STORAGE.state, STORAGE.sync, STORAGE.ui, STORAGE.touched, STORAGE.snapshot, 'keystone.ai.v1', 'keystone.pending-restore.v1', 'keystone.ui.prefs.v1', 'keystone.ui.notices.v1', 'keystone.music.v1']);
   try {
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i);
@@ -334,19 +391,47 @@ export function clearAuthToken(): void {
   }
 }
 
+/** True when `url` points at a different origin from this page (app shells call a remote server or sidecar). */
+function isCrossOriginUrl(url: string): boolean {
+  try {
+    return new URL(url, window.location.href).origin !== window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+/** The session token from a native app sign-in or stored auth token. */
+function currentAuthToken(): string {
+  return storedAuthToken() || (getCloudMeta().sessionToken || '').trim();
+}
+
+/** App shells keep a bearer token; add it to API headers when one is stored. */
+function withAuthHeader(headers: Record<string, string>): Record<string, string> {
+  const token = currentAuthToken();
+  if (token) headers.authorization = `Bearer ${token}`;
+  return headers;
+}
+
 /** Add the Bearer token (native app) and omit cookies in native apps (cookies are blocked cross-origin). */
 export function withAuthHeaders(init: RequestInit = {}): RequestInit {
-  const token = storedAuthToken();
+  const token = currentAuthToken();
   const headers = new Headers(init.headers || {});
   if (token && !headers.has('authorization')) headers.set('authorization', `Bearer ${token}`);
-  const credentials: RequestCredentials = token || isMobileShell() ? 'omit' : 'include';
+  if (nativeCore() && !headers.has('x-keystone-token')) headers.set('x-keystone-token', '1');
+  const credentials: RequestCredentials = init.credentials || (token || isMobileShell() ? 'omit' : 'include');
   return { ...init, headers, credentials };
 }
 
 /** Fetch an API path with the stored session (Bearer token in native apps, cookie in browsers). */
 export function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const base = apiBase();
-  return fetchWithTimeout(base ? `${base}${path}` : path, withAuthHeaders(init), 15000);
+  const url = base ? `${base}${path}` : path;
+  const headers = new Headers(init.headers ?? undefined);
+  const token = currentAuthToken();
+  if (token && !headers.has('authorization')) headers.set('authorization', `Bearer ${token}`);
+  if (nativeCore() && !headers.has('x-keystone-token')) headers.set('x-keystone-token', '1');
+  const credentials: RequestCredentials = init.credentials || (isCrossOriginUrl(url) ? 'omit' : 'include');
+  return fetchWithTimeout(url, { ...init, headers, credentials }, 15000);
 }
 
 async function apiJson(res: Response): Promise<Record<string, unknown>> {
@@ -363,11 +448,15 @@ function apiMessage(data: Record<string, unknown>, fallback: string): string {
 
 /** Create an account or sign in. The server sets the session cookie in the reply. */
 export async function accountAuth(mode: 'login' | 'register', input: { name?: string; email: string; password: string }): Promise<AccountPayload> {
+  // App shells ask for the session token in the reply so sign-in survives restarts even when
+  // cookies cannot cross from the app's WebView origin to the server.
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (nativeCore()) headers['x-keystone-token'] = '1';
   let res: Response;
   try {
     res = await apiFetch(`/api/auth/${mode}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers,
       body: JSON.stringify(input),
     });
   } catch {
@@ -724,7 +813,8 @@ export async function syncTransport(
   try {
     response = await fetchWithTimeout(url, withAuthHeaders({
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: withAuthHeader({ 'content-type': 'application/json' }),
+      credentials: isCrossOriginUrl(url) ? 'omit' : 'include',
       body: JSON.stringify({ workspace, since, records }),
     }), 20000);
   } catch {

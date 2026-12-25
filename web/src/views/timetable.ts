@@ -231,7 +231,7 @@ export function renderTimetable(app: App): string {
       <div class="cal-setup-copy">
         <p class="eyebrow">School timetable · turned off</p>
         <h2>Your school timetable is off</h2>
-        <p>${esc(calendar.fileName)} is saved on this device but turned off. Turn it on to show lessons again, or keep the default revision week.</p>
+        <p>${esc(calendar.fileName)} is saved to your account and synced to your devices, but turned off. Turn it on to show lessons again, or keep the default revision week.</p>
         <div class="cal-setup-actions">
           <button type="button" class="btn btn-primary" data-action="tt-toggle-calendar">${icon('check')} Turn timetable on</button>
           <button type="button" class="btn btn-secondary" data-action="open-timetable-settings">${icon('settings')} Timetable settings</button>
@@ -356,6 +356,19 @@ export function renderTimetable(app: App): string {
 
     ${calendarCard}
 
+    ${calendar ? `<div class="cal-export panel">
+      <span class="cal-export-icon">${icon('download')}</span>
+      <div class="cal-export-copy">
+        <p class="eyebrow">Google Calendar · export</p>
+        <h2>Use this timetable in your home Google account</h2>
+        <p>Download only the school timetable as a clean <code>.ics</code> file. Google Calendar accepts it as it is: open <strong>Settings → Import &amp; export → Import</strong>, choose the file and pick your home calendar.</p>
+      </div>
+      <div class="cal-export-actions">
+        <button type="button" class="btn btn-primary" data-action="tt-export-ics">${icon('download')} Export timetable (.ics)</button>
+        <button type="button" class="btn btn-secondary" data-action="tt-open-google-import">${icon('external-link')} Open Google Calendar import</button>
+      </div>
+    </div>` : ''}
+
     <div class="tt-weekbar">
       <button type="button" class="tt-nav" data-action="tt-week" data-delta="-1" aria-label="Previous week">${icon('chevron-left')}</button>
       <div class="tt-weekbar-main">
@@ -395,7 +408,7 @@ export function renderTimetable(app: App): string {
       ${sessions}
     </div>
 
-    <p class="tt-footnote">${icon('info')} Your imported calendar and revision plan are stored on this device only. They are not sent to the sync server. Import again after you change your school calendar. ${store.config ? `Seed ${config.seed}.` : `Default plan · seed ${config.seed}.`}</p>
+    <p class="tt-footnote">${icon('info')} Your imported timetable and revision plan sync to your account and merge across your devices. Changes made offline upload on the next sync. Import again after you change your school calendar. ${store.config ? `Seed ${config.seed}.` : `Default plan · seed ${config.seed}.`}</p>
   </div>`;
 }
 

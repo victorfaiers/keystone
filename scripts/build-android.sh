@@ -128,4 +128,7 @@ rm -f "$ROOT"/downloads/Keystone-*-android.apk
 node -e "const fs=require('fs'),crypto=require('crypto');const p=process.argv[1];const data=fs.readFileSync(p);fs.writeFileSync(process.argv[2],JSON.stringify({version:process.argv[3],file:'Keystone-android.apk',size:data.length,sha256:crypto.createHash('sha256').update(data).digest('hex'),built_at:Date.now()},null,2)+'\n');" "$SIGNED" "$ROOT/downloads/.android-release.json" "$VERSION"
 echo "Signed APK copied to downloads/Keystone-android.apk (v$VERSION)"
 echo
-echo "Unsigned APK files are in apps/keystone-app/src-tauri/gen/android/app/build/outputs/apk/"
+echo "APK files are in apps/keystone-app/src-tauri/gen/android/app/build/outputs/apk/"
+echo "Note: on Android the app works offline out of the box with every page and study file bundled."
+echo "To sync your timetable, calendar, revision plan and practice data, open Account & sync in the"
+echo "app, enter your Keystone server address and sign in. AI features need that server too."

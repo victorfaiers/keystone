@@ -1833,3 +1833,97 @@ html[data-theme='contrast'] .pq-list-stat { color: var(--ink-soft); }
     scroll-behavior: auto !important;
   }
 }
+
+/* ==========================================================================
+   Study soundtrack, Spotify player and timetable export
+   ========================================================================== */
+
+.study-music { margin-top: 18px; }
+.music-panel { padding: 20px 22px; display: flex; flex-direction: column; gap: 12px; }
+.music-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.music-head h2 { margin: 2px 0 0; font-family: var(--font-display, inherit); font-size: 1.18rem; letter-spacing: -0.01em; }
+.music-head .eyebrow { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.music-status { font-size: 0.78rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: var(--paper-2, #eef1f5); color: var(--muted, #5b6675); border: 1px solid var(--line, #d9dee6); white-space: nowrap; }
+.music-status.is-on { background: rgba(39, 134, 101, 0.12); color: #1d6b52; border-color: rgba(39, 134, 101, 0.3); }
+html[data-theme="dark"] .music-status.is-on, html[data-theme="contrast"] .music-status.is-on { background: rgba(110, 231, 183, 0.14); color: #a7f3d0; border-color: rgba(110, 231, 183, 0.35); }
+.music-controls { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.music-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.74rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted, #5b6675); min-width: 190px; }
+.music-field span { display: inline-flex; justify-content: space-between; gap: 8px; }
+.music-field em { font-style: normal; font-variant-numeric: tabular-nums; color: var(--ink, #14212e); }
+.music-field .select { min-height: 38px; }
+.music-volume { min-width: 170px; flex: 1 1 170px; max-width: 260px; }
+.music-volume input[type="range"] { width: 100%; accent-color: var(--accent, #2d6a4f); height: 28px; cursor: pointer; }
+.music-blurb { margin: 0; display: flex; gap: 8px; align-items: flex-start; font-size: 0.84rem; color: var(--muted, #5b6675); line-height: 1.45; }
+.music-blurb svg { width: 15px; height: 15px; flex: none; margin-top: 2px; }
+.music-spotify { border-top: 1px dashed var(--line, #d9dee6); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.music-spotify-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 0.86rem; }
+.music-spotify-head span { color: var(--muted, #5b6675); font-size: 0.82rem; }
+.music-spotify-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.music-spotify-row .input { flex: 1 1 240px; min-width: 0; }
+.music-panel .field-help { margin: 0; display: flex; gap: 6px; align-items: flex-start; font-size: 0.8rem; color: var(--muted, #5b6675); }
+.music-panel .field-help svg { width: 14px; height: 14px; flex: none; margin-top: 2px; }
+.music-panel .form-error { margin: 0; display: flex; gap: 6px; align-items: center; font-size: 0.82rem; color: #b42318; }
+.music-panel .form-error svg { width: 15px; height: 15px; flex: none; }
+.music-panel a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+
+/* Flashcard overlay soundtrack strip */
+.music-mini { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin: 10px auto 0; padding: 6px 10px; border-radius: 999px; background: var(--paper-2, rgba(255, 255, 255, 0.06)); border: 1px solid var(--line, rgba(255, 255, 255, 0.12)); width: fit-content; max-width: 100%; }
+.music-mini .btn { gap: 6px; }
+.music-mini .select { min-height: 32px; font-size: 0.82rem; }
+
+/* Spotify corner player (lives outside the app root so re-renders never restart it) */
+.spotify-host { position: fixed; right: 16px; bottom: 16px; z-index: 400; width: min(360px, calc(100vw - 24px)); background: #121212; color: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45); border: 1px solid rgba(255, 255, 255, 0.12); }
+.spotify-host-bar { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; font-size: 0.78rem; letter-spacing: 0.04em; text-transform: uppercase; background: #1db954; color: #06210f; }
+.spotify-host-close { border: 0; background: rgba(0, 0, 0, 0.2); color: #fff; border-radius: 999px; padding: 4px 10px; font: inherit; font-weight: 700; cursor: pointer; text-transform: none; letter-spacing: 0; }
+.spotify-host iframe { display: block; width: 100%; border: 0; }
+
+/* Timetable export card */
+.cal-export { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 18px 22px; }
+.cal-export-icon { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; background: rgba(39, 134, 101, 0.12); color: #1d6b52; flex: none; }
+html[data-theme="dark"] .cal-export-icon, html[data-theme="contrast"] .cal-export-icon { background: rgba(110, 231, 183, 0.14); color: #a7f3d0; }
+.cal-export-copy { flex: 1 1 320px; min-width: 0; }
+.cal-export-copy h2 { margin: 2px 0 4px; font-size: 1.08rem; }
+.cal-export-copy p { margin: 0; font-size: 0.88rem; color: var(--muted, #5b6675); line-height: 1.5; }
+.cal-export-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ==========================================================================
+   Device-aware UI: touch devices never advertise keyboard shortcuts
+   ========================================================================== */
+
+html[data-touch="true"] kbd,
+html[data-platform="android"] kbd { display: none !important; }
+html[data-touch="true"] .keyboard-only-hint,
+html[data-platform="android"] .keyboard-only-hint { display: none !important; }
+html[data-touch="true"] .shortcut-list,
+html[data-platform="android"] .shortcut-list { display: none !important; }
+html[data-touch="true"] .palette-foot,
+html[data-platform="android"] .palette-foot { display: none !important; }
+
+/* Comfortable tap targets on phones and tablets. */
+html[data-touch="true"] .btn,
+html[data-platform="android"] .btn { min-height: 42px; }
+html[data-touch="true"] .btn-sm,
+html[data-platform="android"] .btn-sm { min-height: 38px; }
+html[data-touch="true"] .icon-btn,
+html[data-platform="android"] .icon-btn { min-width: 42px; min-height: 42px; }
+html[data-touch="true"] .input,
+html[data-platform="android"] .input,
+html[data-touch="true"] .select,
+html[data-platform="android"] .select { min-height: 44px; font-size: 16px; }
+html[data-touch="true"] .music-volume input[type="range"],
+html[data-platform="android"] .music-volume input[type="range"] { height: 40px; }
+html[data-touch="true"] .icon-btn.subtle,
+html[data-platform="android"] .icon-btn.subtle { min-width: 40px; min-height: 40px; }
+
+/* Safe areas for the Android app (edge-to-edge padding is applied natively too). */
+html[data-platform="android"] .spotify-host { bottom: calc(16px + env(safe-area-inset-bottom, 0px)); right: calc(12px + env(safe-area-inset-right, 0px)); }
+
+@media (max-width: 640px) {
+  .music-controls { align-items: stretch; }
+  .music-field, .music-volume { min-width: 0; width: 100%; max-width: none; }
+  .music-spotify-row .btn { flex: 1 1 auto; justify-content: center; }
+  .cal-export { padding: 16px; }
+  .cal-export-actions { width: 100%; }
+  .cal-export-actions .btn { flex: 1 1 100%; justify-content: center; }
+  .spotify-host { left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: auto; }
+}

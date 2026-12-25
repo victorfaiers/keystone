@@ -1,6 +1,6 @@
 //! CRDT records, handoff bundles and end-to-end P2P sealing.
 
-use crate::model::{Card, Deck, Entity, Note, Profile, RagMark, ReviewLog, Task, Workspace};
+use crate::model::{Card, Deck, Doc, Entity, Note, Profile, RagMark, ReviewLog, Task, Workspace};
 use crate::rev::Rev;
 use crate::util::{hex_decode, hex_encode};
 use base64::engine::general_purpose::STANDARD as B64;
@@ -92,6 +92,9 @@ pub fn records_from_workspace(ws: &Workspace) -> Vec<SyncRecord> {
     for r in &ws.rag_marks {
         push(record_with_deleted("rag", r, r.deleted));
     }
+    for d in &ws.docs {
+        push(record_with_deleted("doc", d, d.deleted));
+    }
     out.sort_by(|a, b| a.key.cmp(&b.key));
     out
 }
@@ -160,6 +163,7 @@ pub fn merge_records(ws: &mut Workspace, incoming: &[SyncRecord]) -> MergeSummar
             "task" => merge_vec::<Task>(&mut ws.tasks, rec, &mut summary),
             "log" => merge_vec::<ReviewLog>(&mut ws.review_logs, rec, &mut summary),
             "rag" => merge_vec::<RagMark>(&mut ws.rag_marks, rec, &mut summary),
+            "doc" => merge_vec::<Doc>(&mut ws.docs, rec, &mut summary),
             _ => {
                 // Forward compatibility: unknown record kinds are ignored, never fatal.
                 summary.ignored += 1;
@@ -195,6 +199,44 @@ fn rag_marks_merge_newest_wins() {
     let merged_into_b = merge_records(&mut b, &records_from_workspace(&a));
     assert_eq!(merged_into_b.applied, 0);
     assert_eq!(b.rag_marks[0].status, crate::model::RagStatus::Green);
+}
+
+/// Docs merge like every other entity: newest revision wins, tombstones stick, and
+/// two devices converge after swapping records in either order.
+#[cfg(test)]
+#[test]
+fn docs_merge_offline_edits_and_tombstones() {
+    let mut a = Workspace::new("a", 1_000);
+    let mut b = Workspace::new("b", 1_000);
+    // Both devices write different documents while offline.
+    a.set_doc("calendar", "calendar", serde_json::json!({"events": ["maths"]}), 2_000).unwrap();
+    a.set_doc("store-item:history:one", "store-item", serde_json::json!({"id": "one", "at": 10}), 2_100).unwrap();
+    b.set_doc("store-item:history:two", "store-item", serde_json::json!({"id": "two", "at": 20}), 2_200).unwrap();
+    let recs_a = records_from_workspace(&a);
+    let recs_b = records_from_workspace(&b);
+    merge_records(&mut a, &recs_b);
+    merge_records(&mut b, &recs_a);
+    assert_eq!(a.docs.len(), 3);
+    let state_a = serde_json::to_string(&records_from_workspace(&a)).unwrap();
+    let state_b = serde_json::to_string(&records_from_workspace(&b)).unwrap();
+    assert_eq!(state_a, state_b, "both devices converge on the same documents");
+    // A newer edit on one device wins after sync; the older copy cannot overwrite it.
+    b.set_doc("calendar", "calendar", serde_json::json!({"events": ["physics"]}), 3_000).unwrap();
+    merge_records(&mut a, &records_from_workspace(&b));
+    assert_eq!(a.doc("calendar").unwrap().data["events"][0], "physics");
+    let stale = records_from_workspace(&a);
+    merge_records(&mut b, &stale);
+    assert_eq!(b.doc("calendar").unwrap().data["events"][0], "physics");
+    // A delete leaves a tombstone that survives older records and syncs to peers.
+    b.delete_doc("calendar", 4_000).unwrap();
+    assert!(b.doc("calendar").is_none());
+    merge_records(&mut a, &records_from_workspace(&b));
+    assert!(a.doc("calendar").is_none());
+    let after_delete = records_from_workspace(&b);
+    merge_records(&mut a, &after_delete);
+    assert!(a.docs.iter().find(|d| d.id == "calendar").unwrap().deleted);
+    // Unknown doc data stays intact: the core never reads or reshapes it.
+    assert_eq!(a.doc("store-item:history:two").unwrap().data["at"], 20);
 }
 
 /// Workspace id derived from a sync code. The server only ever sees this hash.

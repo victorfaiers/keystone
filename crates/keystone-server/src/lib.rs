@@ -5,10 +5,10 @@ pub mod db;
 
 use crate::db::{Account, AuthError, Db, SESSION_COOKIE};
 use axum::body::Body;
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use futures_util::TryStreamExt;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -727,18 +727,7 @@ fn auth_error(err: AuthError) -> Response {
     error_json(status, err.code(), err.message())
 }
 
-fn session_token(headers: &HeaderMap) -> Option<String> {
-    // Native apps (and other cross-origin clients) send the session as a Bearer token;
-    // browser pages on the Keystone origin use the HttpOnly cookie.
-    if let Some(raw) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        let raw = raw.trim();
-        if raw.len() > 7 && raw[..7].eq_ignore_ascii_case("bearer ") {
-            let token = raw[7..].trim();
-            if !token.is_empty() {
-                return Some(token.to_string());
-            }
-        }
-    }
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
     let raw = headers.get(COOKIE)?.to_str().ok()?;
     raw.split(';').find_map(|part| {
         let (name, value) = part.trim().split_once('=')?;
@@ -748,6 +737,37 @@ fn session_token(headers: &HeaderMap) -> Option<String> {
             None
         }
     })
+}
+
+/// `Authorization: Bearer <session token>`. The Windows and Android apps use this instead of
+/// the cookie, because a WebView origin (`tauri.localhost`) is a different site from a
+/// Keystone server, where browsers never send a SameSite=Lax cookie.
+fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, value) = raw.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = value.trim();
+    if token.is_empty() || token.len() > 256 {
+        return None;
+    }
+    Some(token.to_string())
+}
+
+/// The session token from the cookie (website) or from the Authorization header (app shells).
+fn session_token(headers: &HeaderMap) -> Option<String> {
+    cookie_token(headers).or_else(|| bearer_token(headers))
+}
+
+/// App shells ask for the session token in the JSON reply (`x-keystone-token: 1`) so they can
+/// keep it in their own storage. The website never asks, so its token stays in the HttpOnly cookie.
+fn wants_session_token(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-keystone-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false)
 }
 
 fn session_cookie(token: &str, headers: &HeaderMap) -> String {
@@ -779,20 +799,24 @@ fn auth_payload(account: &Account) -> Value {
     })
 }
 
-/// Add the session token to a JSON payload so native apps can store it and send it as a Bearer token.
-fn with_token(mut payload: Value, token: &str) -> Value {
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert("token".to_string(), json!(token));
-    }
-    payload
-}
-
 fn with_session_cookie(payload: Value, token: &str, headers: &HeaderMap) -> Response {
-    let mut response = Json(with_token(payload, token)).into_response();
+    let mut response = Json(payload).into_response();
     if let Ok(value) = session_cookie(token, headers).parse() {
         response.headers_mut().insert(SET_COOKIE, value);
     }
     response
+}
+
+/// Reply to register/login: the session cookie always, plus the raw token when an app asks.
+fn session_reply(account: &Account, token: &str, headers: &HeaderMap) -> Response {
+    let payload = if wants_session_token(headers) {
+        let mut payload = auth_payload(account);
+        payload["token"] = json!(token);
+        payload
+    } else {
+        auth_payload(account)
+    };
+    with_session_cookie(payload, token, headers)
 }
 
 /// Create an account and sign it in. Each account owns a workspace with its own sync code.
@@ -806,7 +830,7 @@ pub async fn register(
         Err(e) => return auth_error(e),
     };
     match state.db.create_session(&account.id) {
-        Ok(token) => with_session_cookie(auth_payload(&account), &token, &headers),
+        Ok(token) => session_reply(&account, &token, &headers),
         Err(e) => auth_error(e),
     }
 }
@@ -822,7 +846,7 @@ pub async fn login(
         Err(e) => return auth_error(e),
     };
     match state.db.create_session(&account.id) {
-        Ok(token) => with_session_cookie(auth_payload(&account), &token, &headers),
+        Ok(token) => session_reply(&account, &token, &headers),
         Err(e) => auth_error(e),
     }
 }
@@ -845,7 +869,7 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
         return Json(json!({ "authenticated": false })).into_response();
     };
     match state.db.account_for_session(&token) {
-        Ok(Some(account)) => Json(with_token(auth_payload(&account), &token)).into_response(),
+        Ok(Some(account)) => Json(auth_payload(&account)).into_response(),
         Ok(None) => Json(json!({ "authenticated": false })).into_response(),
         Err(e) => auth_error(e),
     }
@@ -1482,15 +1506,72 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/ws/{workspace}", get(ws_handler))
         .with_state(state)
         .layer(CompressionLayer::new())
-        .layer(
-            CorsLayer::new()
-                // Browser pages on the Keystone origin use cookies. Native apps (tauri://localhost,
-                // http://tauri.localhost) send a Bearer token and need their own origin allowed.
-                .allow_origin(AllowOrigin::mirror_request())
-                .allow_credentials(true)
-                .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-                .allow_headers([CONTENT_TYPE, AUTHORIZATION]),
-        )
+        .layer(cors_layer())
+}
+
+/// Origins of the Windows and Android app shells (Tauri 2). They call the API from the WebView,
+/// which is a different origin from a Keystone server, so the server must name them explicitly
+/// and allow credentials; a wildcard `*` is rejected by browsers on signed-in requests.
+fn app_shell_origins() -> Vec<HeaderValue> {
+    [
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "tauri://localhost",
+        "http://localhost:1420",
+        "http://127.0.0.1:1420",
+    ]
+    .iter()
+    .filter_map(|origin| HeaderValue::from_str(origin).ok())
+    .collect()
+}
+
+/// Normalise one browser origin for CORS: `http(s)://host[:port]` with no path, query or user info.
+pub fn normalize_cors_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        ("http", rest)
+    } else {
+        return None;
+    };
+    let authority = rest.split('/').next().unwrap_or("").trim();
+    if authority.is_empty() || authority.contains(char::is_whitespace) || authority.contains('@') || authority.contains('?') || authority.contains('#') {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}"))
+}
+
+/// Extra origins allowed to call the API from a browser (`KEYSTONE_CORS_ORIGINS`, comma-separated).
+/// Useful when the web client is hosted on a different origin from the API server.
+fn extra_cors_origins() -> Vec<HeaderValue> {
+    std::env::var("KEYSTONE_CORS_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(normalize_cors_origin)
+        .filter_map(|origin| HeaderValue::from_str(&origin).ok())
+        .collect()
+}
+
+fn cors_layer() -> CorsLayer {
+    let mut origins = app_shell_origins();
+    for origin in extra_cors_origins() {
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_credentials(true)
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        // tower-http requires an explicit header list when credentials are allowed.
+        .allow_headers([
+            CONTENT_TYPE,
+            AUTHORIZATION,
+            ACCEPT,
+            HeaderName::from_static("x-keystone-token"),
+            HeaderName::from_static("cache-control"),
+        ])
 }
 
 /// Serve one built file (JS, CSS, WASM, fonts, icons) with the right content type.

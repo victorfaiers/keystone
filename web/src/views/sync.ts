@@ -4,6 +4,13 @@ import type { VaultPlan } from '../types';
 import { esc, fmtRelative, icon, initials, plural } from '../ui';
 import { browserCanPickFolder, getVaultInfo, isMobileShell, isTauri, vaultEmbedded } from '../vault';
 
+/** Text typed into the sign-in / create-account form, so an error does not clear it. */
+let authDraft: { name: string; email: string; password: string; serverUrl: string } | null = null;
+
+export function setAuthDraft(draft: { name: string; email: string; password: string; serverUrl: string } | null): void {
+  authDraft = draft;
+}
+
 export function modalHeader(eyebrow: string, title: string, closeAction = 'close-modal'): string {
   return `<header class="modal-head">
     <div>
@@ -41,6 +48,10 @@ function accountTab(app: App): string {
   const account = app.ui.account;
   if (!account) {
     const mode = app.ui.authMode;
+    // The Android and Windows apps are not served by your Keystone server, so the student
+    // enters its address once. On the website the account lives on the same server.
+    const appShell = isTauri();
+    const mobile = isMobileShell();
     return `<div class="sync-status-card status-${online ? 'idle' : 'offline'}">
         <span class="sync-status-icon">${icon(online ? 'user-round' : 'cloud-off')}</span>
         <div><strong>${online ? 'Sign in to sync your work' : 'Offline — saved on this device'}</strong><span>${online ? 'Create an account or sign in. Your work is stored safely on this Keystone server and follows you to every device.' : 'You can still create an account or sign in when you reconnect. Until then everything is saved on this device.'}</span></div>
@@ -51,16 +62,16 @@ function accountTab(app: App): string {
           <button type="button" class="account-auth-tab ${mode === 'register' ? 'is-active' : ''}" data-action="auth-mode" data-mode="register" role="tab" aria-selected="${mode === 'register'}">${icon('user-plus')} Create account</button>
         </div>
         <form class="modal-form" data-form="account-auth">
-          ${isMobileShell() ? `<div class="field"><label class="field-label" for="sync-server-url">Keystone server</label><input class="input" id="sync-server-url" data-sync-field="serverUrl" type="url" inputmode="url" placeholder="${esc(defaultMobileServer() || 'http://192.168.1.29:3000')}" value="${esc(d.serverUrl || defaultMobileServer())}" autocomplete="off" spellcheck="false" /><p class="field-help">${icon('server')} <span>The computer on your network that runs Keystone. Keep the suggested address if you are not sure.</span></p></div>` : ''}
-          ${mode === 'register' ? `<div class="field"><label class="field-label" for="auth-name">Name</label><input class="input" id="auth-name" name="name" type="text" autocomplete="name" placeholder="Your name" maxlength="60" required /></div>` : ''}
-          <div class="field"><label class="field-label" for="auth-email">Email</label><input class="input" id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required /></div>
-          <div class="field"><label class="field-label" for="auth-password">Password</label><input class="input" id="auth-password" name="password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" placeholder="${mode === 'register' ? 'At least 8 characters' : 'Your password'}" minlength="8" required /></div>
+          ${mode === 'register' ? `<div class="field"><label class="field-label" for="auth-name">Name</label><input class="input" id="auth-name" name="name" type="text" autocomplete="name" placeholder="Your name" maxlength="60" value="${esc(authDraft?.name || '')}" required /></div>` : ''}
+          ${appShell ? `<div class="field"><label class="field-label" for="auth-server">Keystone server URL ${mobile ? '' : '(optional)'}</label><input class="input" id="auth-server" name="serverUrl" type="url" inputmode="url" autocomplete="url" spellcheck="false" placeholder="${esc(defaultMobileServer() || 'https://your-keystone-server.example')}" value="${esc(authDraft ? authDraft.serverUrl : d.serverUrl || meta.serverUrl || defaultMobileServer())}" ${mobile ? 'required' : ''} /><p class="field-help">${mobile ? 'Enter your Keystone server address. Your account, timetable, calendar and revision plan sync from there.' : 'Leave blank to use this app’s own local account. Enter your Keystone server address to sign in with the account you use on the web and sync your timetable, calendar and revision plan.'}</p></div>` : ''}
+          <div class="field"><label class="field-label" for="auth-email">Email</label><input class="input" id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" value="${esc(authDraft?.email || '')}" required /></div>
+          <div class="field"><label class="field-label" for="auth-password">Password</label><input class="input" id="auth-password" name="password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" placeholder="${mode === 'register' ? 'At least 8 characters' : 'Your password'}" minlength="8" value="${esc(authDraft?.password || '')}" required /></div>
           ${app.ui.authError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(app.ui.authError)}</span></div>` : ''}
           <div class="modal-actions">
             <button type="submit" class="btn btn-primary">${icon(mode === 'register' ? 'user-plus' : 'log-in')} ${mode === 'register' ? 'Create account & sync' : 'Sign in & sync'}</button>
           </div>
         </form>
-        <p class="field-help">${icon('shield-check')} <span>Passwords are stored hashed on your server. You can turn off server storage later: your account then keeps only your login and your work stays on your device. You can also use Keystone without an account — the backup buttons are below.</span></p>
+        <p class="field-help">${icon('shield-check')} <span>Passwords are stored hashed on your server. Signing in brings your timetable, calendar, revision plan and practice data onto this device, then keeps them in sync. You can turn off server storage later: your account then keeps only your login and your work stays on your device. You can also use Keystone without an account — the backup buttons are below.</span></p>
       </div>
       ${backupCard(app)}
       <p class="modal-note">${icon('info')} <span><strong>No account?</strong> Everything stays on this device. Use the <strong>Offline transfer</strong> tab to move your work by USB cable, Bluetooth or a file, or keep a backup file safe.</span></p>`;

@@ -1,14 +1,19 @@
 //! Keystone native shell (Windows, Android and other Tauri 2 targets).
 //!
-//! The window loads the same bundled web client as the browser app. On desktop
-//! an in-process API server (sync store, encrypted P2P relay and AI proxy from
-//! `keystone-server`) starts on a random localhost port, and the client is told
-//! its address through `window.__KEYSTONE_LOCAL_API__`. That makes sync, AI and
-//! P2P work without installing a separate server.
+//! The window loads the app UI bundled inside the binary. Every subject, exam paper,
+//! knowledge organiser and revision resource is compiled into the bundle, so the app
+//! works offline from the first second without downloading anything.
 //!
-//! On Android/iOS no local HTTP server is started: the app is fully usable
-//! offline from bundled assets, and online features use the Keystone server URL
-//! entered in Sync & devices.
+//! - **Windows / desktop:** an in-process API server (accounts, sync store, encrypted P2P
+//!   relay and AI proxy from `keystone-server`) starts on a random localhost port, and the
+//!   client is told its address through `window.__KEYSTONE_LOCAL_API__`. Sync, AI and P2P
+//!   therefore work without installing a separate server.
+//! - **Android / iOS:** no local HTTP server is started. The app is fully usable offline
+//!   from bundled assets; signing in to a Keystone server (address entered in Account &
+//!   sync) brings the account, timetable, calendar, revision plan and practice data in.
+//! - **Every platform:** the workspace autosave is kept in a native file in the app data
+//!   folder, written atomically, instead of relying only on WebView storage. The study
+//!   engine itself is the Rust `keystone-core` compiled for the device.
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,7 +21,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use keystone_core::Workspace;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use keystone_server::{api_router, AiConfig, AppState};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::Manager;
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 
@@ -69,6 +73,60 @@ fn start_local_api(data_dir: PathBuf) -> Result<u16, String> {
         .map_err(|e| format!("Could not start local API thread: {e}"))?;
     Ok(port)
 }
+
+// ----------------------------- native workspace autosave -----------------------------
+
+fn state_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Could not find the app data folder: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the app data folder: {e}"))?;
+    Ok(dir.join("workspace-state.json"))
+}
+
+/// Read the autosaved workspace from the app data folder. `None` on a first run.
+#[tauri::command]
+fn native_state_load(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let path = state_file(&app)?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) if !text.trim().is_empty() => Ok(Some(text)),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Could not read the saved workspace: {e}")),
+    }
+}
+
+/// Save the workspace to the app data folder. Writes a temporary file first and renames it,
+/// so a crash or a flat battery never leaves a half-written save behind.
+#[tauri::command]
+fn native_state_save(app: tauri::AppHandle, state_json: String) -> Result<(), String> {
+    if state_json.len() > 64 * 1024 * 1024 {
+        return Err("The workspace is too large to save.".into());
+    }
+    let path = state_file(&app)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, state_json.as_bytes()).map_err(|e| format!("Could not save the workspace: {e}"))?;
+    if std::fs::rename(&tmp, &path).is_err() {
+        // Windows can refuse a rename over an existing file; replace it explicitly.
+        let _ = std::fs::remove_file(&path);
+        std::fs::rename(&tmp, &path).map_err(|e| format!("Could not save the workspace: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Remove the saved workspace (used by Reset this device on a shared computer).
+#[tauri::command]
+fn native_state_clear(app: tauri::AppHandle) -> Result<(), String> {
+    let path = state_file(&app)?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not clear the saved workspace: {e}")),
+    }
+}
+
+// ----------------------------- Obsidian vault sync -----------------------------
 
 /// Two-way sync between the web client's workspace and a folder on disk.
 /// The web client passes its serialized workspace and receives the merged state back.
@@ -169,8 +227,14 @@ pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(android_update::init());
-    builder
-        .invoke_handler(tauri::generate_handler![sync_vault_folder, preview_vault_folder, install_android_update])
+    builder.invoke_handler(tauri::generate_handler![
+        sync_vault_folder,
+        preview_vault_folder,
+        install_android_update,
+        native_state_load,
+        native_state_save,
+        native_state_clear
+    ])
         .setup(|app| {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let window = {
@@ -181,7 +245,9 @@ pub fn run() {
                 })?;
                 let port = start_local_api(data_dir)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-                let script = format!("window.__KEYSTONE_LOCAL_API__ = 'http://127.0.0.1:{port}';");
+                let script = format!(
+                    "window.__KEYSTONE_LOCAL_API__ = 'http://127.0.0.1:{port}'; window.__KEYSTONE_NATIVE__ = true;"
+                );
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                     .title("Keystone")
                     .inner_size(1320.0, 880.0)
@@ -194,7 +260,7 @@ pub fn run() {
                 // Server compiled into the app (from KEYSTONE_MOBILE_SERVER_URL at build time).
                 let default_server = option_env!("KEYSTONE_MOBILE_SERVER_URL").unwrap_or("").trim();
                 let script = format!(
-                    "window.__KEYSTONE_MOBILE__ = true; window.__KEYSTONE_DEFAULT_SERVER__ = '{}';",
+                    "window.__KEYSTONE_MOBILE__ = true; window.__KEYSTONE_NATIVE__ = true; window.__KEYSTONE_DEFAULT_SERVER__ = '{}';",
                     default_server.replace('\\', "\\\\").replace('\'', "\\'")
                 );
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))

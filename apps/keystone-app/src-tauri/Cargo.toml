@@ -22,10 +22,14 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+keystone-core = { path = "../../../crates/keystone-core" }
+
+# The in-process API server is only used on Windows/macOS/Linux. Android and iOS do not
+# run it, so they do not link axum, tokio or the SQLite-backed server crate.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+keystone-server = { path = "../../../crates/keystone-server" }
 tokio = { version = "1", features = ["rt", "net"] }
 axum = "0.8"
-keystone-core = { path = "../../../crates/keystone-core" }
-keystone-server = { path = "../../../crates/keystone-server" }
 
 [workspace]
 

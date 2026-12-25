@@ -4,6 +4,7 @@ import { findTaskSubtopic, subjectRagCounts, subtopicSelectHtml } from '../taskL
 import type { Priority, Task } from '../types';
 import { dueLabel, esc, fmtDateKeyLong, icon, plural, todayKey } from '../ui';
 import { renderPomodoroPanel } from './pomodoro';
+import { renderMusicPanel } from './music';
 
 function taskRow(app: App, task: Task, today: string): string {
   const due = dueLabel(task.due_date, today);
@@ -155,5 +156,6 @@ export function renderStudyHub(app: App): string {
         ${picker === 'subjects' ? subjectsPicker(app) : tasksPicker(app)}
       </section>
     </div>
+    <div class="study-music">${renderMusicPanel()}</div>
   </div>`;
 }

@@ -65,12 +65,10 @@ async fn bearer_token_signs_in_checks_session_and_signs_out() {
     let dir = TempDir::new().unwrap();
     let app = build_router(state_in(&dir));
 
-    // Register returns a session token next to the existing cookie.
-    let created = call(
-        &app,
-        post("/api/auth/register", json!({ "name": "Sam", "email": "sam@example.com", "password": "longenough1" }), None),
-    )
-    .await;
+    // App shells ask for a session token in the reply (x-keystone-token: 1), next to the cookie.
+    let mut register = post("/api/auth/register", json!({ "name": "Sam", "email": "sam@example.com", "password": "longenough1" }), None);
+    register.headers_mut().insert("x-keystone-token", "1".parse().unwrap());
+    let created = call(&app, register).await;
     assert_eq!(created.status, StatusCode::OK, "{:?}", created.body);
     let token = created.body["token"].as_str().expect("register token").to_string();
     assert!(token.len() >= 16, "session token is long enough");
@@ -82,15 +80,18 @@ async fn bearer_token_signs_in_checks_session_and_signs_out() {
     assert_eq!(who.status, StatusCode::OK);
     assert_eq!(who.body["authenticated"], true);
     assert_eq!(who.body["user"]["email"], "sam@example.com");
-    assert_eq!(who.body["token"], token.as_str());
+    // The session reply does not repeat the token; the app keeps the one it was given.
+    assert!(who.body.get("token").is_none());
 
     // A forged Bearer token is not signed in.
     let forged = call(&app, get_bearer("/api/auth/me", "not-a-real-token")).await;
     assert_eq!(forged.status, StatusCode::OK);
     assert_eq!(forged.body["authenticated"], false);
 
-    // Login returns a fresh token that also works.
-    let login = call(&app, post("/api/auth/login", json!({ "email": "sam@example.com", "password": "longenough1" }), None)).await;
+    // Login from an app shell returns a fresh token that also works.
+    let mut login_req = post("/api/auth/login", json!({ "email": "sam@example.com", "password": "longenough1" }), None);
+    login_req.headers_mut().insert("x-keystone-token", "1".parse().unwrap());
+    let login = call(&app, login_req).await;
     assert_eq!(login.status, StatusCode::OK, "{:?}", login.body);
     let token2 = login.body["token"].as_str().expect("login token").to_string();
     assert_ne!(token, token2);

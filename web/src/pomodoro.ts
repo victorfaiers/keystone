@@ -1,7 +1,12 @@
-// Pomodoro settings and focus-session log, kept in localStorage on this device.
-// The timer itself lives in the app shell (ui.focus) so it keeps running while
-// the student moves between views.
+// Pomodoro settings and focus-session log.
+// They are synced as workspace documents: one small `pomodoro-config` document
+// and one immutable `pomodoro-log:<at>-<mode>-<subject>` document per finished
+// focus block, so two devices that study offline keep both sets of sessions.
+// LocalStorage stays as the offline mirror and as the migration source for data
+// saved by older versions. The running timer itself lives in the app shell
+// (ui.focus) so it keeps running while the student moves between views.
 
+import { batchDocs, deleteDoc, docsWithPrefix, getDoc, hasDocRecord, mirrorStore, putDoc } from './syncDocs';
 import type { PomodoroConfig, PomodoroMode } from './uistate';
 
 export interface PomoSession {
@@ -57,43 +62,160 @@ export function clampConfig(input: Partial<PomodoroConfig> | null | undefined): 
   };
 }
 
-export function loadPomo(): PomoStore {
-  const fallback: PomoStore = { config: { ...DEFAULT_POMODORO }, log: [], subjectId: null, target: null };
+const POMO_CONFIG_DOC = 'pomodoro-config';
+const POMO_LOG_PREFIX = 'pomodoro-log:';
+const POMO_LOG_LIMIT = 200;
+const POMO_DEFAULT_KEY = JSON.stringify({ focusMin: DEFAULT_POMODORO.focusMin, shortMin: DEFAULT_POMODORO.shortMin, longMin: DEFAULT_POMODORO.longMin, rounds: DEFAULT_POMODORO.rounds, autoStartBreaks: DEFAULT_POMODORO.autoStartBreaks, autoStartFocus: DEFAULT_POMODORO.autoStartFocus });
+
+function cleanTarget(t: unknown): PomoTarget | null {
+  if (!t || typeof t !== 'object') return null;
+  const raw = t as Record<string, unknown>;
+  if (typeof raw.subjectId !== 'string' || !raw.subjectId) return null;
+  return {
+    subjectId: raw.subjectId,
+    taskId: typeof raw.taskId === 'string' ? raw.taskId : null,
+    taskTitle: typeof raw.taskTitle === 'string' ? raw.taskTitle : null,
+    topicId: typeof raw.topicId === 'string' ? raw.topicId : null,
+    subtopicId: typeof raw.subtopicId === 'string' ? raw.subtopicId : null,
+    paperId: typeof raw.paperId === 'string' ? raw.paperId : null,
+    label: typeof raw.label === 'string' ? raw.label : null,
+  };
+}
+
+function emptyPomo(): PomoStore {
+  return { config: { ...DEFAULT_POMODORO }, log: [], subjectId: null, target: null };
+}
+
+function cleanMode(mode: unknown): PomodoroMode {
+  return mode === 'short' || mode === 'long' ? mode : 'focus';
+}
+
+function cleanSession(s: PomoSession): PomoSession {
+  return {
+    at: s.at,
+    minutes: s.minutes,
+    mode: cleanMode(s.mode),
+    subjectId: typeof s.subjectId === 'string' ? s.subjectId : null,
+    label: typeof s.label === 'string' ? s.label : null,
+  };
+}
+
+function cleanLog(input: unknown): PomoSession[] {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter((s): s is PomoSession => Boolean(s && typeof s === 'object' && typeof (s as PomoSession).at === 'number' && typeof (s as PomoSession).minutes === 'number'))
+    .map(cleanSession)
+    .sort((a, b) => a.at - b.at)
+    .slice(-POMO_LOG_LIMIT);
+}
+
+function parseLegacyPomo(raw: string): PomoStore | null {
   try {
-    const raw = localStorage.getItem(POMO_KEY);
-    if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<PomoStore>;
-    const log = Array.isArray(parsed.log)
-      ? parsed.log.filter((s): s is PomoSession => Boolean(s && typeof s.at === 'number' && typeof s.minutes === 'number')).slice(-200)
-      : [];
-    const t = parsed.target;
-    const target: PomoTarget | null = t && typeof t === 'object' && typeof t.subjectId === 'string' && t.subjectId
-      ? {
-        subjectId: t.subjectId,
-        taskId: typeof t.taskId === 'string' ? t.taskId : null,
-        taskTitle: typeof t.taskTitle === 'string' ? t.taskTitle : null,
-        topicId: typeof t.topicId === 'string' ? t.topicId : null,
-        subtopicId: typeof t.subtopicId === 'string' ? t.subtopicId : null,
-        paperId: typeof t.paperId === 'string' ? t.paperId : null,
-        label: typeof t.label === 'string' ? t.label : null,
-      }
-      : null;
+    if (!parsed || typeof parsed !== 'object') return null;
     return {
       config: clampConfig(parsed.config),
-      log,
+      log: cleanLog(parsed.log),
       subjectId: typeof parsed.subjectId === 'string' ? parsed.subjectId : null,
-      target,
+      target: cleanTarget(parsed.target),
     };
   } catch {
-    return fallback;
+    return null;
+  }
+}
+
+/** Stable document id for a finished session. The same block always maps to the same id. */
+function logDocId(s: PomoSession): string {
+  const subject = (s.subjectId || 'none').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40);
+  return `${POMO_LOG_PREFIX}${Math.round(s.at)}-${cleanMode(s.mode)}-${subject}`;
+}
+
+function configDoc(store: PomoStore): { config: PomodoroConfig; subjectId: string | null; target: PomoTarget | null } {
+  return { config: store.config, subjectId: store.subjectId, target: store.target || null };
+}
+
+function readLegacyRaw(): string | null {
+  try {
+    return localStorage.getItem(POMO_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function loadPomo(): PomoStore {
+  try {
+    const logDocs = docsWithPrefix(POMO_LOG_PREFIX);
+    if (hasDocRecord(POMO_CONFIG_DOC) || logDocs.length > 0) {
+      const cfg = getDoc<Partial<ReturnType<typeof configDoc>>>(POMO_CONFIG_DOC);
+      const log: PomoSession[] = [];
+      for (const doc of logDocs) {
+        if (doc.deleted || !doc.data || typeof doc.data !== 'object') continue;
+        const s = doc.data as PomoSession;
+        if (typeof s.at !== 'number' || typeof s.minutes !== 'number') continue;
+        log.push(cleanSession(s));
+      }
+      log.sort((a, b) => a.at - b.at);
+      const store: PomoStore = {
+        config: clampConfig(cfg?.config),
+        log: log.slice(-POMO_LOG_LIMIT),
+        subjectId: typeof cfg?.subjectId === 'string' ? cfg.subjectId : null,
+        target: cleanTarget(cfg?.target),
+      };
+      // Keep the mirror fresh so backups and early boot see the same data.
+      mirrorStore(POMO_KEY, store);
+      return store;
+    }
+    // Upgrade path: move the device-only timer settings and log into synced documents.
+    const raw = readLegacyRaw();
+    if (!raw) return emptyPomo();
+    const store = parseLegacyPomo(raw);
+    if (!store) return emptyPomo();
+    batchDocs(() => {
+      putDoc(POMO_CONFIG_DOC, 'pomodoro-config', configDoc(store), { notify: false });
+      for (const s of store.log) putDoc(logDocId(s), 'pomodoro-log', s, { notify: false });
+    });
+    return store;
+  } catch (error) {
+    console.warn('Could not read the study timer from synced documents', error);
+    const raw = readLegacyRaw();
+    return (raw && parseLegacyPomo(raw)) || emptyPomo();
   }
 }
 
 export function savePomo(store: PomoStore): void {
+  // Local mirror first: it keeps the timer working even if the engine is not ready yet.
+  mirrorStore(POMO_KEY, store);
   try {
-    localStorage.setItem(POMO_KEY, JSON.stringify(store));
-  } catch {
-    // Storage full or blocked: the timer still works for this session.
+    const prev = loadPomo();
+    const prevConfig = JSON.stringify(configDoc(prev));
+    const nextConfig = JSON.stringify(configDoc(store));
+    const nextLog = cleanLog(store.log);
+    const active = new Map<string, PomoSession>();
+    for (const doc of docsWithPrefix(POMO_LOG_PREFIX)) {
+      if (doc.deleted || !doc.data || typeof doc.data !== 'object') continue;
+      active.set(doc.id, doc.data as PomoSession);
+    }
+    const nextIds = new Set<string>();
+    batchDocs(() => {
+      // Skip writing the config while it still equals the default and nothing was stored yet.
+      const pureDefault = JSON.stringify(store.config) === POMO_DEFAULT_KEY && !store.subjectId && !store.target;
+      if ((prevConfig !== nextConfig || !hasDocRecord(POMO_CONFIG_DOC)) && !(pureDefault && !hasDocRecord(POMO_CONFIG_DOC))) {
+        putDoc(POMO_CONFIG_DOC, 'pomodoro-config', configDoc(store), { notify: false });
+      }
+      for (const s of nextLog) {
+        const id = logDocId(s);
+        nextIds.add(id);
+        if (active.has(id) && JSON.stringify(active.get(id)) === JSON.stringify(s)) continue;
+        putDoc(id, 'pomodoro-log', s, { notify: false });
+      }
+      for (const id of active.keys()) {
+        if (nextIds.has(id)) continue;
+        deleteDoc(id, { notify: false });
+      }
+    });
+  } catch (error) {
+    // The local mirror above keeps the timer and log; they upload on the next sync.
+    console.warn('Could not store the study timer in synced documents', error);
   }
 }
 
