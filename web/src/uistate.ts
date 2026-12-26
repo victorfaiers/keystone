@@ -1,6 +1,6 @@
 import type {
   AccountState, Card, CardType, ChatMsg, GeneratedCard, NoteLinks, OnboardingInput, P2PStatus, Priority,
-  Profile, Route, ScienceRoute, Tier, VaultPlan,
+  Profile, Route, ScienceRoute, ServerUpdateStatus, Tier, VaultPlan,
 } from './types';
 import type { MistakeReason, PaperAttempt } from './examStore';
 import type { ImportDraft } from './paperImport';
@@ -208,6 +208,17 @@ export interface AppUpdateUi {
   lastCheckedAt: number | null;
 }
 
+/** Settings -> Data & updates -> Server admin (pull, rebuild and restart from the page). */
+export interface ServerAdminUi {
+  /** True when an admin token is saved on this device. */
+  saved: boolean;
+  loading: boolean;
+  updating: boolean;
+  status: ServerUpdateStatus | null;
+  message: string;
+  ok: boolean | null;
+}
+
 export type ModalKind =
   | 'settings'
   | 'sync'
@@ -300,6 +311,8 @@ export interface UIState {
   updateCheck: { loading: boolean; message: string; ok: boolean | null };
   /** Android in-app update state. */
   appUpdate: AppUpdateUi;
+  /** Admin server update card in Settings -> Data & updates. */
+  serverAdmin: ServerAdminUi;
   importErrorSettings: string;
   noteLinks: NoteLinks | null;
   handoffMessage: string;

@@ -69,7 +69,7 @@ function writeAll(version) {
     text.replace(/(name = "keystone-(?:core|server|wasm)"\nversion = ")[^"]+(")/g, `$1${version}$2`),
   );
   edit('apps/keystone-app/src-tauri/Cargo.lock', (text) =>
-    text.replace(/(name = "keystone-app"\nversion = ")[^"]+(")/g, `$1${version}$2`),
+    text.replace(/(name = "keystone-(?:app|core|server|wasm)"\r?\nversion = ")[^"]+(")/g, `$1${version}$2`),
   );
 
   // npm lock files (root package entry only, not dependency versions)

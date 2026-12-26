@@ -1,7 +1,8 @@
 import type { App } from './app';
 import {
-  P2PClient, STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, clearDeviceWorkspace, clearNativeStorage, command,
-  createLocalBackup, defaultMobileServer, fetchAppUpdate, fetchServerInfo, getCloudMeta, installAndroidUpdate, isAiConfigured, isNewerVersion, isOnline,
+  P2PClient, STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, clearDeviceWorkspace, clearNativeStorage,
+  clearServerAdminToken, command, createLocalBackup, defaultMobileServer, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
+  getCloudMeta, getServerAdminToken, installAndroidUpdate, isAiConfigured, isNewerVersion, isOnline, saveServerAdminToken, startServerUpdate,
   isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards, replaceEngineFromJson, replaceWorkspaceFromRecords,
   restoreLocalBackup, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
 } from './core';
@@ -558,6 +559,24 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         break;
       case 'app-update-install':
         await installAppUpdate(app);
+        break;
+      case 'server-admin-check':
+        await checkServerAdmin(app);
+        break;
+      case 'server-update':
+        await startServerAdminUpdate(app);
+        break;
+      case 'server-admin-forget':
+        clearServerAdminToken();
+        app.ui.serverAdmin = {
+          saved: false,
+          loading: false,
+          updating: false,
+          status: null,
+          message: 'Admin token removed from this device.',
+          ok: true,
+        };
+        app.render();
         break;
       case 'open-app-update':
         app.ui.modal = 'app-update';
@@ -2254,7 +2273,7 @@ async function checkUpdates(app: App): Promise<void> {
       ok: true,
       message: aligned
         ? `You are running Keystone v${app.version} and the server is healthy. You are up to date.`
-        : `The app is running v${app.version} but the server reports v${info.version}. Reload the page after updating; if they still differ, run the update script on the server.`,
+                  : `The app is running v${app.version} but the server reports v${info.version}. The server owner can update it in Settings → Data & updates → Server admin. Reload this page after the server restarts.`,
     };
   } else {
     app.ui.updateCheck = {
@@ -2264,6 +2283,137 @@ async function checkUpdates(app: App): Promise<void> {
     };
   }
   app.render();
+}
+
+// ----------------------------- admin server update -----------------------------
+
+/** Read the token typed in the Server admin card (saving it), or the saved one. */
+function readServerAdminToken(app: App): string {
+  const input = document.getElementById('server-admin-token') as HTMLInputElement | null;
+  const typed = input?.value.trim() || '';
+  if (typed) {
+    saveServerAdminToken(typed);
+    app.ui.serverAdmin.saved = true;
+    return typed;
+  }
+  return getServerAdminToken();
+}
+
+/** Compare the server checkout with GitHub and show the result. */
+async function checkServerAdmin(app: App): Promise<void> {
+  const token = readServerAdminToken(app);
+  const admin = app.ui.serverAdmin;
+  if (!token) {
+    admin.message = 'Enter the admin token from the server .env file.';
+    admin.ok = false;
+    if (app.ui.modal === 'settings') app.render();
+    return;
+  }
+  admin.loading = true;
+  admin.message = '';
+  admin.ok = null;
+  if (app.ui.modal === 'settings') app.render();
+  try {
+    const status = await fetchServerUpdateStatus(token);
+    admin.status = status;
+    admin.loading = false;
+    admin.ok = true;
+    admin.message = '';
+  } catch (error) {
+    admin.loading = false;
+    admin.ok = false;
+    admin.message = errMsg(error);
+  }
+  if (app.ui.modal === 'settings') app.render();
+}
+
+/** Start the server update, then wait for the server to restart on a new version. */
+async function startServerAdminUpdate(app: App): Promise<void> {
+  const token = readServerAdminToken(app);
+  const admin = app.ui.serverAdmin;
+  if (!token) {
+    admin.message = 'Enter the admin token from the server .env file.';
+    admin.ok = false;
+    if (app.ui.modal === 'settings') app.render();
+    return;
+  }
+  if (admin.updating) return;
+  if (!window.confirm('Update the server now? Keystone will pull the newest code from GitHub, back up the database, rebuild and restart. The site is offline for a minute or two.')) return;
+  admin.loading = true;
+  admin.message = 'Checking the server folder…';
+  admin.ok = null;
+  if (app.ui.modal === 'settings') app.render();
+  let started = false;
+  try {
+    const reply = await startServerUpdate(token);
+    started = reply.started;
+    admin.loading = false;
+    admin.message = reply.message || (started ? 'The server is updating…' : 'The server is already up to date.');
+    admin.ok = started ? true : null;
+  } catch (error) {
+    admin.loading = false;
+    admin.ok = false;
+    admin.message = errMsg(error);
+    if (app.ui.modal === 'settings') app.render();
+    return;
+  }
+  if (app.ui.modal === 'settings') app.render();
+  if (!started) return;
+  admin.updating = true;
+  const oldVersion = app.serverInfo?.version || app.version;
+  await pollServerAdminUpdate(app, token, oldVersion);
+}
+
+async function pollServerAdminUpdate(app: App, token: string, oldVersion: string): Promise<void> {
+  const admin = app.ui.serverAdmin;
+  let downSeen = false;
+  let sameUpPolls = 0;
+  for (let i = 0; i < 180; i += 1) {
+    await new Promise((resolve) => window.setTimeout(resolve, 2000));
+    if (!admin.updating) return;
+    const info = await fetchServerInfo();
+    if (!info) {
+      downSeen = true;
+      if (admin.message !== 'The server is restarting…') {
+        admin.message = 'The server is restarting…';
+        if (app.ui.modal === 'settings') app.render();
+      }
+      continue;
+    }
+    if (info.version !== oldVersion) {
+      admin.updating = false;
+      admin.status = null;
+      admin.ok = true;
+      admin.message = `The server is now running v${info.version}. Reloading the page…`;
+      if (app.ui.modal === 'settings') app.render();
+      window.setTimeout(() => window.location.reload(), 1200);
+      return;
+    }
+    if (downSeen) {
+      sameUpPolls += 1;
+      try {
+        admin.status = await fetchServerUpdateStatus(token);
+      } catch { /* keep the previous status */ }
+      if (sameUpPolls >= 3) {
+        admin.updating = false;
+        admin.ok = false;
+        admin.message = 'The server is back on the old version. The update did not finish. Read the update log below, then try again.';
+        if (app.ui.modal === 'settings') app.render();
+        return;
+      }
+      if (app.ui.modal === 'settings') app.render();
+    } else if (i % 3 === 2) {
+      // The old server is still running: refresh the update log while it rebuilds.
+      try {
+        admin.status = await fetchServerUpdateStatus(token);
+      } catch { /* ignore */ }
+      if (app.ui.modal === 'settings') app.render();
+    }
+  }
+  admin.updating = false;
+  admin.ok = false;
+  admin.message = 'The server did not come back in time. Check the server and the update log, then try again.';
+  if (app.ui.modal === 'settings') app.render();
 }
 
 async function processBackupRestore(app: App, file: File): Promise<void> {

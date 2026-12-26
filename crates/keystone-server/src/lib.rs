@@ -167,6 +167,12 @@ pub struct AppState {
     pub db: Arc<Db>,
     store: Arc<Mutex<SyncStore>>,
     rooms: Arc<Mutex<HashMap<String, HashMap<String, mpsc::UnboundedSender<String>>>>>,
+    /// Secret that allows an admin server update from Settings (empty = turned off).
+    admin_token: String,
+    /// Keystone project folder (git checkout) used by the admin update.
+    app_dir: PathBuf,
+    /// When the last admin update started (None when idle; stale after a few minutes).
+    updating_since: Arc<StdMutex<Option<Instant>>>,
 }
 
 impl AppState {
@@ -191,7 +197,22 @@ impl AppState {
             db: Arc::new(db),
             store: Arc::new(Mutex::new(SyncStore::default())),
             rooms: Arc::new(Mutex::new(HashMap::new())),
+            admin_token: String::new(),
+            app_dir: std::env::current_dir().unwrap_or_default(),
+            updating_since: Arc::new(StdMutex::new(None)),
         }
+    }
+
+    /// Turn on the admin server update with a secret token (`KEYSTONE_ADMIN_TOKEN`).
+    pub fn with_admin_update(mut self, token: impl Into<String>) -> Self {
+        self.admin_token = token.into().trim().to_string();
+        self
+    }
+
+    /// Set the project folder that the admin update pulls and rebuilds.
+    pub fn with_app_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.app_dir = dir.into();
+        self
     }
 
     /// Point the server at an `ai.config.json` file. A missing file is watched too, so adding
@@ -352,6 +373,7 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
         "ai_base_url": ai.base_url,
         "ai_model": ai.model,
         "sync": "ready",
+        "admin_update": !state.admin_token.is_empty(),
         "time": chrono::Utc::now().to_rfc3339(),
     }))
 }
@@ -1455,6 +1477,284 @@ pub async fn download_github(Path(file): Path<String>, State(state): State<AppSt
     download_response(&file, bytes.to_vec())
 }
 
+// ----------------------------- admin server update -----------------------------
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn admin_authorized(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    if state.admin_token.is_empty() {
+        return Err(error_json(
+            StatusCode::FORBIDDEN,
+            "admin_update_disabled",
+            "Server updates from Settings are off. Add KEYSTONE_ADMIN_TOKEN to .env on the server and restart it.",
+        ));
+    }
+    let given = headers.get("x-keystone-admin").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    if !constant_time_eq(given.as_bytes(), state.admin_token.as_bytes()) {
+        return Err(error_json(StatusCode::UNAUTHORIZED, "admin_unauthorized", "The admin token is not correct."));
+    }
+    Ok(())
+}
+
+fn update_in_progress(state: &AppState) -> bool {
+    // If an update script exits before it stops the server (for example a failed
+    // git fetch), allow a new update after five minutes.
+    match state.updating_since.lock() {
+        Ok(mut guard) => match *guard {
+            Some(started) if started.elapsed() < Duration::from_secs(300) => true,
+            Some(_) => {
+                *guard = None;
+                false
+            }
+            None => false,
+        },
+        Err(_) => false,
+    }
+}
+
+fn git(dir: &FsPath, args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| format!("git could not start: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() { "git failed".to_string() } else { err })
+    }
+}
+
+/// The remote and the upstream ref (`origin/main`) of the current branch.
+fn git_upstream(dir: &FsPath) -> Result<(String, String), String> {
+    let branch = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let remote = git(dir, &["config", &format!("branch.{branch}.remote")]).unwrap_or_else(|_| "origin".into());
+    let merge = git(dir, &["config", &format!("branch.{branch}.merge")]).unwrap_or_else(|_| format!("refs/heads/{branch}"));
+    let branch_name = merge.strip_prefix("refs/heads/").unwrap_or(&merge).to_string();
+    Ok((remote.clone(), format!("{remote}/{branch_name}")))
+}
+
+/// Read `[workspace.package] version` from a Cargo.toml text.
+fn workspace_version_from_toml(text: &str) -> Option<String> {
+    let mut in_section = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_section = trimmed == "[workspace.package]";
+            continue;
+        }
+        if in_section {
+            if let Some(rest) = trimmed.strip_prefix("version") {
+                if let Some(rest) = rest.trim_start().strip_prefix('=') {
+                    let value = rest.trim().trim_matches('"');
+                    if !value.is_empty() {
+                        return Some(value.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn update_log_tail(data_dir: &FsPath) -> String {
+    let Ok(text) = std::fs::read_to_string(data_dir.join("update.log")) else { return String::new(); };
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(25);
+    let mut out = lines[start..].join("\n");
+    let count = out.chars().count();
+    if count > 4000 {
+        out = out.chars().skip(count - 4000).collect();
+    }
+    out
+}
+
+/// Compare the server checkout with its GitHub branch (runs git; call from a blocking task).
+fn admin_repo_status(state: &AppState) -> Value {
+    let dir = &state.app_dir;
+    let mut reply = json!({
+        "configured": !state.admin_token.is_empty(),
+        "updating": update_in_progress(state),
+        "version": keystone_core::VERSION,
+        "can_update": false,
+        "update_available": false,
+        "dirty": false,
+        "branch": "",
+        "commit": "",
+        "remote": "",
+        "latest_commit": "",
+        "latest_version": "",
+        "message": "",
+        "log_tail": update_log_tail(&state.data_dir),
+        "checked_at": chrono::Utc::now().to_rfc3339(),
+    });
+    if !dir.join(".git").exists() {
+        reply["message"] = json!("The server folder is not a git checkout. Run the server from a clone of the GitHub repository to update from Settings.");
+        return reply;
+    }
+    let branch = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
+    reply["branch"] = json!(branch);
+    let commit = git(dir, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
+    reply["commit"] = json!(commit);
+    let dirty = git(dir, &["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.is_empty()).unwrap_or(false);
+    reply["dirty"] = json!(dirty);
+    let Ok((remote, upstream)) = git_upstream(dir) else {
+        reply["message"] = json!("The server folder has no git branch to update.");
+        return reply;
+    };
+    reply["remote"] = json!(remote);
+    let fetch_error = git(dir, &["fetch", "--quiet", "--prune", &remote]).err();
+    let latest_commit = git(dir, &["rev-parse", "--short", &upstream]).unwrap_or_default();
+    let head_full = git(dir, &["rev-parse", "HEAD"]).unwrap_or_default();
+    let upstream_full = git(dir, &["rev-parse", &upstream]).unwrap_or_default();
+    let latest_version = git(dir, &["show", &format!("{upstream}:Cargo.toml")])
+        .ok()
+        .and_then(|text| workspace_version_from_toml(&text))
+        .unwrap_or_default();
+    let available = !head_full.is_empty() && !upstream_full.is_empty() && head_full != upstream_full;
+    reply["latest_commit"] = json!(latest_commit);
+    reply["latest_version"] = json!(latest_version);
+    reply["update_available"] = json!(available);
+    reply["can_update"] = json!(true);
+    if let Some(err) = fetch_error {
+        let short: String = err.lines().last().unwrap_or("").chars().take(200).collect();
+        reply["message"] = json!(if available {
+            "Could not reach GitHub. Showing the last known state.".to_string()
+        } else {
+            format!("Could not check GitHub: {short}")
+        });
+    } else if dirty {
+        reply["message"] = json!("The server folder has local changes. Clean it before updating.");
+    }
+    reply
+}
+
+/// Status for the admin update card: current version, newest GitHub version and update log.
+pub async fn admin_update_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = admin_authorized(&state, &headers) {
+        return response;
+    }
+    match tokio::task::spawn_blocking(move || admin_repo_status(&state)).await {
+        Ok(status) => Json(status).into_response(),
+        Err(_) => error_json(StatusCode::INTERNAL_SERVER_ERROR, "update_check_failed", "Could not check the server folder for updates."),
+    }
+}
+
+fn spawn_update_script(state: &AppState, script: &FsPath, log_path: &FsPath) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let log = std::fs::File::create(log_path).map_err(|e| format!("Could not create the update log: {e}"))?;
+    let log_err = log.try_clone().map_err(|e| format!("Could not create the update log: {e}"))?;
+    let pid = std::process::id().to_string();
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("powershell.exe");
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(script)
+            .args(["-FromServer", "-OldPid", &pid]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        c
+    } else {
+        let mut c = Command::new("bash");
+        c.arg(script).args(["--from-server", "--old-pid", &pid]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
+        c
+    };
+    cmd.current_dir(&state.app_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err))
+        .env("KEYSTONE_SKIP_VERSION_BUMP", "1");
+    cmd.spawn().map(|_| ()).map_err(|e| format!("Could not start the update script: {e}"))
+}
+
+/// Pull the newest GitHub code, back up, rebuild and restart the server.
+/// The reply is sent first; the detached update script then stops this process.
+pub async fn admin_update_start(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = admin_authorized(&state, &headers) {
+        return response;
+    }
+    if update_in_progress(&state) {
+        return error_json(StatusCode::CONFLICT, "update_in_progress", "A server update is already running. Wait for the server to restart.");
+    }
+    let check = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || admin_repo_status(&state)
+    })
+    .await
+    .unwrap_or(Value::Null);
+    if check.get("can_update").and_then(|v| v.as_bool()) != Some(true) {
+        let message = check.get("message").and_then(|v| v.as_str()).unwrap_or("The server folder cannot update from GitHub.");
+        return error_json(StatusCode::CONFLICT, "cannot_update", message);
+    }
+    if check.get("dirty").and_then(|v| v.as_bool()) == Some(true) {
+        return error_json(StatusCode::CONFLICT, "dirty_checkout", "The server folder has local changes. Clean it on the server, then try again.");
+    }
+    if check.get("update_available").and_then(|v| v.as_bool()) != Some(true) {
+        return Json(json!({
+            "ok": true,
+            "started": false,
+            "up_to_date": true,
+            "message": "The server is already up to date with GitHub.",
+        }))
+        .into_response();
+    }
+    let script = if cfg!(windows) {
+        state.app_dir.join("scripts").join("update.ps1")
+    } else {
+        state.app_dir.join("scripts").join("update.sh")
+    };
+    if !script.is_file() {
+        return error_json(StatusCode::CONFLICT, "update_script_missing", "The update script was not found in the server folder.");
+    }
+    let log_path = state.data_dir.join("update.log");
+    let _ = std::fs::create_dir_all(&state.data_dir);
+    if let Ok(mut guard) = state.updating_since.lock() {
+        *guard = Some(Instant::now());
+    }
+    if let Err(message) = spawn_update_script(&state, &script, &log_path) {
+        if let Ok(mut guard) = state.updating_since.lock() {
+            *guard = None;
+        }
+        return error_json(StatusCode::INTERNAL_SERVER_ERROR, "update_start_failed", message);
+    }
+    // If the script stops early without stopping this server, clear the flag so the
+    // admin can try again without waiting five minutes.
+    let flag = state.updating_since.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        if let Ok(mut guard) = flag.lock() {
+            *guard = None;
+        }
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "ok": true,
+            "started": true,
+            "message": "The server is starting the update. It pulls the newest code from GitHub, backs up the database, rebuilds and restarts. This page reloads when the new version is ready.",
+        })),
+    )
+        .into_response()
+}
+
 // ----------------------------- website + web app -----------------------------
 
 async fn serve_file_html(path: PathBuf) -> Response {
@@ -1499,6 +1799,7 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/account/restore", post(account_restore))
         .route("/api/downloads", get(downloads))
         .route("/api/app/update", get(app_update))
+        .route("/api/admin/update", get(admin_update_status).post(admin_update_start))
         .route("/downloads/{file}", get(download_file))
         .route("/downloads/github/{file}", get(download_github))
         .route("/api/sync", post(sync))
@@ -1570,6 +1871,7 @@ fn cors_layer() -> CorsLayer {
             AUTHORIZATION,
             ACCEPT,
             HeaderName::from_static("x-keystone-token"),
+            HeaderName::from_static("x-keystone-admin"),
             HeaderName::from_static("cache-control"),
         ])
 }
@@ -1659,6 +1961,26 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app/{*path}", get(make_handler()))
         .fallback_service(root_files)
         .layer(TraceLayer::new_for_http())
+}
+
+#[cfg(test)]
+mod admin_update_helpers_tests {
+    use super::*;
+
+    #[test]
+    fn token_check_is_exact() {
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secreT"));
+        assert!(!constant_time_eq(b"secret", b"secret2"));
+        assert!(!constant_time_eq(b"", b"x"));
+    }
+
+    #[test]
+    fn workspace_version_is_read_from_cargo_toml() {
+        let text = "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"0.1.12\"\nedition = \"2021\"\n";
+        assert_eq!(workspace_version_from_toml(text).as_deref(), Some("0.1.12"));
+        assert_eq!(workspace_version_from_toml("[package]\nname = \"x\"\nversion = \"9.9.9\"\n"), None);
+    }
 }
 
 #[cfg(test)]

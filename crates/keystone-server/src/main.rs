@@ -77,6 +77,12 @@ struct ServeArgs {
     /// AI provider settings file (provider, base_url, api_key, model). Reloaded when it changes.
     #[arg(long, env = "KEYSTONE_AI_CONFIG", default_value = "ai.config.json")]
     ai_config: PathBuf,
+    /// Secret token that turns on the admin server update in Settings. Empty turns it off.
+    #[arg(long, env = "KEYSTONE_ADMIN_TOKEN", default_value = "")]
+    admin_token: String,
+    /// Keystone project folder (git checkout) that the admin update pulls and rebuilds.
+    #[arg(long, env = "KEYSTONE_APP_DIR", default_value = ".")]
+    app_dir: PathBuf,
 }
 
 #[derive(Args, Debug)]
@@ -395,7 +401,9 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
     let state = AppState::new(&args.data_dir, &args.web_dir, ai.clone())
         .with_ai_config_file(&args.ai_config)
         .with_downloads(&args.downloads_dir)
-        .with_github_repo(&args.github_repo);
+        .with_github_repo(&args.github_repo)
+        .with_admin_update(&args.admin_token)
+        .with_app_dir(&args.app_dir);
     let app = build_router(state);
     let addr = format!("{}:{}", args.host, args.port);
     let listener = tokio::net::TcpListener::bind(&addr).await.map_err(|e| format!("Could not bind {addr}: {e}"))?;
@@ -408,6 +416,7 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
     println!("  Web dir   : {}", args.web_dir.display());
     println!("  Data dir  : {} (database: keystone.db, backups: backups/)", args.data_dir.display());
     println!("  Downloads : {}", args.downloads_dir.display());
+    println!("  Updates   : {}", if args.admin_token.trim().is_empty() { "Settings admin update is off (set KEYSTONE_ADMIN_TOKEN in .env)" } else { "Settings admin update is on" });
     println!("  Releases  : {}", if args.github_repo.trim().is_empty() { "local files only".to_string() } else { format!("https://github.com/{}/releases", args.github_repo.trim()) });
     println!(
         "  AI        : {} ({}, model {}, key {})",
@@ -437,6 +446,8 @@ async fn main() -> Result<(), String> {
         downloads_dir: PathBuf::from(env_or("KEYSTONE_DOWNLOADS_DIR", "downloads")),
         github_repo: env_or("KEYSTONE_GITHUB_REPO", "victorfaiers/keystone"),
         ai_config: PathBuf::from(env_or("KEYSTONE_AI_CONFIG", "ai.config.json")),
+        admin_token: env_or("KEYSTONE_ADMIN_TOKEN", ""),
+        app_dir: PathBuf::from(env_or("KEYSTONE_APP_DIR", ".")),
     })) {
         Commands::Serve(args) => run_serve(args).await,
         Commands::VaultSync(args) => run_vault_sync(args).await,

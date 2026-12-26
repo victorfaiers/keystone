@@ -10,7 +10,7 @@ import init, {
 } from './wasm/keystone_wasm.js';
 import { DEFAULT_SERVER_URL, GITHUB_REPO } from './serverConfig';
 import type {
-  AccountPayload, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, ServerInfo, Subject,
+  AccountPayload, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, ServerInfo, ServerUpdateStatus, Subject,
   SyncRecord, VaultFile, VaultPlan, Workspace,
 } from './types';
 import { generateDeviceId, loadJson, randomNonceHex, saveJson, uid } from './ui';
@@ -661,6 +661,76 @@ export async function fetchServerInfo(): Promise<ServerInfo | null> {
   } catch {
     return null;
   }
+}
+
+// ----------------------------- admin server update -----------------------------
+
+const SERVER_ADMIN_TOKEN_KEY = 'keystone.serverAdmin.token';
+
+/** The admin token saved on this device (only the server owner enters it). */
+export function getServerAdminToken(): string {
+  try {
+    return localStorage.getItem(SERVER_ADMIN_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function hasServerAdminToken(): boolean {
+  return Boolean(getServerAdminToken());
+}
+
+export function saveServerAdminToken(token: string): void {
+  try {
+    localStorage.setItem(SERVER_ADMIN_TOKEN_KEY, token.trim());
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+export function clearServerAdminToken(): void {
+  try {
+    localStorage.removeItem(SERVER_ADMIN_TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+function adminFetch(path: string, token: string, init: RequestInit = {}): Promise<Response> {
+  const url = apiUrl(path);
+  const headers = new Headers(init.headers ?? undefined);
+  headers.set('x-keystone-admin', token);
+  const credentials: RequestCredentials = init.credentials || (isCrossOriginUrl(url) ? 'omit' : 'include');
+  return fetchWithTimeout(url, { ...init, headers, credentials }, 20000);
+}
+
+/** Compare the server checkout with GitHub (admin only). */
+export async function fetchServerUpdateStatus(token: string): Promise<ServerUpdateStatus> {
+  let res: Response;
+  try {
+    res = await adminFetch('/api/admin/update', token, { cache: 'no-store' });
+  } catch {
+    throw new Error('Could not reach the Keystone server.');
+  }
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not check the server for updates.'));
+  return data as unknown as ServerUpdateStatus;
+}
+
+/** Ask the server to pull, rebuild and restart (admin only). */
+export async function startServerUpdate(token: string): Promise<{ started: boolean; message?: string }> {
+  let res: Response;
+  try {
+    res = await adminFetch('/api/admin/update', token, { method: 'POST' });
+  } catch {
+    throw new Error('Could not reach the Keystone server.');
+  }
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not start the server update.'));
+  return {
+    started: Boolean(data.started),
+    message: typeof data.message === 'string' ? data.message : '',
+  };
 }
 
 // ----------------------------- app updates -----------------------------

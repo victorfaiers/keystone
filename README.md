@@ -371,13 +371,23 @@ workspace (server and WASM core), the Tauri app config, both Cargo.lock files, t
 web client fallback and `tauri.conf.json`. `scripts/build.sh` calls it once per
 build; `setup.sh` does the same unless a parent script already bumped.
 
+- **Admin page update:** push changes to GitHub, then open **Settings → Data &
+  updates → Server admin** on the running server. Paste the token from
+  `KEYSTONE_ADMIN_TOKEN` in the server `.env`, press **Check for updates**, then
+  **Update server**. The server pulls `main`, backs up all accounts, rebuilds the
+  WASM engine, web app and server, restarts itself and the page reloads on the new
+  version. The log is `.keystone-data/update.log`.
 - **Script/server install:** `npm run update` (or `bash scripts/update.sh`). On
   Windows PowerShell: `powershell -ExecutionPolicy Bypass -File scripts\update.ps1`.
   It pulls the latest code when the folder is a git clone, backs up all accounts
-  first (see the admin backup commands below), bumps the version, rebuilds the WASM
-  engine, web app and server, stops the old server (from
-  `.keystone-data/keystone.pid`), starts the new build, waits for `/api/health` and
-  prints the live version. You do not need to restart it by hand.
+  first (see the admin backup commands below), rebuilds the WASM engine, web app and
+  server (it does not bump the version; versions come from GitHub commits), stops the
+  old server (from `.keystone-data/keystone.pid`), starts the new build, waits for
+  `/api/health` and prints the live version. You do not need to restart it by hand.
+- **Home beta server:** run `scripts\install-server-task.ps1` on Windows or
+  `scripts/run-server.sh` on Linux/macOS to keep the server running and restart it
+  after crashes and updates. Set `KEYSTONE_HOST=0.0.0.0` to reach it from other
+  devices in the house. See [docs/RUNNING.md](docs/RUNNING.md).
 - **Check the new version:** `/api/health` returns `version`. The website footer
   shows `Keystone vX.Y.Z` from `/api/downloads`. In the app, **Settings → Data &
   updates** shows the app version and server version side by side; a version
@@ -392,8 +402,8 @@ build; `setup.sh` does the same unless a parent script already bumped.
   (each bumps the version) and install the new package over the old one. Your data
   stays in the app's native autosave file and WebView storage, and syncs from your
   server once you sign in to it in Account & sync.
-- **GitHub flow:** the public repository is
-  <https://github.com/victorfaiers/keystone>. The `Release Keystone` workflow
+- **GitHub flow:** push every change to `main` so servers can auto-update. The
+  public repository is <https://github.com/victorfaiers/keystone>. The `Release Keystone` workflow
   (`.github/workflows/release.yml`) sets the version from the pushed tag, builds the
   website + server, the Windows installer and the Android APK, and publishes them on
   the repository's Releases page. Push a tag such as

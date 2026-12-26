@@ -317,7 +317,27 @@ export interface ServerInfo {
   ai_base_url: string;
   ai_model: string;
   sync: string;
+  /** True when the server has KEYSTONE_ADMIN_TOKEN set, so Settings shows the admin update card. */
+  admin_update?: boolean;
   time: string;
+}
+
+/** Reply from GET /api/admin/update (admin server update card). */
+export interface ServerUpdateStatus {
+  configured: boolean;
+  updating: boolean;
+  version: string;
+  can_update: boolean;
+  update_available: boolean;
+  dirty: boolean;
+  branch: string;
+  commit: string;
+  remote: string;
+  latest_commit: string;
+  latest_version: string;
+  message: string;
+  log_tail: string;
+  checked_at: string;
 }
 
 /** Reply from /api/app/update or the GitHub releases fallback. */

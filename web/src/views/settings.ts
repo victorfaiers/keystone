@@ -7,6 +7,27 @@ import { loadPrefs } from '../examStore';
 import { isMobileShell, isTauri, isTouchUI } from '../vault';
 import { modalHeader } from './sync';
 
+/** One-line summary of the admin update check for the server admin card. */
+function serverAdminSummary(app: App): { text: string; tone: 'ok' | 'info' | 'error' } {
+  const admin = app.ui.serverAdmin;
+  const status = admin.status;
+  if (admin.updating) return { text: 'Updating the server… It pulls, rebuilds and restarts. Keep this page open; it reloads when the new version is ready.', tone: 'info' };
+  if (!status) return { text: '', tone: 'info' };
+  if (!status.can_update) return { text: status.message || 'This server folder cannot update from GitHub.', tone: 'error' };
+  if (status.message && status.dirty) return { text: status.message, tone: 'error' };
+  const latest = status.latest_version ? `v${status.latest_version}` : 'a newer commit';
+  if (status.update_available) {
+    return {
+      text: `Server v${status.version} · GitHub ${status.branch} has ${latest} (${status.latest_commit || 'new commit'}). Update available.${status.message ? ` ${status.message}` : ''}`,
+      tone: 'info',
+    };
+  }
+  return {
+    text: status.message ? (status.message.startsWith('Could not') ? status.message : `Server v${status.version} is up to date. ${status.message}`) : `Server v${status.version} is up to date with GitHub ${status.branch} (${status.commit}).`,
+    tone: status.message && status.message.startsWith('Could not') ? 'error' : 'ok',
+  };
+}
+
 function profilePanel(app: App): string {
   const p = app.ws.profile!;
   const exam = examCountdown(p.exam_date);
@@ -193,7 +214,12 @@ function dataPanel(app: App): string {
     ? upd.available
       ? `Version ${upd.latestVersion} is ready. Press Update app to install it. Your work stays on this device.`
       : `Keystone checks for a newer app when it starts and when you return to it. You have v${app.version}.`
-    : 'Every build bumps the version by +0.01. Run <code>npm run update</code> (or <code>scripts/update.ps1</code> on Windows) to pull, rebuild and restart the server automatically, then reload this page.';
+    : `Every build bumps the version by +0.01 in GitHub. The server owner can pull the newest code from GitHub, rebuild and restart from Server admin below, or run <code>npm run update</code> on the server. Then reload this page.`;
+  const admin = app.ui.serverAdmin;
+  const adminOn = Boolean(server?.admin_update);
+  const adminSummary = serverAdminSummary(app);
+  const adminLog = admin.status?.log_tail || '';
+  const adminTokenPlaceholder = admin.saved ? 'Saved on this device — enter a new token to replace it' : 'Token from the server .env file';
   const updatesError = mobile ? upd.error || (check.ok === false ? check.message : '') : '';
   const updatesOk = mobile ? (upd.available ? '' : upd.message && !upd.error ? upd.message : '') : '';
   return `<div class="settings-section">
@@ -259,7 +285,23 @@ function dataPanel(app: App): string {
       <div><strong>${icon('triangle-alert')} Reset this device</strong><span>Erase the workspace stored in this browser and start setup again. Export first!</span></div>
       <button type="button" class="btn btn-danger btn-sm" data-action="ask-reset">${icon('trash-2')} Reset…</button>
     </div>
-    <div class="settings-note">${icon('terminal')} <span><strong>Updating a self-hosted copy:</strong> run <code>npm run update</code> (or <code>.\\scripts\\update.ps1</code>) to pull the latest code, bump the version, rebuild the WASM engine, website, web app and server, and restart the server automatically. Run <code>npm test</code> to run the checks. Windows and Android packages rebuild with the Tauri scripts in <code>scripts/</code>; see <code>docs/RUNNING.md</code>.</span></div>
+    ${adminOn ? `<div class="settings-block server-admin-block">
+      <div class="settings-block-head"><h3>${icon('server')} Server admin</h3><span>Beta server · update from GitHub</span></div>
+      <p class="field-help">Paste the admin token from <code>KEYSTONE_ADMIN_TOKEN</code> in the server's <code>.env</code> file. The server pulls the newest code from GitHub, backs up the database, rebuilds the website and server, then restarts by itself. This page reloads when the new version is ready. The token stays only on this device.</p>
+      <div class="field">
+        <label class="field-label" for="server-admin-token">Admin token</label>
+        <input class="input" id="server-admin-token" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(adminTokenPlaceholder)}" />
+      </div>
+      <div class="head-actions" style="width:auto;margin-top:10px">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="server-admin-check" ${admin.loading || admin.updating ? 'disabled' : ''}>${icon(admin.loading ? 'loader-circle' : 'refresh-cw', admin.loading ? 'spin' : '')} ${admin.loading ? 'Checking…' : 'Check for updates'}</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="server-update" ${admin.loading || admin.updating ? 'disabled' : ''}>${icon(admin.updating ? 'loader-circle' : 'upload', admin.updating ? 'spin' : '')} ${admin.updating ? 'Updating…' : 'Update server'}</button>
+        ${admin.saved ? `<button type="button" class="btn btn-ghost btn-sm" data-action="server-admin-forget" ${admin.updating ? 'disabled' : ''}>Forget token</button>` : ''}
+      </div>
+      ${adminSummary.text ? `<div class="ai-test-result ${adminSummary.tone === 'ok' ? 'is-ok' : adminSummary.tone === 'error' ? 'is-error' : ''}">${icon(adminSummary.tone === 'ok' ? 'circle-check' : adminSummary.tone === 'error' ? 'circle-alert' : 'info')} <span>${esc(adminSummary.text)}</span></div>` : ''}
+      ${admin.message ? `<div class="ai-test-result ${admin.ok === true ? 'is-ok' : admin.ok === false ? 'is-error' : ''}">${icon(admin.ok === true ? 'circle-check' : admin.ok === false ? 'circle-alert' : 'info')} <span>${esc(admin.message)}</span></div>` : ''}
+      ${adminLog ? `<pre class="ai-config-sample server-admin-log">${esc(adminLog)}</pre>` : ''}
+    </div>` : server ? `<div class="settings-note">${icon('terminal')} <span><strong>Server admin update is off:</strong> add a long random <code>KEYSTONE_ADMIN_TOKEN</code> to <code>.env</code> on the server and restart it. Then this page can pull the newest code from GitHub, rebuild and restart the server for you.</span></div>` : ''}
+    <div class="settings-note">${icon('terminal')} <span><strong>Updating a self-hosted copy:</strong> run <code>npm run update</code> (or <code>scripts\\update.ps1</code>) on the server to pull the newest code from GitHub, rebuild the WASM engine, website, web app and server, and restart the server automatically. Version bumps are committed and pushed to GitHub, not made on the server. Run <code>npm test</code> to run the checks. Windows and Android packages rebuild with the Tauri scripts in <code>scripts/</code>; see <code>docs/RUNNING.md</code>.</span></div>
   </div>`;
 }
 

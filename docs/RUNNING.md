@@ -61,6 +61,29 @@ Open the website at `http://localhost:3000`, the app at
 `http://localhost:3000/app/`, and the server health check at
 `http://localhost:3000/api/health`.
 
+### Beta server on a house computer (LAN)
+
+Run the server on a separate computer in the house and use it from every device:
+
+1. Clone the project on that computer: `git clone https://github.com/victorfaiers/keystone`,
+   then run `npm run setup` in the clone (needs Node.js 20+ and Rust).
+2. In `.env` set `KEYSTONE_HOST=0.0.0.0`, `KEYSTONE_PORT=3000` and a long random
+   `KEYSTONE_ADMIN_TOKEN`. Set `KEYSTONE_APP_DIR` to the clone folder if the server
+   does not start in it.
+3. Start it with the runner, which keeps it running and pauses during updates:
+   - Windows: `powershell -ExecutionPolicy Bypass -File scripts\install-server-task.ps1`
+     (starts at logon, hidden).
+   - Linux / macOS: `bash scripts/run-server.sh` at boot (for example a systemd
+     unit with `Restart=always`).
+4. Allow TCP port 3000 in the server computer's firewall. Other devices open
+   `http://<server-ip>:3000` (for example `http://192.168.1.29:3000`). Enter that
+   address in Account & sync in the Windows and Android apps.
+5. Update the server from **Settings → Data & updates → Server admin** (paste the
+   admin token), or run `npm run update` on the server.
+
+Accounts, sessions and synced work live only in the server's `.keystone-data/` folder.
+Back it up with `npm run backup`.
+
 **AI, once for everyone:** put `ai.config.json` in the project folder (next to
 `npm start`). Users never enter a key or URL; everyone who signs in gets the AI
 tutor, card generator and explanations. Example:
@@ -112,7 +135,11 @@ Every build script bumps once:
 | `npm run setup` (`scripts/setup.sh`) | bumps version, same build |
 | `npm run build:desktop` | bumps version, builds Windows installer |
 | `npm run build:android` | bumps version, builds APK and copies it to `downloads/Keystone-<version>-android.apk` |
-| `npm run update` | pulls, bumps version, rebuilds, restarts server |
+| `npm run update` | pulls `main`, rebuilds (no bump), restarts server |
+
+When you release new code, bump the version, commit it and push it to GitHub. The
+server update scripts pull that commit and do not bump the version, so the checkout
+stays clean for the next pull.
 
 Set `KEYSTONE_SKIP_VERSION_BUMP=1` to rebuild without a bump. Set
 `KEYSTONE_NO_BUMP=1` with `npm run build` for the same effect.
@@ -127,32 +154,65 @@ Set `KEYSTONE_SKIP_VERSION_BUMP=1` to rebuild without a bump. Set
   reload the page for a newer server, or update the server if it is older.
 - `keystone --version` prints the CLI/server version.
 
-## 5. Automatic update and restart
+## 5. Update and restart the server
+
+The server follows `main` on GitHub. Push your changes to GitHub first; the server
+pulls that code. The update scripts do not bump the version, so the checkout stays
+clean for the next pull.
+
+### From the admin page (easiest)
+
+1. Put a long random `KEYSTONE_ADMIN_TOKEN` in `.env` on the server and restart it once.
+2. On any device that can reach the server, open **Settings → Data & updates → Server admin**.
+3. Paste the token and press **Check for updates**. The card shows the server version,
+   the newest GitHub commit and version, and any local changes that block an update.
+4. Press **Update server** and confirm. The server answers first, then the detached
+   update script:
+   1. waits a moment for the reply, pauses the background runner
+      (`target/keystone-update.lock`), stops the old server and waits for the port;
+   2. pulls `main` from GitHub (`git merge --ff-only`); it refuses to run when the
+      folder has local changes;
+   3. backs up all accounts (`keystone backup`);
+   4. rebuilds the WASM engine, website, web app and release server;
+   5. starts the new server, waits for `/api/health`, checks the version and writes
+      the log to `.keystone-data/update.log`.
+5. The page polls `/api/health`; when the version changes it reloads by itself. On a
+   failure, the card shows the last lines of `update.log`.
+
+The server computer needs Node.js, Rust and Git (plus Git Bash on Windows) to rebuild.
+The admin token is stored only in that browser's local storage; press **Forget token**
+on shared devices. If GitHub or the rebuild fails, the script starts the existing
+server binary again so the site comes back on the old version.
+
+### From a terminal on the server
 
 ```bash
 npm run update                      # Git Bash / macOS / Linux
+bash scripts/update.sh --check      # only show if GitHub has a newer commit
 ```
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\update.ps1   # Windows PowerShell
+powershell -ExecutionPolicy Bypass -File scripts\update.ps1          # Windows PowerShell
+powershell -ExecutionPolicy Bypass -File scripts\update.ps1 -Check
 ```
 
-Both scripts do the same:
+Both scripts pull, back up, stop the old server from `.keystone-data/keystone.pid`,
+rebuild without a version bump, start the new binary (log:
+`.keystone-data/server.log`), wait for `/api/health` and check the live version. If
+another Keystone server still answers on the port, they stop with a message instead
+of mixing versions. In a folder with no `.git`, they print that there is nothing to
+pull and rebuild the folder instead.
 
-1. **Pull** the latest code when the folder is a git clone
-   (`git pull --ff-only`). In a folder with no `.git`, they print that there is
-   nothing to pull and rebuild the folder instead.
-2. **Bump** the version by +0.01.
-3. **Rebuild** web dependencies, WASM engine, web app and the release server.
-4. **Restart** the running server automatically. The server writes its process id
-   to `.keystone-data/keystone.pid`. The update script stops that process and
-   starts the new binary in the background, logging to `.keystone-data/server.log`.
-5. **Verify** the update by calling `/api/health`, printing the live version and
-   warning if it differs from the rebuilt version.
+### Keep it running
 
-The server is restarted only if it was started with `npm start`, `start.sh` or
-`update.sh` on this machine. To update a server on another machine, run the same
-script there; to update Docker, rebuild the image and recreate the container.
+- Windows: `powershell -ExecutionPolicy Bypass -File scripts\install-server-task.ps1`
+  registers the `KeystoneServer` scheduled task at logon and runs
+  `scripts\run-server.ps1`. The runner restarts the server if it stops and waits
+  while `target\keystone-update.lock` exists.
+- Linux / macOS: run `scripts/run-server.sh` at boot (for example a systemd unit
+  with `Restart=always`). It restarts the server and waits during an update the same way.
+- Without a runner, start the server with `npm start`; the update scripts still stop
+  it by PID and start the new build.
 
 After the update, reload the website and app in the browser. If the web app was
 installed as a PWA, the service worker picks up the new files on the next online
@@ -161,7 +221,9 @@ visit; **Settings → Data & updates → Check offline files** forces a check.
 ## 6. GitHub and the release workflow
 
 The project is public at <https://github.com/victorfaiers/keystone>. This folder is a
-clone of that repository, so `npm run update` pulls the latest code with git.
+clone of that repository. Push every change to `main` (bump the version in the same
+commit) so a server running the admin update or `npm run update` can pull it. Tags
+publish the Windows installer and Android APK.
 
 1. **Publish new Windows and Android builds:** push a version tag, for example
    `git tag v0.1.4 && git push origin v0.1.4`. The `Release Keystone` workflow
@@ -198,6 +260,8 @@ If GitHub cannot be reached, the download page falls back to files in `downloads
 | `KEYSTONE_RELEASES_URL` | empty | Overrides the Releases link (default: the repository's Releases page) |
 | `KEYSTONE_AI_CONFIG` | `ai.config.json` | Path to the AI provider config file |
 | `KEYSTONE_CORS_ORIGINS` | empty | Extra browser origins allowed to call the API (comma-separated), for a web client hosted on another origin. The Windows and Android app origins are always allowed |
+| `KEYSTONE_ADMIN_TOKEN` | empty | Turns on **Settings → Data & updates → Server admin**. Use a long random value and keep it secret. Empty turns the button off |
+| `KEYSTONE_APP_DIR` | `.` | Project folder (git checkout) that the admin update pulls and rebuilds |
 | `OMNIROUTE_BASE_URL` | `http://localhost:20128/v1` | Fallback AI endpoint root when `ai.config.json` is missing |
 | `OMNIROUTE_API_KEY` | empty | Fallback server-wide AI key |
 | `OMNIROUTE_MODEL` | `auto` | Fallback model name |
@@ -266,7 +330,10 @@ when a server binary exists. Install Playwright with
 | AI says it is not set up | Add `ai.config.json` with `api_key` and `base_url` (see section 3), or set `OMNIROUTE_API_KEY` in `.env`. The server prints a warning if the file is not valid JSON |
 | Sync says cloud sync is off | The account turned off **Store my work on this server**. Turn it on again in **Account & sync** |
 | Forgot password / bad account data after an update | Restore the server database from `.keystone-data/backups/` with `npm run restore -- --from <file>` (stop the server first) |
-| Version did not change | Run `node scripts/version.mjs --show`; builds bump only when `KEYSTONE_SKIP_VERSION_BUMP` is not `1` |
+| Version did not change | Run `node scripts/version.mjs --show`; local builds bump only when `KEYSTONE_SKIP_VERSION_BUMP` is not `1`. Server updates take the version from the GitHub commit |
+| Admin update says "not a git checkout" | Run the server from the git clone, or set `KEYSTONE_APP_DIR` to the clone folder |
+| Admin update says the folder has local changes | On the server run `git status`, clean or reset the changes, then press **Check for updates** again |
+| Admin update failed and the page did not reload | Read `.keystone-data/update.log`, fix the error, then run `npm run update` on the server |
 
 ## 12. Backups for the whole server
 

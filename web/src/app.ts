@@ -1,6 +1,6 @@
 import {
   P2PClient, STORAGE, accountRestoreCloud, apiFetch, clearDeviceWorkspace, clearNativeStorage, command, ensureDailyLocalBackup, fetchServerInfo,
-  getCloudMeta, initCore, isAbortError, isAiConfigured, isNewerVersion, isOnline, isWorkspaceUntouched, markWorkspaceTouched,
+  getCloudMeta, hasServerAdminToken, initCore, isAbortError, isAiConfigured, isNewerVersion, isOnline, isWorkspaceUntouched, markWorkspaceTouched,
   replaceWorkspaceFromRecords, resolveServerBase, saveAuthToken, saveCloudMeta, setConnectivity, stateJson, syncTransport, workspaceIdFor,
 } from './core';
 import { clearPendingRestore, loadPendingRestore } from './backup';
@@ -103,7 +103,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.12';
+  version = '0.1.13';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -377,6 +377,7 @@ export class App {
         dismissedVersion: (() => { try { return localStorage.getItem('keystone.update.dismissed') || ''; } catch { return ''; } })(),
         lastCheckedAt: null,
       },
+      serverAdmin: { saved: hasServerAdminToken(), loading: false, updating: false, status: null, message: '', ok: null },
       importErrorSettings: '',
       noteLinks: null,
       handoffMessage: '',
