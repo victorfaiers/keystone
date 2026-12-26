@@ -22,7 +22,10 @@ npm --prefix web run build
 
 echo "== Browser end-to-end tests =="
 if node -e "import('playwright').then(() => process.exit(0)).catch(() => process.exit(1))" >/dev/null 2>&1; then
-  BIN=target/release/keystone
+  BIN=target/release/keystone-server
+  [ -x "$BIN" ] || BIN=target/release/keystone-server.exe
+  [ -x "$BIN" ] || BIN=target/release/keystone
+  [ -x "$BIN" ] || BIN=target/debug/keystone-server
   [ -x "$BIN" ] || BIN=target/debug/keystone
   if [ -x "$BIN" ]; then
     E2E_PORT="$(node -e "const net=require('net');const s=net.createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close();});")"

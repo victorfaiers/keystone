@@ -10,7 +10,7 @@ name = "keystone_server"
 path = "src/lib.rs"
 
 [[bin]]
-name = "keystone"
+name = "keystone-server"
 path = "src/main.rs"
 
 [dependencies]

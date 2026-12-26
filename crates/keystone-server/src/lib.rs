@@ -1651,38 +1651,58 @@ pub async fn admin_update_status(State(state): State<AppState>, headers: HeaderM
     }
 }
 
-fn spawn_update_script(state: &AppState, script: &FsPath, log_path: &FsPath) -> Result<(), String> {
+/// Locate Git Bash on Windows (the update script needs bash). `KEYSTONE_BASH` overrides it.
+#[cfg(windows)]
+fn find_bash() -> String {
+    if let Ok(custom) = std::env::var("KEYSTONE_BASH") {
+        let custom = custom.trim();
+        if !custom.is_empty() && std::path::Path::new(custom).is_file() {
+            return custom.to_string();
+        }
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Ok(base) = std::env::var(var) {
+            candidates.push(PathBuf::from(&base).join("Git").join("bin").join("bash.exe"));
+            candidates.push(PathBuf::from(&base).join("Programs").join("Git").join("bin").join("bash.exe"));
+        }
+    }
+    for candidate in candidates {
+        if candidate.is_file() {
+            return candidate.to_string_lossy().to_string();
+        }
+    }
+    "bash".to_string()
+}
+
+fn spawn_update_script(state: &AppState, log_path: &FsPath) -> Result<std::process::Child, String> {
     use std::process::{Command, Stdio};
     let log = std::fs::File::create(log_path).map_err(|e| format!("Could not create the update log: {e}"))?;
     let log_err = log.try_clone().map_err(|e| format!("Could not create the update log: {e}"))?;
     let pid = std::process::id().to_string();
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("powershell.exe");
-        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(script)
-            .args(["-FromServer", "-OldPid", &pid]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        c
-    } else {
-        let mut c = Command::new("bash");
-        c.arg(script).args(["--from-server", "--old-pid", &pid]);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            c.process_group(0);
-        }
-        c
-    };
+    #[cfg(windows)]
+    let bash = find_bash();
+    #[cfg(not(windows))]
+    let bash = "bash".to_string();
+    let mut cmd = Command::new(bash);
+    // Relative to the project folder (current_dir below), so Git Bash reads it cleanly on Windows.
+    cmd.arg("scripts/update.sh").args(["--from-server", "--old-pid", &pid]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.current_dir(&state.app_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log_err))
         .env("KEYSTONE_SKIP_VERSION_BUMP", "1");
-    cmd.spawn().map(|_| ()).map_err(|e| format!("Could not start the update script: {e}"))
+    cmd.spawn().map_err(|e| format!("Could not start the update script: {e}"))
 }
 
 /// Pull the newest GitHub code, back up, rebuild and restart the server.
@@ -1716,11 +1736,7 @@ pub async fn admin_update_start(State(state): State<AppState>, headers: HeaderMa
         }))
         .into_response();
     }
-    let script = if cfg!(windows) {
-        state.app_dir.join("scripts").join("update.ps1")
-    } else {
-        state.app_dir.join("scripts").join("update.sh")
-    };
+    let script = state.app_dir.join("scripts").join("update.sh");
     if !script.is_file() {
         return error_json(StatusCode::CONFLICT, "update_script_missing", "The update script was not found in the server folder.");
     }
@@ -1729,17 +1745,20 @@ pub async fn admin_update_start(State(state): State<AppState>, headers: HeaderMa
     if let Ok(mut guard) = state.updating_since.lock() {
         *guard = Some(Instant::now());
     }
-    if let Err(message) = spawn_update_script(&state, &script, &log_path) {
-        if let Ok(mut guard) = state.updating_since.lock() {
-            *guard = None;
+    let mut child = match spawn_update_script(&state, &log_path) {
+        Ok(child) => child,
+        Err(message) => {
+            if let Ok(mut guard) = state.updating_since.lock() {
+                *guard = None;
+            }
+            return error_json(StatusCode::INTERNAL_SERVER_ERROR, "update_start_failed", message);
         }
-        return error_json(StatusCode::INTERNAL_SERVER_ERROR, "update_start_failed", message);
-    }
-    // If the script stops early without stopping this server, clear the flag so the
-    // admin can try again without waiting five minutes.
+    };
+    // A good update script stops this server. If the script ends while this server is
+    // still running (for example git fetch failed), allow the admin to try again at once.
     let flag = state.updating_since.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(30)).await;
+    std::thread::spawn(move || {
+        let _ = child.wait();
         if let Ok(mut guard) = flag.lock() {
             *guard = None;
         }

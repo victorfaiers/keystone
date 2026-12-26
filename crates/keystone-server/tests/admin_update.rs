@@ -141,7 +141,7 @@ async fn admin_update_reports_a_newer_github_commit_and_version() {
     // The server checkout is clean, so the admin update starts the update script.
     std::fs::create_dir_all(server.join("scripts")).unwrap();
     std::fs::write(
-        server.join("scripts").join(if cfg!(windows) { "update.ps1" } else { "update.sh" }),
+        server.join("scripts").join("update.sh"),
         "exit 0\n",
     )
     .unwrap();

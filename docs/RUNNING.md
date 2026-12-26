@@ -191,10 +191,9 @@ npm run update                      # Git Bash / macOS / Linux
 bash scripts/update.sh --check      # only show if GitHub has a newer commit
 ```
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\update.ps1          # Windows PowerShell
-powershell -ExecutionPolicy Bypass -File scripts\update.ps1 -Check
-```
+On Windows, run the same commands in Git Bash. The server finds Git Bash
+automatically at `C:\Program Files\Git\bin\bash.exe`; set `KEYSTONE_BASH` if yours is
+somewhere else.
 
 Both scripts pull, back up, stop the old server from `.keystone-data/keystone.pid`,
 rebuild without a version bump, start the new binary (log:
@@ -342,7 +341,7 @@ Every account, session and synced workspace lives in one SQLite file:
 
 - **Automatic:** the server makes one daily backup before it opens the database:
   `.keystone-data/backups/auto-YYYYMMDD-HHMMSS.db` (newest 12 kept).
-- **Before an update:** `npm run update` and `scripts/update.ps1` run a backup before
+- **Before an update:** `npm run update` and the admin **Update server** button run a backup before
   rebuilding and report the file path. If the backup fails, the update continues with
   a warning. (The first update from a build older than 0.1.8 uses the old binary,
   which has no `backup` command yet, so it only prints the warning.)

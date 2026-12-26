@@ -51,7 +51,7 @@ jobs:
         run: |
           DATA_DIR="$RUNNER_TEMP/keystone-e2e-data"
           mkdir -p "$DATA_DIR"
-          target/release/keystone serve --port 3100 --web-dir web/dist --data-dir "$DATA_DIR" > "$RUNNER_TEMP/keystone-e2e.log" 2>&1 &
+          target/release/keystone-server serve --port 3100 --web-dir web/dist --data-dir "$DATA_DIR" > "$RUNNER_TEMP/keystone-e2e.log" 2>&1 &
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
           READY=0
@@ -65,7 +65,9 @@ jobs:
         run: |
           mkdir -p release
           tar -czf release/Keystone-web-server.tar.gz -C web dist
-          tar -czf release/Keystone-server-linux-x64.tar.gz -C target/release keystone
+          mkdir -p "$RUNNER_TEMP/server-pkg"
+          cp target/release/keystone-server "$RUNNER_TEMP/server-pkg/keystone"
+          tar -czf release/Keystone-server-linux-x64.tar.gz -C "$RUNNER_TEMP/server-pkg" keystone
       - uses: actions/upload-artifact@v4
         with:
           name: web-server

@@ -2,12 +2,13 @@
 # Start it at logon with scripts\install-server-task.ps1, or run it by hand:
 #   powershell -ExecutionPolicy Bypass -File scripts\run-server.ps1
 # It restarts the server if it stops, and pauses while an update runs
-# (scripts\update.ps1 writes target\keystone-update.lock).
+# (scripts/update.sh writes target/keystone-update.lock).
 param([string]$Root = "")
 $ErrorActionPreference = 'Continue'
 if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
 $root = (Resolve-Path -LiteralPath $Root).Path
-$exe = Join-Path $root 'target\release\keystone.exe'
+$exe = Join-Path $root 'target\release\keystone-server.exe'
+$oldExe = Join-Path $root 'target\release\keystone.exe'
 $log = Join-Path $root 'target\server-live.log'
 $err = Join-Path $root 'target\server-live.error.log'
 $lock = Join-Path $root 'target\keystone-update.lock'
@@ -36,8 +37,7 @@ while ($true) {
         continue
     }
     if (-not (Test-Path -LiteralPath $exe)) {
-        Start-Sleep -Seconds 10
-        continue
+        if (Test-Path -LiteralPath $oldExe) { $exe = $oldExe } else { Start-Sleep -Seconds 10; continue }
     }
     if (-not (Test-ServerUp)) {
         $proc = Start-Process -FilePath $exe -ArgumentList 'serve' -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $err -PassThru

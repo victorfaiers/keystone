@@ -97,10 +97,12 @@ cleanup() { rm -f "$LOCK"; }
 trap cleanup EXIT
 
 # Back up all accounts and workspaces before rebuilding, so a bad update can be undone.
-OLD_BIN=target/release/keystone
+OLD_BIN=target/release/keystone-server
+[ -x "$OLD_BIN" ] || OLD_BIN=target/release/keystone-server.exe
+[ -x "$OLD_BIN" ] || OLD_BIN=target/release/keystone
 [ -x "$OLD_BIN" ] || OLD_BIN=target/release/keystone.exe
-[ -x "$OLD_BIN" ] || OLD_BIN=target/debug/keystone
-[ -x "$OLD_BIN" ] || OLD_BIN=target/debug/keystone.exe
+[ -x "$OLD_BIN" ] || OLD_BIN=target/debug/keystone-server
+[ -x "$OLD_BIN" ] || OLD_BIN=target/debug/keystone-server.exe
 if [ -f "$DATA_DIR/keystone.db" ] && [ -x "$OLD_BIN" ]; then
   echo "== Backing up all accounts before the update =="
   "$OLD_BIN" backup --data-dir "$DATA_DIR" || echo "Warning: automatic backup failed. Continuing with the update." >&2
@@ -144,10 +146,12 @@ fi
 
 start_server() {
   mkdir -p "$DATA_DIR"
-  local bin=target/release/keystone
+  local bin=target/release/keystone-server
+  [ -x "$bin" ] || bin=target/release/keystone-server.exe
+  [ -x "$bin" ] || bin=target/release/keystone
   [ -x "$bin" ] || bin=target/release/keystone.exe
-  [ -x "$bin" ] || bin=target/debug/keystone
-  [ -x "$bin" ] || bin=target/debug/keystone.exe
+  [ -x "$bin" ] || bin=target/debug/keystone-server
+  [ -x "$bin" ] || bin=target/debug/keystone-server.exe
   [ -x "$bin" ] || { echo "The Keystone server is not built yet. Run: npm run setup" >&2; return 1; }
   local data_abs log_abs err_abs
   data_abs="$(cd "$ROOT" && cd "$DATA_DIR" && pwd)"

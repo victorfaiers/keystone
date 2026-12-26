@@ -23,7 +23,7 @@ RUN npm run build
 FROM debian:bookworm-slim AS runtime
 RUN useradd --system --uid 10001 --create-home keystone \
     && mkdir -p /data && chown keystone:keystone /data
-COPY --from=rust-build /src/target/release/keystone /usr/local/bin/keystone
+COPY --from=rust-build /src/target/release/keystone-server /usr/local/bin/keystone
 COPY --from=web-build /src/web/dist /app/web/dist
 USER keystone
 ENV KEYSTONE_HOST=0.0.0.0 \

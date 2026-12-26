@@ -15,7 +15,9 @@ PORT="${KEYSTONE_PORT:-$(read_env KEYSTONE_PORT)}"; PORT="${PORT:-3000}"
 DATA_DIR="${KEYSTONE_DATA_DIR:-$(read_env KEYSTONE_DATA_DIR)}"; DATA_DIR="${DATA_DIR:-.keystone-data}"
 HEALTH_URL="http://127.0.0.1:${PORT}/api/health"
 LOCK="$ROOT/target/keystone-update.lock"
-BIN="$ROOT/target/release/keystone"
+BIN="$ROOT/target/release/keystone-server"
+[ -x "$BIN" ] || BIN="$ROOT/target/release/keystone-server.exe"
+[ -x "$BIN" ] || BIN="$ROOT/target/release/keystone"
 [ -x "$BIN" ] || BIN="$ROOT/target/release/keystone.exe"
 
 port_up() { curl -sf --max-time 2 "$HEALTH_URL" >/dev/null 2>&1; }

@@ -267,11 +267,11 @@ The CLI keeps its own state file (`--state`). Without `--server` and `--code` it
 mirrors the vault into that local file. To sync an older share-code workspace, pass
 the server and its sync code (or set `KEYSTONE_SERVER_URL` and `KEYSTONE_SYNC_CODE`).
 Account workspaces are tied to the signed-in session, so the app uses **Account &
-sync** for them instead. `keystone` is built at `target/release/keystone` (on Windows
-`keystone.exe`). Example scheduled task:
+sync** for them instead. `keystone-server` is built at `target/release/keystone-server` (on Windows
+`keystone-server.exe`). Example scheduled task:
 
 ```powershell
-schtasks /Create /SC HOURLY /TN "Keystone Vault Sync" /TR "C:\Keystone\keystone.exe vault-sync --vault C:\Users\you\Vault --state C:\Users\you\.keystone-vault.json --server http://localhost:3000 --code XXXX-XXXX-XXXX-XXXX"
+schtasks /Create /SC HOURLY /TN "Keystone Vault Sync" /TR "C:\Keystone\keystone-server.exe vault-sync --vault C:\Users\you\Vault --state C:\Users\you\.keystone-vault.json --server http://localhost:3000 --code XXXX-XXXX-XXXX-XXXX"
 ```
 
 The CLI also creates and merges offline handoff files:
@@ -379,7 +379,7 @@ build; `setup.sh` does the same unless a parent script already bumped.
   version. The log is `.keystone-data/update.log` and the server log is
   `.keystone-data/server.log`.
 - **Script/server install:** `npm run update` (or `bash scripts/update.sh`). On
-  Windows PowerShell: `powershell -ExecutionPolicy Bypass -File scripts\update.ps1`.
+  On Windows run it in Git Bash (`npm run update`).
   It pulls the latest code when the folder is a git clone, backs up all accounts
   first (see the admin backup commands below), rebuilds the WASM engine, web app and
   server (it does not bump the version; versions come from GitHub commits), stops the
@@ -441,8 +441,8 @@ npm run restore -- --from <backup file>      # stop Keystone first (Ctrl+C), the
   again with `npm start`.
 - If the server is still running, restore stops with a message. `--force` overrides
   the PID check only after you have stopped the server.
-- You can also run the binary directly: `target/release/keystone backup --out my-backup.db`
-  and `target/release/keystone restore --from my-backup.db`.
+- You can also run the binary directly: `target/release/keystone-server backup --out my-backup.db`
+  and `target/release/keystone-server restore --from my-backup.db`.
 - Use these if an update or bug damages accounts or workspaces. Users can also keep
   their own backup file from **Account & sync → Download my backup**.
 
