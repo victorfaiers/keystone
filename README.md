@@ -385,7 +385,7 @@ build; `setup.sh` does the same unless a parent script already bumped.
   server (it does not bump the version; versions come from GitHub commits), stops the
   old server (from `.keystone-data/keystone.pid`), starts the new build, waits for
   `/api/health` and prints the live version. You do not need to restart it by hand.
-- **Home beta server:** run `scripts\install-server-task.ps1` on Windows or
+- **Home beta server:** push to `main`, then update from **Server admin** in Settings. Run `scripts\install-server-task.ps1` on Windows or
   `scripts/run-server.sh` on Linux/macOS to keep the server running and restart it
   after crashes and updates. Set `KEYSTONE_HOST=0.0.0.0` to reach it from other
   devices in the house. See [docs/RUNNING.md](docs/RUNNING.md).
