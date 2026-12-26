@@ -376,7 +376,8 @@ build; `setup.sh` does the same unless a parent script already bumped.
   `KEYSTONE_ADMIN_TOKEN` in the server `.env`, press **Check for updates**, then
   **Update server**. The server pulls `main`, backs up all accounts, rebuilds the
   WASM engine, web app and server, restarts itself and the page reloads on the new
-  version. The log is `.keystone-data/update.log`.
+  version. The log is `.keystone-data/update.log` and the server log is
+  `.keystone-data/server.log`.
 - **Script/server install:** `npm run update` (or `bash scripts/update.sh`). On
   Windows PowerShell: `powershell -ExecutionPolicy Bypass -File scripts\update.ps1`.
   It pulls the latest code when the folder is a git clone, backs up all accounts
