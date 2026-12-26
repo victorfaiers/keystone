@@ -115,9 +115,10 @@ stop_pid() {
   case "$(uname -s 2>/dev/null || echo unknown)" in
     MINGW*|MSYS*|CYGWIN*)
       # Git Bash cannot signal Windows process ids with kill, so use taskkill.
-      taskkill //PID "$pid" //T //F >/dev/null 2>&1 || true
+      # Do not use /T: the update script is a child of the old server.
+      taskkill //PID "$pid" //F >/dev/null 2>&1 || true
       for _ in $(seq 1 20); do
-        powershell.exe -NoProfile -Command "if (Get-Process -Id $pid -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }" >/dev/null 2>&1 || return 0
+        if ! tasklist //FI "PID eq $pid" 2>/dev/null | grep -q " $pid "; then return 0; fi
         sleep 0.5
       done
       ;;
@@ -167,13 +168,14 @@ start_server() {
   err_abs="$data_abs/server.log.err"
   case "$(uname -s 2>/dev/null || echo unknown)" in
     MINGW*|MSYS*|CYGWIN*)
-      local win_bin win_root win_log win_err
+      local win_bin win_root win_log win_cmd
       win_bin="$(cygpath -w "$ROOT/$bin")"
       win_root="$(cygpath -w "$ROOT")"
       win_log="$(cygpath -w "$log_abs")"
-      win_err="$(cygpath -w "$err_abs")"
-      KS_BIN="$win_bin" KS_ROOT="$win_root" KS_LOG="$win_log" KS_ERR="$win_err" \
-        powershell.exe -NoProfile -Command "Start-Process -FilePath \$env:KS_BIN -ArgumentList 'serve' -WorkingDirectory \$env:KS_ROOT -WindowStyle Hidden -RedirectStandardOutput \$env:KS_LOG -RedirectStandardError \$env:KS_ERR" >/dev/null
+      win_cmd="cmd.exe /S /c \"\"$win_bin\" serve >> \"$win_log\" 2>&1\""
+      # WMI starts the server in its own session: no console window, and it survives this script.
+      KS_CMD="$win_cmd" KS_ROOT="$win_root" \
+        powershell.exe -NoProfile -Command "\$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=\$env:KS_CMD; CurrentDirectory=\$env:KS_ROOT}; if (\$r.ReturnValue -ne 0) { exit 1 }" >/dev/null || return 1
       ;;
     *)
       nohup "$ROOT/$bin" serve >> "$log_abs" 2>&1 < /dev/null &
