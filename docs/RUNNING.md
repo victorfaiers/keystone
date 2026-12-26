@@ -72,7 +72,8 @@ Run the server on a separate computer in the house and use it from every device:
    does not start in it.
 3. Start it with the runner, which keeps it running and pauses during updates:
    - Windows: `powershell -ExecutionPolicy Bypass -File scripts\install-server-task.ps1`
-     (starts at logon, hidden).
+     (starts at logon, hidden). If Windows refuses the scheduled task, the script
+     adds a Startup folder shortcut that runs the same runner at logon.
    - Linux / macOS: `bash scripts/run-server.sh` at boot (for example a systemd
      unit with `Restart=always`).
 4. Allow TCP port 3000 in the server computer's firewall. Other devices open
@@ -206,8 +207,9 @@ pull and rebuild the folder instead.
 
 - Windows: `powershell -ExecutionPolicy Bypass -File scripts\install-server-task.ps1`
   registers the `KeystoneServer` scheduled task at logon and runs
-  `scripts\run-server.ps1`. The runner restarts the server if it stops and waits
-  while `target\keystone-update.lock` exists.
+  `scripts\run-server.ps1`. If the task cannot be created, it adds a Startup
+  folder shortcut (`Keystone Server.lnk`) for the same runner. The runner
+  restarts the server if it stops and waits while `target\keystone-update.lock` exists.
 - Linux / macOS: run `scripts/run-server.sh` at boot (for example a systemd unit
   with `Restart=always`). It restarts the server and waits during an update the same way.
 - Without a runner, start the server with `npm start`; the update scripts still stop

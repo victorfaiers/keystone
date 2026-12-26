@@ -9,8 +9,6 @@ if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
 $root = (Resolve-Path -LiteralPath $Root).Path
 $exe = Join-Path $root 'target\release\keystone-server.exe'
 $oldExe = Join-Path $root 'target\release\keystone.exe'
-$log = Join-Path $root 'target\server-live.log'
-$err = Join-Path $root 'target\server-live.error.log'
 $lock = Join-Path $root 'target\keystone-update.lock'
 Set-Location -LiteralPath $root
 
@@ -40,14 +38,20 @@ while ($true) {
         if (Test-Path -LiteralPath $oldExe) { $exe = $oldExe } else { Start-Sleep -Seconds 10; continue }
     }
     if (-not (Test-ServerUp)) {
-        $proc = Start-Process -FilePath $exe -ArgumentList 'serve' -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $err -PassThru
-        # Wait for the server to stop. When an update starts, it creates the lock and
-        # then stops this process; the next loop waits until the update finishes.
-        while (-not $proc.HasExited) {
-            Start-Sleep -Milliseconds 500
-            if ((Test-Path -LiteralPath $lock) -and -not (Test-ServerUp)) { break }
+        # Create the server through WMI: it starts hidden in its own session.
+        $started = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+            CommandLine = '"' + $exe + '" serve'
+            CurrentDirectory = $root
         }
-        if (-not $proc.HasExited) { $proc.WaitForExit() }
+        if ($started.ReturnValue -ne 0) {
+            Write-Warning "Could not start the Keystone server (WMI code $($started.ReturnValue))."
+            Start-Sleep -Seconds 10
+            continue
+        }
+        for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Milliseconds 500
+            if (Test-ServerUp) { break }
+        }
     }
     Start-Sleep -Seconds 5
 }
