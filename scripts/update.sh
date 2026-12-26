@@ -168,11 +168,10 @@ start_server() {
   err_abs="$data_abs/server.log.err"
   case "$(uname -s 2>/dev/null || echo unknown)" in
     MINGW*|MSYS*|CYGWIN*)
-      local win_bin win_root win_log win_cmd
+      local win_bin win_root win_cmd
       win_bin="$(cygpath -w "$ROOT/$bin")"
       win_root="$(cygpath -w "$ROOT")"
-      win_log="$(cygpath -w "$log_abs")"
-      win_cmd="cmd.exe /S /c \"\"$win_bin\" serve >> \"$win_log\" 2>&1\""
+      win_cmd="\"$win_bin\" serve"
       # WMI starts the server in its own session: no console window, and it survives this script.
       KS_CMD="$win_cmd" KS_ROOT="$win_root" \
         powershell.exe -NoProfile -Command "\$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=\$env:KS_CMD; CurrentDirectory=\$env:KS_ROOT}; if (\$r.ReturnValue -ne 0) { exit 1 }" >/dev/null || return 1
