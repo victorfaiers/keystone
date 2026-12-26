@@ -2402,12 +2402,25 @@ async function pollServerAdminUpdate(app: App, token: string, oldVersion: string
         return;
       }
       if (app.ui.modal === 'settings') app.render();
-    } else if (i % 3 === 2) {
+    } else {
       // The old server is still running: refresh the update log while it rebuilds.
-      try {
-        admin.status = await fetchServerUpdateStatus(token);
-      } catch { /* ignore */ }
-      if (app.ui.modal === 'settings') app.render();
+      // When the update script ends without stopping the server, report it at once.
+      let ended = false;
+      if (i % 2 === 1) {
+        try {
+          const status = await fetchServerUpdateStatus(token);
+          admin.status = status;
+          if (!status.updating) ended = true;
+        } catch { /* ignore */ }
+      }
+      if (ended) {
+        admin.updating = false;
+        admin.ok = false;
+        admin.message = 'The update did not finish. The server is still on the old version. Read the update log below, then try again.';
+        if (app.ui.modal === 'settings') app.render();
+        return;
+      }
+      if (app.ui.modal === 'settings' && i % 3 === 2) app.render();
     }
   }
   admin.updating = false;

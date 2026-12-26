@@ -103,7 +103,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.14';
+  version = '0.1.15';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;

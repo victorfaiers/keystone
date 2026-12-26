@@ -112,17 +112,25 @@ stop_pid() {
   local pid="$1"
   [ -z "$pid" ] && return 0
   [ "$pid" = "$$" ] && return 0
-  if ! kill -0 "$pid" 2>/dev/null; then return 0; fi
-  if command -v taskkill >/dev/null 2>&1; then
-    taskkill //PID "$pid" //T //F >/dev/null 2>&1 || true
-  else
-    kill "$pid" 2>/dev/null || true
-  fi
-  for _ in $(seq 1 20); do
-    kill -0 "$pid" 2>/dev/null || return 0
-    sleep 0.5
-  done
-  kill -9 "$pid" 2>/dev/null || true
+  case "$(uname -s 2>/dev/null || echo unknown)" in
+    MINGW*|MSYS*|CYGWIN*)
+      # Git Bash cannot signal Windows process ids with kill, so use taskkill.
+      taskkill //PID "$pid" //T //F >/dev/null 2>&1 || true
+      for _ in $(seq 1 20); do
+        powershell.exe -NoProfile -Command "if (Get-Process -Id $pid -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }" >/dev/null 2>&1 || return 0
+        sleep 0.5
+      done
+      ;;
+    *)
+      if ! kill -0 "$pid" 2>/dev/null; then return 0; fi
+      kill "$pid" 2>/dev/null || true
+      for _ in $(seq 1 20); do
+        kill -0 "$pid" 2>/dev/null || return 0
+        sleep 0.5
+      done
+      kill -9 "$pid" 2>/dev/null || true
+      ;;
+  esac
 }
 
 echo "== Stopping the old server =="
