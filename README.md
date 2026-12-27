@@ -357,7 +357,7 @@ local backups, handoff files and progress tracking.
   desk is on screen without waiting for a download.
 - **Limits** — the Android shell does not run a local API server, so accounts and AI
   need a reachable Keystone server address. The Android app defaults to
-  `http://192.168.1.18:3001` and accepts a plain `http://` address on your home
+  `http://192.168.1.118:3001` and accepts a plain `http://` address on your home
   network. Live vault folder sync is disabled on
   phones; use notes sync, handoff files or Markdown import. The Android UI is the
   shared Keystone web client inside the Rust host, not a separate native widget

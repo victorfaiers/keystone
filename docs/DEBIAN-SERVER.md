@@ -8,7 +8,7 @@ SSH session on the Debian server.
 In this guide the Debian server is:
 
 - User: `victor`
-- Local IP: `192.168.1.18`
+- Local IP: `192.168.1.118`
 
 Replace `/home/victor/keystone` below if you clone to another folder.
 
@@ -17,7 +17,7 @@ Replace `/home/victor/keystone` below if you clone to another folder.
 From the computer where you are now:
 
 ```bash
-ssh victor@192.168.1.18
+ssh victor@192.168.1.118
 ```
 
 If the connection is refused, make sure the Debian server is on and OpenSSH is
@@ -111,7 +111,7 @@ If you want the same AI setup as your Windows server, copy the private
 the SSH session):
 
 ```bash
-scp ai.config.json victor@192.168.1.18:/home/victor/keystone/ai.config.json
+scp ai.config.json victor@192.168.1.118:/home/victor/keystone/ai.config.json
 ```
 
 `ai.config.json` is also ignored by Git. Do not commit it or `.env`.
@@ -163,8 +163,8 @@ It should return JSON with `"status":"ok"` and the version number.
    ```
    (If `ufw` is not installed, there is usually no firewall rule to add.)
 3. On your PC, phone or tablet on the same Wi-Fi/LAN, open:
-   `http://192.168.1.18:3001`
-4. In the Windows and Android apps, enter `http://192.168.1.18:3001` in
+   `http://192.168.1.118:3001`
+4. In the Windows and Android apps, enter `http://192.168.1.118:3001` in
    **Account & sync**. The Android app uses this address by default.
 
 Keep this server inside the house. Do not forward port 3001 on your router to
@@ -175,7 +175,7 @@ WireGuard.
 
 ### From the admin page (easiest)
 
-On any device that can reach `http://192.168.1.18:3001`:
+On any device that can reach `http://192.168.1.118:3001`:
 
 1. Open **Settings → Data & updates → Server admin**.
 2. Sign in with the server admin account (or paste `KEYSTONE_ADMIN_TOKEN`) and
@@ -187,7 +187,7 @@ On any device that can reach `http://192.168.1.18:3001`:
 ### From SSH
 
 ```bash
-ssh victor@192.168.1.18
+ssh victor@192.168.1.118
 cd /home/victor/keystone
 npm run update
 ```
@@ -216,7 +216,7 @@ npm run backup
 Copy a backup to your PC now and then (run on your PC):
 
 ```bash
-scp 'victor@192.168.1.18:/home/victor/keystone/.keystone-data/backups/*.db' .
+scp 'victor@192.168.1.118:/home/victor/keystone/.keystone-data/backups/*.db' .
 ```
 
 ## 9. Useful checks

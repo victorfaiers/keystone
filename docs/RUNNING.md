@@ -80,9 +80,9 @@ Run the server on a separate computer in the house and use it from every device:
      unit with `Restart=always`).
 4. Allow the server port in the server computer's firewall (3000 by default; 3001
    in the example below). Other devices open `http://<server-ip>:<port>` (for example
-   `http://192.168.1.18:3001`). Enter that
+   `http://192.168.1.118:3001`). Enter that
    address in Account & sync in the Windows and Android apps. The Android app uses
-   `http://192.168.1.18:3001` by default and accepts plain `http://` addresses on
+   `http://192.168.1.118:3001` by default and accepts plain `http://` addresses on
    the home network.
 5. Update the server from **Settings → Data & updates → Server admin** (signed in
    as the admin account, or with the admin token), or run `npm run update` on the
