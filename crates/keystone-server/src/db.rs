@@ -196,6 +196,8 @@ impl Db {
             std::fs::create_dir_all(parent).map_err(|e| format!("Could not create the data directory: {e}"))?;
         }
         let conn = Connection::open(path).map_err(|e| format!("Could not open the database: {e}"))?;
+        // Wait a little when the running server holds a write lock (for example `set-password`).
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
@@ -264,12 +266,7 @@ impl Db {
         if !email_ok {
             return Err(AuthError::BadRequest("Enter a valid email address.".into()));
         }
-        if password.chars().count() < 8 {
-            return Err(AuthError::BadRequest("Use a password with at least 8 characters.".into()));
-        }
-        if password.len() > 200 {
-            return Err(AuthError::BadRequest("That password is too long.".into()));
-        }
+        validate_password(password)?;
         let conn = self.lock()?;
         let exists: Option<String> = conn
             .query_row("SELECT id FROM users WHERE email = ?1", params![email], |r| r.get(0))
@@ -313,6 +310,38 @@ impl Db {
         if !verify_password(password, &salt, &pass_hash) {
             return Err(AuthError::Unauthorized("That email and password do not match an account.".into()));
         }
+        Ok(account_from_row(id, name, email, code, workspace, cloud_sync, created_at))
+    }
+
+    /// Set a new password for the account with this email. Closes all of its old sessions.
+    pub fn set_password(&self, email: &str, password: &str) -> Result<Account, AuthError> {
+        let email = email.trim().to_lowercase();
+        if email.is_empty() {
+            return Err(AuthError::BadRequest("Enter the account email address.".into()));
+        }
+        validate_password(password)?;
+        let conn = self.lock()?;
+        let row: Option<(String, String, String, String, String, i64, i64)> = conn
+            .query_row(
+                "SELECT id, name, email, code, workspace, cloud_sync, created_at FROM users WHERE email = ?1",
+                params![email],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )
+            .optional()
+            .map_err(|e| AuthError::Internal(format!("Could not read the account: {e}")))?;
+        let Some((id, name, email, code, workspace, cloud_sync, created_at)) = row else {
+            return Err(AuthError::BadRequest(format!("No account uses the email {email}. Check the address and try again.")));
+        };
+        let salt = hex(&random_bytes(16));
+        let pass_hash = hex(&pbkdf2_sha256(password.as_bytes(), &decode_hex(&salt).unwrap_or_default()));
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| AuthError::Internal(format!("Could not start the change: {e}")))?;
+        tx.execute("UPDATE users SET pass_hash = ?1, salt = ?2 WHERE id = ?3", params![pass_hash, salt, id])
+            .map_err(|e| AuthError::Internal(format!("Could not save the new password: {e}")))?;
+        tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![id])
+            .map_err(|e| AuthError::Internal(format!("Could not close the old sessions: {e}")))?;
+        tx.commit().map_err(|e| AuthError::Internal(format!("Could not save the new password: {e}")))?;
         Ok(account_from_row(id, name, email, code, workspace, cloud_sync, created_at))
     }
 
@@ -442,6 +471,16 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str)
     Ok(())
 }
 
+fn validate_password(password: &str) -> Result<(), AuthError> {
+    if password.chars().count() < 8 {
+        return Err(AuthError::BadRequest("Use a password with at least 8 characters.".into()));
+    }
+    if password.len() > 200 {
+        return Err(AuthError::BadRequest("That password is too long.".into()));
+    }
+    Ok(())
+}
+
 fn email_local(email: &str) -> String {
     email.split('@').next().unwrap_or("Student").to_string()
 }
@@ -486,6 +525,22 @@ mod tests {
         let token = db.create_session(&logged.id).unwrap();
         assert_eq!(db.account_for_session(&token).unwrap().unwrap().id, account.id);
         db.delete_session(&token).unwrap();
+        assert!(db.account_for_session(&token).unwrap().is_none());
+    }
+
+    #[test]
+    fn set_password_replaces_the_old_password_and_closes_sessions() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        let account = db.register("victor", "faiersvictor@gmail.com", "old-password-1").unwrap();
+        let token = db.create_session(&account.id).unwrap();
+        assert!(matches!(db.set_password("nobody@example.com", "new-password-1"), Err(AuthError::BadRequest(_))));
+        assert!(matches!(db.set_password("faiersvictor@gmail.com", "short"), Err(AuthError::BadRequest(_))));
+        let updated = db.set_password(" FAIERSVICTOR@Gmail.com ", "new-password-1").unwrap();
+        assert_eq!(updated.id, account.id);
+        assert_eq!(updated.code, account.code);
+        assert!(matches!(db.login("faiersvictor@gmail.com", "old-password-1"), Err(AuthError::Unauthorized(_))));
+        assert!(db.login("faiersvictor@gmail.com", "new-password-1").is_ok());
         assert!(db.account_for_session(&token).unwrap().is_none());
     }
 

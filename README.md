@@ -437,6 +437,7 @@ so it only prints a warning.)
 ```bash
 npm run backup                               # backup now -> .keystone-data/backups/keystone-backup-<time>.db
 npm run restore -- --from <backup file>      # stop Keystone first (Ctrl+C), then restore
+npm run set-password -- --email <email>      # give an account a new password (safe while running)
 ```
 
 - Backups are safe while the server runs (SQLite `VACUUM INTO` snapshot).

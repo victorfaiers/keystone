@@ -29,6 +29,8 @@ enum Commands {
     Backup(BackupArgs),
     /// Restore the whole database from a backup file after a bad update or bug. Stop the server first.
     Restore(RestoreArgs),
+    /// Give an account a new password. Safe while the server is running.
+    SetPassword(SetPasswordArgs),
 }
 
 #[derive(Args, Debug)]
@@ -52,6 +54,19 @@ struct RestoreArgs {
     /// Restore even if a server PID file exists. Use only after the server has stopped.
     #[arg(long)]
     force: bool,
+}
+
+#[derive(Args, Debug)]
+struct SetPasswordArgs {
+    /// Email of the account whose password will change.
+    #[arg(long)]
+    email: String,
+    /// New password (at least 8 characters). Leave it out to type it on the next line.
+    #[arg(long)]
+    password: Option<String>,
+    /// Keystone data directory (holds keystone.db).
+    #[arg(long, env = "KEYSTONE_DATA_DIR", default_value = ".keystone-data")]
+    data_dir: PathBuf,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -352,6 +367,61 @@ fn run_restore(args: RestoreArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// Read one password line from the terminal without showing it (Unix). Returns (password, hidden).
+/// When input is a pipe, the line is read as usual and shown by the caller.
+fn read_password_line() -> Result<(String, bool), String> {
+    use std::io::{BufRead, Write};
+    let _ = std::io::stderr().flush();
+    #[cfg(unix)]
+    let hidden = std::process::Command::new("stty")
+        .arg("-echo")
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    #[cfg(not(unix))]
+    let hidden = false;
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line);
+    #[cfg(unix)]
+    if hidden {
+        let _ = std::process::Command::new("stty").arg("echo").stderr(std::process::Stdio::null()).status();
+        eprintln!();
+    }
+    read.map_err(|e| format!("Could not read the password: {e}"))?;
+    Ok((line.trim_end_matches(['\r', '\n']).to_string(), hidden))
+}
+
+fn run_set_password(args: SetPasswordArgs) -> Result<(), String> {
+    let db_file = server_backup::db_path(&args.data_dir);
+    if !db_file.is_file() {
+        return Err(format!("No account database found at {}. Check --data-dir or KEYSTONE_DATA_DIR.", db_file.display()));
+    }
+    let password = match args.password {
+        Some(password) => password,
+        None => {
+            eprint!("New password for {}: ", args.email.trim());
+            let (first, hidden) = read_password_line()?;
+            if !hidden {
+                first
+            } else {
+                eprint!("Type it again: ");
+                let (second, _) = read_password_line()?;
+                if first != second {
+                    return Err("The two passwords do not match. Run the command again.".into());
+                }
+                first
+            }
+        }
+    };
+    let db = keystone_server::db::Db::open(&db_file)?;
+    let account = db.set_password(&args.email, &password).map_err(|e| e.message().to_string())?;
+    println!("New password saved for {} ({}).", account.name, account.email);
+    println!("All older sessions for this account are signed out. Sign in again with the new password.");
+    println!("The server keeps running; no restart is needed.");
+    Ok(())
+}
+
 fn run_bundle(args: BundleArgs) -> Result<(), String> {
     let now = now_ms();
     match args.action {
@@ -467,5 +537,6 @@ async fn main() -> Result<(), String> {
         Commands::Bundle(args) => run_bundle(args),
         Commands::Backup(args) => run_backup(args),
         Commands::Restore(args) => run_restore(args),
+        Commands::SetPassword(args) => run_set_password(args),
     }
 }

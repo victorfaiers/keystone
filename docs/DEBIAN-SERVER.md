@@ -213,6 +213,14 @@ cd /home/victor/keystone
 npm run backup
 ```
 
+Forgot the admin account password? Give it a new one (at least 8 characters). The
+server keeps running and all old sessions of the account are signed out:
+
+```bash
+cd /home/victor/keystone
+npm run set-password -- --email faiersvictor@gmail.com
+```
+
 Copy a backup to your PC now and then (run on your PC):
 
 ```bash

@@ -340,7 +340,8 @@ when a server binary exists. Install Playwright with
 | Server did not answer after update | Read `.keystone-data/server.log`, then run `npm start` |
 | AI says it is not set up | Add `ai.config.json` with `api_key` and `base_url` (see section 3), or set `OMNIROUTE_API_KEY` in `.env`. The server prints a warning if the file is not valid JSON |
 | Sync says cloud sync is off | The account turned off **Store my work on this server**. Turn it on again in **Account & sync** |
-| Forgot password / bad account data after an update | Restore the server database from `.keystone-data/backups/` with `npm run restore -- --from <file>` (stop the server first) |
+| Forgot a password | On the server run `npm run set-password -- --email <email>` and type a new password with at least 8 characters. The server keeps running and all old sessions of the account are signed out |
+| Bad account data after an update | Restore the server database from `.keystone-data/backups/` with `npm run restore -- --from <file>` (stop the server first) |
 | Version did not change | Run `node scripts/version.mjs --show`; local builds bump only when `KEYSTONE_SKIP_VERSION_BUMP` is not `1`. Server updates take the version from the GitHub commit |
 | Admin update says "not a git checkout" | Run the server from the git clone, or set `KEYSTONE_APP_DIR` to the clone folder |
 | Admin update says the folder has local changes | On the server run `git status`, clean or reset the changes, then press **Check for updates** again |
@@ -365,6 +366,7 @@ Every account, session and synced workspace lives in one SQLite file:
   as `backups/pre-restore-<time>.db`, replaces `keystone.db`, and asks you to run
   `npm start` again. If the PID file still exists, it stops with a message; pass
   `--force` only after you have stopped the server yourself.
+- **Reset a password:** on the server run `npm run set-password -- --email <email>`. Type a new password with at least 8 characters when asked (it is not shown on a Unix terminal, and you type it twice), or pass it with `--password <password>` (this stays in the shell history). The server keeps running. All old sessions of the account are signed out.
 - **Users' own backups:** each user can download one JSON file with their workspace,
   sync records, calendar and revision plan from **Account & sync → Download my
   backup**, and restore it on any device. If they are signed in with cloud sync on,
