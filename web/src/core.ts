@@ -696,16 +696,25 @@ export function clearServerAdminToken(): void {
   }
 }
 
+/**
+ * Call an admin endpoint. A typed or saved admin token goes in `x-keystone-admin`; with no
+ * token the signed-in account is used (cookie on the website, Bearer token in apps), which
+ * works when that account is the server admin.
+ */
 function adminFetch(path: string, token: string, init: RequestInit = {}): Promise<Response> {
   const url = apiUrl(path);
   const headers = new Headers(init.headers ?? undefined);
-  headers.set('x-keystone-admin', token);
+  const trimmed = token.trim();
+  if (trimmed) headers.set('x-keystone-admin', trimmed);
+  const bearer = currentAuthToken();
+  if (bearer && !headers.has('authorization')) headers.set('authorization', `Bearer ${bearer}`);
+  if (nativeCore() && !headers.has('x-keystone-token')) headers.set('x-keystone-token', '1');
   const credentials: RequestCredentials = init.credentials || (isCrossOriginUrl(url) ? 'omit' : 'include');
   return fetchWithTimeout(url, { ...init, headers, credentials }, 20000);
 }
 
-/** Compare the server checkout with GitHub (admin only). */
-export async function fetchServerUpdateStatus(token: string): Promise<ServerUpdateStatus> {
+/** Compare the server checkout with GitHub (server admin account or admin token). */
+export async function fetchServerUpdateStatus(token = ''): Promise<ServerUpdateStatus> {
   let res: Response;
   try {
     res = await adminFetch('/api/admin/update', token, { cache: 'no-store' });
@@ -717,8 +726,8 @@ export async function fetchServerUpdateStatus(token: string): Promise<ServerUpda
   return data as unknown as ServerUpdateStatus;
 }
 
-/** Ask the server to pull, rebuild and restart (admin only). */
-export async function startServerUpdate(token: string): Promise<{ started: boolean; message?: string }> {
+/** Ask the server to pull, rebuild and restart (server admin account or admin token). */
+export async function startServerUpdate(token = ''): Promise<{ started: boolean; message?: string }> {
   let res: Response;
   try {
     res = await adminFetch('/api/admin/update', token, { method: 'POST' });

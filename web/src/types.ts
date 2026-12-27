@@ -174,6 +174,8 @@ export interface AccountState {
   code: string;
   workspace: string;
   settings: AccountSettings;
+  /** True when this account is the server admin (`KEYSTONE_ADMIN_EMAIL`), so Server admin needs no token. */
+  is_admin?: boolean;
 }
 
 /** Reply from /api/auth/register, /api/auth/login and /api/auth/me. */
@@ -183,6 +185,8 @@ export interface AccountPayload {
   code: string;
   workspace?: string;
   settings?: Partial<AccountSettings>;
+  /** True when this account is the server admin (`KEYSTONE_ADMIN_EMAIL`). */
+  is_admin?: boolean;
   /** Session token returned only to app shells; the website uses the HttpOnly cookie instead. */
   token?: string;
 }
@@ -317,8 +321,10 @@ export interface ServerInfo {
   ai_base_url: string;
   ai_model: string;
   sync: string;
-  /** True when the server has KEYSTONE_ADMIN_TOKEN set, so Settings shows the admin update card. */
+  /** True when KEYSTONE_ADMIN_TOKEN is set, so Settings shows the Server admin card with a token field. */
   admin_update?: boolean;
+  /** True when KEYSTONE_ADMIN_EMAIL is set. That signed-in account can use Server admin without a token. */
+  admin_account?: boolean;
   time: string;
 }
 

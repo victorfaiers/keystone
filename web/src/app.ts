@@ -103,7 +103,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.19';
+  version = '0.1.20';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -1409,6 +1409,7 @@ export class App {
       code: data.code,
       workspace: data.workspace || '',
       settings: { cloud_sync: cloudSync },
+      is_admin: Boolean(data.is_admin),
     };
     const meta = getCloudMeta();
     // Keep the server the account signed in to (blank means this website's own server).

@@ -169,6 +169,10 @@ pub struct AppState {
     rooms: Arc<Mutex<HashMap<String, HashMap<String, mpsc::UnboundedSender<String>>>>>,
     /// Secret that allows an admin server update from Settings (empty = turned off).
     admin_token: String,
+    /// Email of the account that can use the admin server update without a token (empty = none).
+    admin_email: String,
+    /// Account matched to `admin_email` at start-up. Accounts created later cannot claim it.
+    admin_account_id: Option<String>,
     /// Keystone project folder (git checkout) used by the admin update.
     app_dir: PathBuf,
     /// When the last admin update started (None when idle; stale after a few minutes).
@@ -198,6 +202,8 @@ impl AppState {
             store: Arc::new(Mutex::new(SyncStore::default())),
             rooms: Arc::new(Mutex::new(HashMap::new())),
             admin_token: String::new(),
+            admin_email: String::new(),
+            admin_account_id: None,
             app_dir: std::env::current_dir().unwrap_or_default(),
             updating_since: Arc::new(StdMutex::new(None)),
         }
@@ -207,6 +213,35 @@ impl AppState {
     pub fn with_admin_update(mut self, token: impl Into<String>) -> Self {
         self.admin_token = token.into().trim().to_string();
         self
+    }
+
+    /// Let one signed-in account use the admin server update without a token (`KEYSTONE_ADMIN_EMAIL`).
+    /// The account must already exist when the server starts, so a newly self-registered account
+    /// cannot claim the admin email. An empty value, `off`, `none` or `disabled` turns it off.
+    pub fn with_admin_account(mut self, email: impl Into<String>) -> Self {
+        self.admin_email = normalize_admin_email(&email.into());
+        self.admin_account_id = if self.admin_email.is_empty() {
+            None
+        } else {
+            self.db.account_id_by_email(&self.admin_email).ok().flatten()
+        };
+        if !self.admin_email.is_empty() && self.admin_account_id.is_none() {
+            eprintln!(
+                "Note: no account with the admin email {} exists yet. Register it, then restart the server to use the admin account.",
+                self.admin_email
+            );
+        }
+        self
+    }
+
+    /// The configured server admin email (empty when the admin account is off).
+    pub fn admin_email(&self) -> &str {
+        &self.admin_email
+    }
+
+    /// True when the configured admin account existed when the server started.
+    pub fn admin_account_ready(&self) -> bool {
+        self.admin_account_id.is_some()
     }
 
     /// Set the project folder that the admin update pulls and rebuilds.
@@ -361,6 +396,26 @@ fn persist_log(state: &AppState, workspace: &str, log: &WorkspaceLog) -> Result<
     state.db.save_workspace(workspace, &json)
 }
 
+/// Clean a `KEYSTONE_ADMIN_EMAIL` value. Empty, `off`, `none` and `disabled` turn the account off.
+fn normalize_admin_email(raw: &str) -> String {
+    let email = raw.trim().to_lowercase();
+    if matches!(email.as_str(), "" | "off" | "none" | "disabled") {
+        String::new()
+    } else {
+        email
+    }
+}
+
+/// True when Settings → Server admin can be used: an admin account email or an admin token is set.
+fn admin_update_enabled(state: &AppState) -> bool {
+    !state.admin_email.is_empty() || !state.admin_token.is_empty()
+}
+
+/// True when the signed-in account is the server admin matched at start-up.
+fn is_admin_account(state: &AppState, account: &Account) -> bool {
+    state.admin_account_id.as_deref() == Some(account.id.as_str())
+}
+
 /// Health, version and AI setup status.
 pub async fn health(State(state): State<AppState>) -> Json<Value> {
     let ai = state.ai_config();
@@ -374,6 +429,7 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
         "ai_model": ai.model,
         "sync": "ready",
         "admin_update": !state.admin_token.is_empty(),
+        "admin_account": !state.admin_email.is_empty(),
         "time": chrono::Utc::now().to_rfc3339(),
     }))
 }
@@ -811,13 +867,14 @@ fn clear_cookie(headers: &HeaderMap) -> String {
     format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{}", if https { "; Secure" } else { "" })
 }
 
-fn auth_payload(account: &Account) -> Value {
+fn auth_payload(state: &AppState, account: &Account) -> Value {
     json!({
         "authenticated": true,
         "user": { "id": account.id, "name": account.name, "email": account.email },
         "code": account.code,
         "workspace": account.workspace,
         "settings": { "cloud_sync": account.cloud_sync },
+        "is_admin": is_admin_account(state, account),
     })
 }
 
@@ -830,13 +887,13 @@ fn with_session_cookie(payload: Value, token: &str, headers: &HeaderMap) -> Resp
 }
 
 /// Reply to register/login: the session cookie always, plus the raw token when an app asks.
-fn session_reply(account: &Account, token: &str, headers: &HeaderMap) -> Response {
+fn session_reply(state: &AppState, account: &Account, token: &str, headers: &HeaderMap) -> Response {
     let payload = if wants_session_token(headers) {
-        let mut payload = auth_payload(account);
+        let mut payload = auth_payload(state, account);
         payload["token"] = json!(token);
         payload
     } else {
-        auth_payload(account)
+        auth_payload(state, account)
     };
     with_session_cookie(payload, token, headers)
 }
@@ -852,7 +909,7 @@ pub async fn register(
         Err(e) => return auth_error(e),
     };
     match state.db.create_session(&account.id) {
-        Ok(token) => session_reply(&account, &token, &headers),
+        Ok(token) => session_reply(&state, &account, &token, &headers),
         Err(e) => auth_error(e),
     }
 }
@@ -868,7 +925,7 @@ pub async fn login(
         Err(e) => return auth_error(e),
     };
     match state.db.create_session(&account.id) {
-        Ok(token) => session_reply(&account, &token, &headers),
+        Ok(token) => session_reply(&state, &account, &token, &headers),
         Err(e) => auth_error(e),
     }
 }
@@ -891,7 +948,7 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
         return Json(json!({ "authenticated": false })).into_response();
     };
     match state.db.account_for_session(&token) {
-        Ok(Some(account)) => Json(auth_payload(&account)).into_response(),
+        Ok(Some(account)) => Json(auth_payload(&state, &account)).into_response(),
         Ok(None) => Json(json!({ "authenticated": false })).into_response(),
         Err(e) => auth_error(e),
     }
@@ -1491,18 +1548,27 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn admin_authorized(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
-    if state.admin_token.is_empty() {
+    if !admin_update_enabled(state) {
         return Err(error_json(
             StatusCode::FORBIDDEN,
             "admin_update_disabled",
-            "Server updates from Settings are off. Add KEYSTONE_ADMIN_TOKEN to .env on the server and restart it.",
+            "Server updates from Settings are off. Add KEYSTONE_ADMIN_EMAIL or KEYSTONE_ADMIN_TOKEN to .env on the server and restart it.",
         ));
     }
-    let given = headers.get("x-keystone-admin").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
-    if !constant_time_eq(given.as_bytes(), state.admin_token.as_bytes()) {
-        return Err(error_json(StatusCode::UNAUTHORIZED, "admin_unauthorized", "The admin token is not correct."));
+    // The server admin account can update without typing a token: cookie on the website,
+    // Bearer token in the Windows and Android apps.
+    if let Some(token) = session_token(headers) {
+        if let Ok(Some(account)) = state.db.account_for_session(&token) {
+            if is_admin_account(state, &account) {
+                return Ok(());
+            }
+        }
     }
-    Ok(())
+    let given = headers.get("x-keystone-admin").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    if !state.admin_token.is_empty() && constant_time_eq(given.as_bytes(), state.admin_token.as_bytes()) {
+        return Ok(());
+    }
+    Err(error_json(StatusCode::UNAUTHORIZED, "admin_unauthorized", "Sign in as the server admin or enter the admin token."))
 }
 
 fn update_in_progress(state: &AppState) -> bool {
@@ -1584,7 +1650,7 @@ fn update_log_tail(data_dir: &FsPath) -> String {
 fn admin_repo_status(state: &AppState) -> Value {
     let dir = &state.app_dir;
     let mut reply = json!({
-        "configured": !state.admin_token.is_empty(),
+        "configured": admin_update_enabled(state),
         "updating": update_in_progress(state),
         "version": keystone_core::VERSION,
         "can_update": false,
@@ -1992,6 +2058,15 @@ mod admin_update_helpers_tests {
         assert!(!constant_time_eq(b"secret", b"secreT"));
         assert!(!constant_time_eq(b"secret", b"secret2"));
         assert!(!constant_time_eq(b"", b"x"));
+    }
+
+    #[test]
+    fn admin_email_is_cleaned() {
+        assert_eq!(normalize_admin_email("  Victor@Example.com "), "victor@example.com");
+        assert_eq!(normalize_admin_email("off"), "");
+        assert_eq!(normalize_admin_email("none"), "");
+        assert_eq!(normalize_admin_email("disabled"), "");
+        assert_eq!(normalize_admin_email("  "), "");
     }
 
     #[test]

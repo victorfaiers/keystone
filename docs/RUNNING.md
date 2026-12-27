@@ -68,19 +68,25 @@ Run the server on a separate computer in the house and use it from every device:
 1. Clone the project on that computer: `git clone https://github.com/victorfaiers/keystone`,
    then run `npm run setup` in the clone (needs Node.js 20+ and Rust).
 2. In `.env` set `KEYSTONE_HOST=0.0.0.0`, `KEYSTONE_PORT=3000` and a long random
-   `KEYSTONE_ADMIN_TOKEN`. Set `KEYSTONE_APP_DIR` to the clone folder if the server
-   does not start in it.
+   `KEYSTONE_ADMIN_TOKEN`. The admin account `faiersvictor@gmail.com` works without a
+   token; it must exist when the server starts (register it, then restart the server
+   once). Set `KEYSTONE_ADMIN_EMAIL` to use another account. Set `KEYSTONE_APP_DIR` to
+   the clone folder if the server does not start in it.
 3. Start it with the runner, which keeps it running and pauses during updates:
    - Windows: `powershell -ExecutionPolicy Bypass -File scripts\install-server-task.ps1`
      (starts at logon, hidden). If Windows refuses the scheduled task, the script
      adds a Startup folder shortcut that runs the same runner at logon.
    - Linux / macOS: `bash scripts/run-server.sh` at boot (for example a systemd
      unit with `Restart=always`).
-4. Allow TCP port 3000 in the server computer's firewall. Other devices open
-   `http://<server-ip>:3000` (for example `http://192.168.1.29:3000`). Enter that
-   address in Account & sync in the Windows and Android apps.
-5. Update the server from **Settings → Data & updates → Server admin** (paste the
-   admin token), or run `npm run update` on the server.
+4. Allow the server port in the server computer's firewall (3000 by default; 3001
+   in the example below). Other devices open `http://<server-ip>:<port>` (for example
+   `http://192.168.1.18:3001`). Enter that
+   address in Account & sync in the Windows and Android apps. The Android app uses
+   `http://192.168.1.18:3001` by default and accepts plain `http://` addresses on
+   the home network.
+5. Update the server from **Settings → Data & updates → Server admin** (signed in
+   as the admin account, or with the admin token), or run `npm run update` on the
+   server.
 
 Accounts, sessions and synced work live only in the server's `.keystone-data/` folder.
 Back it up with `npm run backup`.
@@ -163,10 +169,13 @@ clean for the next pull.
 
 ### From the admin page (easiest)
 
-1. Put a long random `KEYSTONE_ADMIN_TOKEN` in `.env` on the server and restart it once.
+1. Sign in with the server admin account (email `faiersvictor@gmail.com` by default,
+   set by `KEYSTONE_ADMIN_EMAIL`; the account must exist when the server starts), or
+   put a long random `KEYSTONE_ADMIN_TOKEN` in `.env` on the server and restart it once.
 2. On any device that can reach the server, open **Settings → Data & updates → Server admin**.
-3. Paste the token and press **Check for updates**. The card shows the server version,
-   the newest GitHub commit and version, and any local changes that block an update.
+3. Press **Check for updates** (the admin account needs no token; otherwise paste the
+   token). The card shows the server version, the newest GitHub commit and version,
+   and any local changes that block an update.
 4. Press **Update server** and confirm. The server answers first, then the detached
    update script:
    1. waits a moment for the reply, pauses the background runner
@@ -181,8 +190,8 @@ clean for the next pull.
    failure, the card shows the last lines of `update.log`.
 
 The server computer needs Node.js, Rust and Git (plus Git Bash on Windows) to rebuild.
-The admin token is stored only in that browser's local storage; press **Forget token**
-on shared devices. If GitHub or the rebuild fails, the script starts the existing
+A typed admin token is stored only in that browser's local storage; press **Forget
+token** on shared devices. The admin account needs no stored token. If GitHub or the rebuild fails, the script starts the existing
 server binary again so the site comes back on the old version.
 
 ### From a terminal on the server
@@ -261,7 +270,8 @@ If GitHub cannot be reached, the download page falls back to files in `downloads
 | `KEYSTONE_RELEASES_URL` | empty | Overrides the Releases link (default: the repository's Releases page) |
 | `KEYSTONE_AI_CONFIG` | `ai.config.json` | Path to the AI provider config file |
 | `KEYSTONE_CORS_ORIGINS` | empty | Extra browser origins allowed to call the API (comma-separated), for a web client hosted on another origin. The Windows and Android app origins are always allowed |
-| `KEYSTONE_ADMIN_TOKEN` | empty | Turns on **Settings → Data & updates → Server admin**. Use a long random value and keep it secret. Empty turns the button off |
+| `KEYSTONE_ADMIN_EMAIL` | `faiersvictor@gmail.com` | Email of the account that can use **Settings → Data & updates → Server admin** without a token. The account must exist when the server starts, so a new registration cannot claim it. Use `off` to turn the account off |
+| `KEYSTONE_ADMIN_TOKEN` | empty | Extra secret token for **Settings → Data & updates → Server admin**. Use a long random value and keep it secret. Empty turns the token off |
 | `KEYSTONE_APP_DIR` | `.` | Project folder (git checkout) that the admin update pulls and rebuilds |
 | `OMNIROUTE_BASE_URL` | `http://localhost:20128/v1` | Fallback AI endpoint root when `ai.config.json` is missing |
 | `OMNIROUTE_API_KEY` | empty | Fallback server-wide AI key |

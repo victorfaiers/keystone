@@ -80,6 +80,9 @@ struct ServeArgs {
     /// Secret token that turns on the admin server update in Settings. Empty turns it off.
     #[arg(long, env = "KEYSTONE_ADMIN_TOKEN", default_value = "")]
     admin_token: String,
+    /// Email of the account that can use the admin server update without a token. Empty or `off` turns it off.
+    #[arg(long, env = "KEYSTONE_ADMIN_EMAIL", default_value = "faiersvictor@gmail.com")]
+    admin_email: String,
     /// Keystone project folder (git checkout) that the admin update pulls and rebuilds.
     #[arg(long, env = "KEYSTONE_APP_DIR", default_value = ".")]
     app_dir: PathBuf,
@@ -403,7 +406,16 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
         .with_downloads(&args.downloads_dir)
         .with_github_repo(&args.github_repo)
         .with_admin_update(&args.admin_token)
+        .with_admin_account(&args.admin_email)
         .with_app_dir(&args.app_dir);
+    let updates = match (args.admin_token.trim().is_empty(), state.admin_email().is_empty()) {
+        (true, true) => "Settings admin update is off (set KEYSTONE_ADMIN_EMAIL or KEYSTONE_ADMIN_TOKEN in .env)".to_string(),
+        (true, false) if state.admin_account_ready() => format!("Settings admin update is on (admin account {})", state.admin_email()),
+        (true, false) => format!("Settings admin update is on for admin account {} once it is registered and the server restarts", state.admin_email()),
+        (false, true) => "Settings admin update is on (admin token)".to_string(),
+        (false, false) if state.admin_account_ready() => format!("Settings admin update is on (admin account {} and admin token)", state.admin_email()),
+        (false, false) => format!("Settings admin update is on (admin token; admin account {} is not registered yet)", state.admin_email()),
+    };
     let app = build_router(state);
     let addr = format!("{}:{}", args.host, args.port);
     let listener = tokio::net::TcpListener::bind(&addr).await.map_err(|e| format!("Could not bind {addr}: {e}"))?;
@@ -416,7 +428,7 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
     println!("  Web dir   : {}", args.web_dir.display());
     println!("  Data dir  : {} (database: keystone.db, backups: backups/)", args.data_dir.display());
     println!("  Downloads : {}", args.downloads_dir.display());
-    println!("  Updates   : {}", if args.admin_token.trim().is_empty() { "Settings admin update is off (set KEYSTONE_ADMIN_TOKEN in .env)" } else { "Settings admin update is on" });
+    println!("  Updates   : {updates}");
     println!("  Releases  : {}", if args.github_repo.trim().is_empty() { "local files only".to_string() } else { format!("https://github.com/{}/releases", args.github_repo.trim()) });
     println!(
         "  AI        : {} ({}, model {}, key {})",
@@ -447,6 +459,7 @@ async fn main() -> Result<(), String> {
         github_repo: env_or("KEYSTONE_GITHUB_REPO", "victorfaiers/keystone"),
         ai_config: PathBuf::from(env_or("KEYSTONE_AI_CONFIG", "ai.config.json")),
         admin_token: env_or("KEYSTONE_ADMIN_TOKEN", ""),
+        admin_email: std::env::var("KEYSTONE_ADMIN_EMAIL").unwrap_or_else(|_| "faiersvictor@gmail.com".to_string()),
         app_dir: PathBuf::from(env_or("KEYSTONE_APP_DIR", ".")),
     })) {
         Commands::Serve(args) => run_serve(args).await,

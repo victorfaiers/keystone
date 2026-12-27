@@ -8,7 +8,7 @@ SSH session on the Debian server.
 In this guide the Debian server is:
 
 - User: `victor`
-- Local IP: `192.168.1.118`
+- Local IP: `192.168.1.18`
 
 Replace `/home/victor/keystone` below if you clone to another folder.
 
@@ -17,7 +17,7 @@ Replace `/home/victor/keystone` below if you clone to another folder.
 From the computer where you are now:
 
 ```bash
-ssh victor@192.168.1.118
+ssh victor@192.168.1.18
 ```
 
 If the connection is refused, make sure the Debian server is on and OpenSSH is
@@ -87,7 +87,7 @@ Set these values and save with `Ctrl+O`, `Enter`, `Ctrl+X`:
 
 ```dotenv
 KEYSTONE_HOST=0.0.0.0
-KEYSTONE_PORT=3000
+KEYSTONE_PORT=3001
 KEYSTONE_APP_DIR=/home/victor/keystone
 KEYSTONE_ADMIN_TOKEN=<paste a long random token here>
 ```
@@ -100,14 +100,18 @@ openssl rand -hex 32
 
 Copy the 64-character result into `KEYSTONE_ADMIN_TOKEN`. Keep it secret. The
 admin update button in **Settings → Data & updates → Server admin** uses this
-token. `.env` is ignored by Git and is not pushed.
+token. You can also skip the token: sign in with the server admin account (email
+`faiersvictor@gmail.com` by default; set `KEYSTONE_ADMIN_EMAIL` in `.env` to use
+another account) and the card works without one. The admin account must already
+exist when the server starts; if you register it later, restart the server once
+(`sudo systemctl restart keystone`). `.env` is ignored by Git and is not pushed.
 
 If you want the same AI setup as your Windows server, copy the private
 `ai.config.json` from your PC to the Debian server (run this on your PC, not in
 the SSH session):
 
 ```bash
-scp ai.config.json victor@192.168.1.118:/home/victor/keystone/ai.config.json
+scp ai.config.json victor@192.168.1.18:/home/victor/keystone/ai.config.json
 ```
 
 `ai.config.json` is also ignored by Git. Do not commit it or `.env`.
@@ -144,7 +148,7 @@ sudo systemctl status keystone --no-pager
 Check the server on the Debian machine:
 
 ```bash
-curl http://127.0.0.1:3000/api/health
+curl http://127.0.0.1:3001/api/health
 ```
 
 It should return JSON with `"status":"ok"` and the version number.
@@ -152,18 +156,18 @@ It should return JSON with `"status":"ok"` and the version number.
 ## 6. Open the site from your other devices
 
 1. Find the server IP again if it may have changed: `hostname -I`.
-2. If a firewall is active on Debian, allow TCP port 3000:
+2. If a firewall is active on Debian, allow TCP port 3001:
    ```bash
    sudo ufw status
-   sudo ufw allow 3000/tcp
+   sudo ufw allow 3001/tcp
    ```
    (If `ufw` is not installed, there is usually no firewall rule to add.)
 3. On your PC, phone or tablet on the same Wi-Fi/LAN, open:
-   `http://192.168.1.118:3000`
-4. In the Windows and Android apps, enter `http://192.168.1.118:3000` in
-   **Account & sync**.
+   `http://192.168.1.18:3001`
+4. In the Windows and Android apps, enter `http://192.168.1.18:3001` in
+   **Account & sync**. The Android app uses this address by default.
 
-Keep this server inside the house. Do not forward port 3000 on your router to
+Keep this server inside the house. Do not forward port 3001 on your router to
 the internet. If you need access from outside, use a VPN such as Tailscale or
 WireGuard.
 
@@ -171,10 +175,11 @@ WireGuard.
 
 ### From the admin page (easiest)
 
-On any device that can reach `http://192.168.1.118:3000`:
+On any device that can reach `http://192.168.1.18:3001`:
 
 1. Open **Settings → Data & updates → Server admin**.
-2. Paste `KEYSTONE_ADMIN_TOKEN` and press **Check for updates**.
+2. Sign in with the server admin account (or paste `KEYSTONE_ADMIN_TOKEN`) and
+   press **Check for updates**.
 3. Press **Update server** and confirm. The server pulls `main` from GitHub,
    backs up the database, rebuilds and restarts. The page reloads when the new
    version is ready.
@@ -182,7 +187,7 @@ On any device that can reach `http://192.168.1.118:3000`:
 ### From SSH
 
 ```bash
-ssh victor@192.168.1.118
+ssh victor@192.168.1.18
 cd /home/victor/keystone
 npm run update
 ```
@@ -211,7 +216,7 @@ npm run backup
 Copy a backup to your PC now and then (run on your PC):
 
 ```bash
-scp 'victor@192.168.1.118:/home/victor/keystone/.keystone-data/backups/*.db' .
+scp 'victor@192.168.1.18:/home/victor/keystone/.keystone-data/backups/*.db' .
 ```
 
 ## 9. Useful checks
@@ -220,7 +225,7 @@ scp 'victor@192.168.1.118:/home/victor/keystone/.keystone-data/backups/*.db' .
 sudo systemctl status keystone --no-pager      # runner is active
 sudo systemctl restart keystone                # restart the runner
 journalctl -u keystone -n 50 --no-pager        # runner messages
-curl http://127.0.0.1:3000/api/health          # server is up and its version
+curl http://127.0.0.1:3001/api/health          # server is up and its version
 cat /home/victor/keystone/.keystone-data/update.log   # last update log
 tail -n 50 /home/victor/keystone/.keystone-data/server.log
 ```

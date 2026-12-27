@@ -1747,12 +1747,9 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
       app.render();
       return;
     }
-    if (raw && isMobileShell() && /^http:\/\//i.test(raw)) {
-      // Android and iOS WebViews block plain HTTP in release builds, so say why up front.
-      app.ui.authError = 'This app needs an https:// server address. Phones block plain http:// addresses.';
-      app.render();
-      return;
-    }
+    // Plain http:// is allowed on phones so the Android app can reach a Keystone server on the
+    // home network. The Android build enables cleartext traffic and the LAN permission.
+    app.ui.syncDraft.serverUrl = raw;
     const current = getCloudMeta();
     if (raw !== (current.serverUrl || '')) saveCloudMeta({ ...current, serverUrl: raw });
   }
@@ -1762,10 +1759,6 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
     submit.textContent = mode === 'register' ? 'Creating your account…' : 'Signing in…';
   }
   try {
-    // On the phone app the Keystone server address can be changed before signing in.
-    const wantedServer = (app.ui.syncDraft.serverUrl || '').trim().replace(/\/+$/, '');
-    const currentMeta = getCloudMeta();
-    if (wantedServer !== (currentMeta.serverUrl || '')) saveCloudMeta({ ...currentMeta, serverUrl: wantedServer });
     const data = await accountAuth(mode, mode === 'register' ? { name, email, password } : { email, password });
     setAuthDraft(null);
     app.ui.authError = '';
@@ -2299,12 +2292,17 @@ function readServerAdminToken(app: App): string {
   return getServerAdminToken();
 }
 
+/** True when Server admin can call the server: a token is entered or saved, or the admin account is signed in. */
+function serverAdminReady(app: App, token: string): boolean {
+  return Boolean(token || app.ui.account?.is_admin);
+}
+
 /** Compare the server checkout with GitHub and show the result. */
 async function checkServerAdmin(app: App): Promise<void> {
   const token = readServerAdminToken(app);
   const admin = app.ui.serverAdmin;
-  if (!token) {
-    admin.message = 'Enter the admin token from the server .env file.';
+  if (!serverAdminReady(app, token)) {
+    admin.message = 'Sign in as the server admin account, or enter the admin token from the server .env file.';
     admin.ok = false;
     if (app.ui.modal === 'settings') app.render();
     return;
@@ -2331,8 +2329,8 @@ async function checkServerAdmin(app: App): Promise<void> {
 async function startServerAdminUpdate(app: App): Promise<void> {
   const token = readServerAdminToken(app);
   const admin = app.ui.serverAdmin;
-  if (!token) {
-    admin.message = 'Enter the admin token from the server .env file.';
+  if (!serverAdminReady(app, token)) {
+    admin.message = 'Sign in as the server admin account, or enter the admin token from the server .env file.';
     admin.ok = false;
     if (app.ui.modal === 'settings') app.render();
     return;

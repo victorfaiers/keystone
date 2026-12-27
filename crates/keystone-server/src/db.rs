@@ -358,6 +358,16 @@ impl Db {
         }
     }
 
+    /// The id of the account with this email, if it exists. Used to recognise the server admin
+    /// account when the server starts, so a newly self-registered account cannot claim it.
+    pub fn account_id_by_email(&self, email: &str) -> Result<Option<String>, AuthError> {
+        let email = email.trim().to_lowercase();
+        let conn = self.lock()?;
+        conn.query_row("SELECT id FROM users WHERE email = ?1", params![email], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(|e| AuthError::Internal(format!("Could not read the account: {e}")))
+    }
+
     pub fn delete_session(&self, token: &str) -> Result<(), AuthError> {
         let conn = self.lock()?;
         conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash_token(token)])

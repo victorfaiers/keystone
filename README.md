@@ -356,7 +356,9 @@ local backups, handoff files and progress tracking.
   `workspace-state.json` in the app data folder and restored at launch, so the study
   desk is on screen without waiting for a download.
 - **Limits** — the Android shell does not run a local API server, so accounts and AI
-  need a reachable Keystone server address. Live vault folder sync is disabled on
+  need a reachable Keystone server address. The Android app defaults to
+  `http://192.168.1.18:3001` and accepts a plain `http://` address on your home
+  network. Live vault folder sync is disabled on
   phones; use notes sync, handoff files or Markdown import. The Android UI is the
   shared Keystone web client inside the Rust host, not a separate native widget
   toolkit, and startup time has not been measured on a physical device. Sign release
@@ -372,12 +374,14 @@ web client fallback and `tauri.conf.json`. `scripts/build.sh` calls it once per
 build; `setup.sh` does the same unless a parent script already bumped.
 
 - **Admin page update:** push changes to GitHub, then open **Settings → Data &
-  updates → Server admin** on the running server. Paste the token from
-  `KEYSTONE_ADMIN_TOKEN` in the server `.env`, press **Check for updates**, then
-  **Update server**. The server pulls `main`, backs up all accounts, rebuilds the
-  WASM engine, web app and server, restarts itself and the page reloads on the new
-  version. The log is `.keystone-data/update.log` and the server log is
-  `.keystone-data/server.log`.
+  updates → Server admin** on the running server. Sign in with the server admin
+  account (email `faiersvictor@gmail.com` by default, and it must exist when the
+  server starts; set `KEYSTONE_ADMIN_EMAIL` in the server `.env` to use another
+  account), or paste the token from
+  `KEYSTONE_ADMIN_TOKEN`. Press **Check for updates**, then **Update server**. The
+  server pulls `main`, backs up all accounts, rebuilds the WASM engine, web app and
+  server, restarts itself and the page reloads on the new version. The log is
+  `.keystone-data/update.log` and the server log is `.keystone-data/server.log`.
 - **Script/server install:** `npm run update` (or `bash scripts/update.sh`). On
   On Windows run it in Git Bash (`npm run update`).
   It pulls the latest code when the folder is a git clone, backs up all accounts
