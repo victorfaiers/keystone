@@ -8,7 +8,7 @@ import init, {
   sealP2p,
   workspaceId,
 } from './wasm/keystone_wasm.js';
-import { DEFAULT_SERVER_URL, GITHUB_REPO } from './serverConfig';
+import { DEFAULT_SERVER_URL, GITHUB_REPO, LEGACY_SERVER_URLS } from './serverConfig';
 import type {
   AccountPayload, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, ServerInfo, ServerUpdateStatus, Subject,
   SyncRecord, VaultFile, VaultPlan, Workspace,
@@ -865,7 +865,17 @@ export function defaultCloudMeta(): CloudMeta {
 }
 
 export function getCloudMeta(): CloudMeta {
-  return loadJson<CloudMeta>(STORAGE.sync, defaultCloudMeta());
+  const meta = loadJson<CloudMeta>(STORAGE.sync, defaultCloudMeta());
+  const saved = (meta.serverUrl || '').trim().replace(/\/+$/, '');
+  if (saved && isMobileShell() && LEGACY_SERVER_URLS.some((url) => url.replace(/\/+$/, '') === saved)) {
+    const current = defaultMobileServer();
+    if (current && current !== saved) {
+      const migrated: CloudMeta = { ...meta, serverUrl: current };
+      saveJson(STORAGE.sync, migrated);
+      return migrated;
+    }
+  }
+  return meta;
 }
 
 export function saveCloudMeta(meta: CloudMeta): void {

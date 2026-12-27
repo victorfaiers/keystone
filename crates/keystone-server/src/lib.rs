@@ -1257,10 +1257,14 @@ fn version_is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
-fn file_sha256(path: &FsPath) -> String {
+fn bytes_sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn file_sha256(path: &FsPath) -> String {
     match std::fs::read(path) {
-        Ok(bytes) => Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect(),
+        Ok(bytes) => bytes_sha256(&bytes),
         Err(_) => String::new(),
     }
 }
@@ -1313,10 +1317,12 @@ fn local_android_build(state: &AppState) -> Option<AndroidBuild> {
             if !meta.is_file() {
                 continue;
             }
+            // An APK with no version in its name (for example a hand-copied Keystone-android.apk)
+            // gets version 0.0.0, so it never beats a real local build or GitHub release.
             let version = name
                 .split(['-', '_'])
                 .find_map(|part| parse_version(part).map(|_| part.trim_start_matches('v').to_string()))
-                .unwrap_or_else(|| keystone_core::VERSION.to_string());
+                .unwrap_or_else(|| "0.0.0".to_string());
             let candidate = AndroidBuild {
                 version,
                 url: format!("/downloads/{}", name.replace(' ', "%20")),
@@ -1499,15 +1505,30 @@ pub async fn download_github(Path(file): Path<String>, State(state): State<AppSt
         return error_json(StatusCode::NOT_FOUND, "not_found", "That file has no download link.");
     };
     let expected_size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+    // Key the cache by the asset's sha256 digest (or GitHub asset id) so a new release
+    // that has the same file size never gets an old cached build.
+    let expected_sha = asset
+        .get("digest")
+        .and_then(|v| v.as_str())
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .map(|d| d.trim().to_lowercase())
+        .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()));
+    let cache_key = expected_sha
+        .clone()
+        .or_else(|| asset.get("id").and_then(|v| v.as_u64()).map(|id| format!("asset-{id}")))
+        .unwrap_or_default();
     // Keep proxy cache files in a hidden subfolder so the downloads folder only
     // holds real local builds and the website never lists stale GitHub copies.
     let cache_dir = state.downloads_dir.join(".github-cache");
-    let local = cache_dir.join(&file);
-    if expected_size > 0 {
-        if let Ok(meta) = std::fs::metadata(&local) {
+    let local = (!cache_key.is_empty()).then(|| cache_dir.join(format!("{cache_key}-{file}")));
+    if let (Some(local), true) = (&local, expected_size > 0) {
+        if let Ok(meta) = std::fs::metadata(local) {
             if meta.is_file() && meta.len() == expected_size {
-                if let Ok(bytes) = std::fs::read(&local) {
-                    return download_response(&file, bytes);
+                if let Ok(bytes) = std::fs::read(local) {
+                    let digest_ok = expected_sha.as_deref().map_or(true, |sha| bytes_sha256(&bytes) == sha);
+                    if digest_ok {
+                        return download_response(&file, bytes);
+                    }
                 }
             }
         }
@@ -1526,10 +1547,14 @@ pub async fn download_github(Path(file): Path<String>, State(state): State<AppSt
     let Ok(bytes) = response.bytes().await else {
         return error_json(StatusCode::BAD_GATEWAY, "download_failed", "The download was interrupted. Try again.");
     };
-    let _ = std::fs::create_dir_all(&cache_dir);
-    let tmp = cache_dir.join(format!(".{file}.part"));
-    if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &local).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if let Some(local) = &local {
+        let _ = std::fs::create_dir_all(&cache_dir);
+        let tmp = cache_dir.join(format!(".{cache_key}.{file}.part"));
+        if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, local).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        // Drop the old size-only cache copy so it cannot confuse later builds.
+        let _ = std::fs::remove_file(cache_dir.join(&file));
     }
     download_response(&file, bytes.to_vec())
 }
