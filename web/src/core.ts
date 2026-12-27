@@ -517,9 +517,9 @@ export function isAbortError(error: unknown): boolean {
 
 function friendlyAiError(status: number, payload: Record<string, unknown>): string {
   const message = typeof payload.message === 'string' ? payload.message : '';
-  if (status === 401 || status === 403) return 'The AI service rejected the server key. Check ai.config.json on the Keystone server.';
+  if (status === 401 || status === 403) return 'The AI service rejected the server key. Ask the server owner to check the AI setup.';
   if (status === 429) return 'The AI service is busy or you reached its rate limit. Wait a moment and try again.';
-  if (status === 502 || status === 503 || status === 504) return message || 'The AI service is not set up or not reachable right now. Check ai.config.json on the Keystone server and your connection, then try again.';
+  if (status === 502 || status === 503 || status === 504) return message || 'The AI service is not set up or not reachable right now. Check your connection, or ask the server owner to check the AI setup, then try again.';
   return message || 'The AI request failed. Try again.';
 }
 
@@ -665,47 +665,13 @@ export async function fetchServerInfo(): Promise<ServerInfo | null> {
 
 // ----------------------------- admin server update -----------------------------
 
-const SERVER_ADMIN_TOKEN_KEY = 'keystone.serverAdmin.token';
-
-/** The admin token saved on this device (only the server owner enters it). */
-export function getServerAdminToken(): string {
-  try {
-    return localStorage.getItem(SERVER_ADMIN_TOKEN_KEY) || '';
-  } catch {
-    return '';
-  }
-}
-
-export function hasServerAdminToken(): boolean {
-  return Boolean(getServerAdminToken());
-}
-
-export function saveServerAdminToken(token: string): void {
-  try {
-    localStorage.setItem(SERVER_ADMIN_TOKEN_KEY, token.trim());
-  } catch {
-    /* storage may be unavailable */
-  }
-}
-
-export function clearServerAdminToken(): void {
-  try {
-    localStorage.removeItem(SERVER_ADMIN_TOKEN_KEY);
-  } catch {
-    /* ignore */
-  }
-}
-
 /**
- * Call an admin endpoint. A typed or saved admin token goes in `x-keystone-admin`; with no
- * token the signed-in account is used (cookie on the website, Bearer token in apps), which
- * works when that account is the server admin.
+ * Call an admin endpoint as the signed-in account (cookie on the website, Bearer token in
+ * apps). The server allows it only when that account is the server admin account.
  */
-function adminFetch(path: string, token: string, init: RequestInit = {}): Promise<Response> {
+function adminFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const url = apiUrl(path);
   const headers = new Headers(init.headers ?? undefined);
-  const trimmed = token.trim();
-  if (trimmed) headers.set('x-keystone-admin', trimmed);
   const bearer = currentAuthToken();
   if (bearer && !headers.has('authorization')) headers.set('authorization', `Bearer ${bearer}`);
   if (nativeCore() && !headers.has('x-keystone-token')) headers.set('x-keystone-token', '1');
@@ -713,11 +679,11 @@ function adminFetch(path: string, token: string, init: RequestInit = {}): Promis
   return fetchWithTimeout(url, { ...init, headers, credentials }, 20000);
 }
 
-/** Compare the server checkout with GitHub (server admin account or admin token). */
-export async function fetchServerUpdateStatus(token = ''): Promise<ServerUpdateStatus> {
+/** Compare the server checkout with GitHub (server admin account only). */
+export async function fetchServerUpdateStatus(): Promise<ServerUpdateStatus> {
   let res: Response;
   try {
-    res = await adminFetch('/api/admin/update', token, { cache: 'no-store' });
+    res = await adminFetch('/api/admin/update', { cache: 'no-store' });
   } catch {
     throw new Error('Could not reach the Keystone server.');
   }
@@ -726,11 +692,11 @@ export async function fetchServerUpdateStatus(token = ''): Promise<ServerUpdateS
   return data as unknown as ServerUpdateStatus;
 }
 
-/** Ask the server to pull, rebuild and restart (server admin account or admin token). */
-export async function startServerUpdate(token = ''): Promise<{ started: boolean; message?: string }> {
+/** Ask the server to pull, rebuild and restart (server admin account only). */
+export async function startServerUpdate(): Promise<{ started: boolean; message?: string }> {
   let res: Response;
   try {
-    res = await adminFetch('/api/admin/update', token, { method: 'POST' });
+    res = await adminFetch('/api/admin/update', { method: 'POST' });
   } catch {
     throw new Error('Could not reach the Keystone server.');
   }
@@ -811,7 +777,7 @@ export async function fetchAppUpdate(version: string): Promise<AppUpdateInfo> {
       serverError = base ? `Could not reach the Keystone server at ${base}.` : 'The update server could not be reached.';
     }
   } else {
-    serverError = 'Enter your Keystone server URL in Account & sync to check for app updates.';
+    serverError = 'Add your Keystone server address in Account to check for app updates.';
   }
   // Fallback: ask GitHub directly, so updates still work away from the Keystone server.
   try {
@@ -880,6 +846,52 @@ export function getCloudMeta(): CloudMeta {
 
 export function saveCloudMeta(meta: CloudMeta): void {
   saveJson(STORAGE.sync, meta);
+}
+
+const GUEST_KEY = 'keystone.guest.v1';
+
+/** True when this device chose "Continue without an account". */
+export function isGuestMode(): boolean {
+  try {
+    return localStorage.getItem(GUEST_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Remember (or forget) that this device works without an account. */
+export function setGuestMode(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(GUEST_KEY, '1');
+    else localStorage.removeItem(GUEST_KEY);
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+/** True when a signed-in session token is stored on this device (native apps). */
+export function hasAuthToken(): boolean {
+  return Boolean(currentAuthToken());
+}
+
+/** Quick check whether this browser or app is already signed in (used before the first screen). */
+export async function checkSignedIn(timeoutMs = 2500): Promise<AccountPayload | null> {
+  const base = apiBase();
+  const url = base ? `${base}/api/auth/me` : '/api/auth/me';
+  const headers = new Headers();
+  const token = currentAuthToken();
+  if (token) headers.set('authorization', `Bearer ${token}`);
+  if (nativeCore()) headers.set('x-keystone-token', '1');
+  const credentials: RequestCredentials = isCrossOriginUrl(url) ? 'omit' : 'include';
+  try {
+    const res = await fetchWithTimeout(url, { cache: 'no-store', headers, credentials }, timeoutMs);
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<AccountPayload> & { authenticated?: boolean };
+    if (data.token) saveAuthToken(data.token);
+    return data.authenticated && data.user && data.code ? (data as AccountPayload) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function resolveServerBase(serverUrl: string): string {

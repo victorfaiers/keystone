@@ -187,7 +187,13 @@ there is no `ai.config.json`.
 
 ## 3. Accounts, sync, backups and offline use
 
-Open **Account & sync** from the sidebar (or the sync pill).
+Open **Account** from the sidebar (or the sync pill).
+
+When Keystone opens on a new browser or app, the first screen asks you to sign in or
+create an account. Press **Continue without an account** to keep your work on that
+device only; you can sign in later from **Account**. The **Server admin** card in
+Settings and the server `.env` details appear only when the signed-in account is the
+server admin (`KEYSTONE_ADMIN_EMAIL`).
 
 | Feature | How it works |
 | --- | --- |
@@ -296,7 +302,7 @@ with no network. It is not a browser shortcut to a website.
   `OMNIROUTE_API_KEY` (and optionally `OMNIROUTE_BASE_URL`) or `KEYSTONE_AI_CONFIG`
   as environment variables, or put `ai.config.json` in the folder the app starts from,
   to enable AI through it.
-- **Your Keystone server** — open **Account & sync**, enter your server address in
+- **Your Keystone server** — open **Account**, enter your server address in
   **Keystone server URL** and sign in with the account you use on the web. The app
   then downloads your profile, timetable, calendar, revision plan, Pomodoro log,
   practice data, notes and cards and syncs by default; edits made offline merge when
@@ -342,7 +348,7 @@ the APK. All content is available offline from the first launch: onboarding, Sma
 Mix, flashcards, notes, tasks, timetable and calendar, exam practice, exam sprint,
 local backups, handoff files and progress tracking.
 
-- **Sign in and sync** — open **Account & sync**, enter your Keystone server address
+- **Sign in and sync** — open **Account**, enter your Keystone server address
   (required in the Android app) and sign in. Your timetable, calendar, revision plan,
   Pomodoro log, practice data, notes and cards download to the phone and sync by
   default; offline edits merge when you reconnect. The app keeps a bearer session
@@ -406,7 +412,7 @@ build; `setup.sh` does the same unless a parent script already bumped.
 - **Windows/Android app:** run `npm run build:desktop` or `npm run build:android`
   (each bumps the version) and install the new package over the old one. Your data
   stays in the app's native autosave file and WebView storage, and syncs from your
-  server once you sign in to it in Account & sync.
+  server once you sign in to it in Account.
 - **GitHub flow:** push every change to `main` so servers can auto-update. The
   public repository is <https://github.com/victorfaiers/keystone>. The `Release Keystone` workflow
   (`.github/workflows/release.yml`) sets the version from the pushed tag, builds the
@@ -449,7 +455,7 @@ npm run set-password -- --email <email>      # give an account a new password (s
 - You can also run the binary directly: `target/release/keystone-server backup --out my-backup.db`
   and `target/release/keystone-server restore --from my-backup.db`.
 - Use these if an update or bug damages accounts or workspaces. Users can also keep
-  their own backup file from **Account & sync → Download my backup**.
+  their own backup file from **Account → Download my backup**.
 
 ## 8. Tests and checks
 
@@ -560,7 +566,7 @@ Keystone is offline-first on all three platforms:
   tier you are entered for.
 - **AI output** can be wrong. Generated cards are shown for review before you add
   them; the AI proxy only forwards requests and does not store prompts or answers.
-- **Backups**: **Account & sync → Download my backup** saves the workspace, sync
+- **Backups**: **Account → Download my backup** saves the workspace, sync
   records and device data (calendar, revision plan, Pomodoro, paper results) in one
   file; **Restore a backup** loads it again. Offline handoff files move work between
   devices. On the server, `npm run backup` and `npm run restore` copy or restore
@@ -601,9 +607,10 @@ synced work replaces the old local copy instead of merging with it.
 **latest GitHub Release** of <https://github.com/victorfaiers/keystone/releases>. The
 server asks GitHub for the latest release through `/api/downloads` (repository from
 `KEYSTONE_GITHUB_REPO` in `.env`, default `victorfaiers/keystone`). The cards always
-link to the newest published APK and Windows installer, and the "All versions" link
-opens the full Releases page. If GitHub cannot be reached, the cards fall back to
-files in `downloads/` (any `.apk`, `.exe` or `.msi` placed there). Local builds with
+link straight to the newest published APK and Windows installer on GitHub, and the
+"All versions" link opens the full Releases page. GitHub release builds win over
+local copies; if GitHub has no build for a platform or cannot be reached, the cards
+fall back to files in `downloads/` (any `.apk`, `.exe` or `.msi` placed there). Local builds with
 `npm run build:android` copy the APK to
 `downloads/Keystone-<version>-android.apk`; `npm run build:desktop` writes the NSIS
 installer under `apps/keystone-app/src-tauri/target/release/bundle/`.

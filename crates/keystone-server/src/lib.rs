@@ -461,7 +461,7 @@ pub async fn sync(
             return Err(error_json(
                 StatusCode::FORBIDDEN,
                 "sync_disabled",
-                "Cloud sync is off for this account. Turn it on in Account & sync to store your work on the server.",
+                "Cloud sync is off for this account. Turn it on in Account to store your work on the server.",
             ));
         }
         Ok(value) => value,
@@ -1134,10 +1134,11 @@ async fn fetch_github_latest_release(state: &AppState) -> Option<Value> {
     response.json::<Value>().await.ok()
 }
 
-/// Cached latest release: fresh for 10 minutes, and failed lookups are retried after 1 minute.
-/// The cache keeps normal page visits far below GitHub's unauthenticated API rate limit.
+/// Cached latest release: fresh for 2 minutes, and failed lookups are retried after 1 minute.
+/// The short cache makes a new GitHub release show on the website quickly while keeping
+/// page visits below GitHub's unauthenticated API rate limit.
 async fn github_latest_release(state: &AppState) -> Option<Value> {
-    const TTL: Duration = Duration::from_secs(600);
+    const TTL: Duration = Duration::from_secs(120);
     const RETRY: Duration = Duration::from_secs(60);
     {
         let cache = state.github_cache.lock().await;
@@ -1162,9 +1163,31 @@ fn file_updated_ms(meta: &std::fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-/// List app downloads: local builds first (so the website always offers the newest
-/// app built on this server), then GitHub release assets for any platform that has
-/// no local file. Android items sort first.
+/// Website download list: use the latest GitHub release asset for every platform the
+/// release has (its link downloads straight from GitHub), and local files in the
+/// downloads folder only for platforms the release is missing or when GitHub cannot
+/// be reached. Android items sort first.
+fn merge_download_items(local: Vec<Value>, remote: Vec<Value>) -> Vec<Value> {
+    let remote_kinds: Vec<String> = remote.iter().filter_map(|item| item["kind"].as_str().map(str::to_string)).collect();
+    let mut items = remote;
+    for item in local {
+        let kind = item["kind"].as_str().unwrap_or("other");
+        if !remote_kinds.iter().any(|k| k == kind) {
+            items.push(item);
+        }
+    }
+    items.sort_by_key(|item| match item["kind"].as_str() {
+        Some("android") => 0,
+        Some("windows") => 1,
+        _ => 2,
+    });
+    items
+}
+
+/// List app downloads for the website: the newest GitHub release first, so the site
+/// always offers the newest published build and downloads straight from GitHub. Local
+/// builds in the downloads folder are only a fallback when GitHub has no build or is
+/// offline. Android items sort first.
 pub async fn downloads(State(state): State<AppState>) -> Json<Value> {
     let mut local: Vec<Value> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&state.downloads_dir) {
@@ -1187,46 +1210,14 @@ pub async fn downloads(State(state): State<AppState>) -> Json<Value> {
         }
     }
     local.sort_by(|a, b| b["updated"].as_u64().cmp(&a["updated"].as_u64()));
-    let local_android = local.iter().any(|i| i["kind"].as_str() == Some("android"));
-    let local_windows = local.iter().any(|i| i["kind"].as_str() == Some("windows"));
-    // A GitHub release that is newer than the local build wins, so the website and the
-    // in-app updater never stay on an old local APK after a GitHub-only release.
-    let mut remote_android_wins = false;
-    if local_android && !state.github_repo.is_empty() {
-        if let (Some(local_build), Some(remote_build)) = (local_android_build(&state), github_android_build(&state).await) {
-            if version_is_newer(&remote_build.version, &local_build.version) {
-                local.retain(|item| item["kind"].as_str() != Some("android"));
-                remote_android_wins = true;
-            }
-        }
-    }
-    let keep_remote_android = remote_android_wins || !local_android;
 
     let mut remote: Vec<Value> = Vec::new();
     if !state.github_repo.is_empty() {
         if let Some(release) = github_latest_release(&state).await {
-            for mut item in github_release_items(&release) {
-                match item["kind"].as_str() {
-                    Some("android") if !keep_remote_android => continue,
-                    Some("windows") if local_windows => continue,
-                    _ => {}
-                }
-                // Serve release files through this server so a phone only needs to reach Keystone.
-                if let Some(name) = item["name"].as_str() {
-                    item["url"] = json!(format!("/downloads/github/{}", name.replace(' ', "%20")));
-                }
-                remote.push(item);
-            }
+            remote = github_release_items(&release);
         }
     }
-    let mut items = local;
-    items.extend(remote);
-    // Android first. The sort is stable, so local builds stay ahead of remote builds of the same kind.
-    items.sort_by_key(|item| match item["kind"].as_str() {
-        Some("android") => 0,
-        Some("windows") => 1,
-        _ => 2,
-    });
+    let items = merge_download_items(local, remote);
 
     let releases_url = match std::env::var("KEYSTONE_RELEASES_URL") {
         Ok(url) if !url.trim().is_empty() => url,
@@ -2130,5 +2121,31 @@ mod android_update_choice_tests {
         assert_eq!(newer_android(None, remote()).unwrap().version, "0.1.11");
         assert_eq!(newer_android(local(), None).unwrap().version, "0.1.10");
         assert!(newer_android(None, None).is_none());
+    }
+
+    #[test]
+    fn website_downloads_use_the_github_release_first() {
+        let remote = vec![json!({
+            "kind": "android",
+            "name": "Keystone-android.apk",
+            "url": "https://github.com/victorfaiers/keystone/releases/download/v0.2.0/Keystone-android.apk"
+        })];
+        let local = vec![
+            json!({ "kind": "android", "name": "Keystone-0.1.0-android.apk", "url": "/downloads/Keystone-0.1.0-android.apk" }),
+            json!({ "kind": "windows", "name": "Keystone-0.1.0-windows-setup.exe", "url": "/downloads/Keystone-0.1.0-windows-setup.exe" }),
+        ];
+        let items = merge_download_items(local, remote);
+        // The GitHub release APK wins over a local APK, with its direct GitHub link.
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["url"], "https://github.com/victorfaiers/keystone/releases/download/v0.2.0/Keystone-android.apk");
+        // A platform the release has no file for still falls back to the local file.
+        assert_eq!(items[1]["url"], "/downloads/Keystone-0.1.0-windows-setup.exe");
+        // Offline (no release): local files are listed as before.
+        let offline = merge_download_items(
+            vec![json!({ "kind": "android", "name": "Keystone-0.1.0-android.apk", "url": "/downloads/Keystone-0.1.0-android.apk" })],
+            Vec::new(),
+        );
+        assert_eq!(offline.len(), 1);
+        assert_eq!(offline[0]["url"], "/downloads/Keystone-0.1.0-android.apk");
     }
 }

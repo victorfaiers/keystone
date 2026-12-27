@@ -41,7 +41,7 @@ export function renderMoreMenu(app: App): string {
           <button type="button" class="btn btn-ghost btn-sm" data-action="account-signout">${icon('log-out')} Sign out</button>
         </div>` : `<div class="sheet-account sheet-guest">
           <span class="sheet-avatar">${icon('user-round')}</span>
-          <div><strong>On this device</strong><small>Sign in to sync across devices.</small></div>
+          <div><strong>On this device</strong><small>Sign in to keep your work on every device.</small></div>
         </div>`}
         ${groups.map((g) => `<section class="sheet-group">
           <h3>${esc(g)}</h3>
@@ -56,7 +56,7 @@ export function renderMoreMenu(app: App): string {
         <section class="sheet-group">
           <h3>App</h3>
           <div class="sheet-list">
-            <button type="button" class="sheet-item" data-action="open-sync"><span class="sheet-item-icon">${icon('folder-sync')}</span><span class="sheet-item-text"><strong>Account &amp; sync</strong><small>${app.ui.account ? `Signed in as ${esc(app.ui.account.user.email)}` : 'Sign in, sync or restore a backup'}</small></span>${icon('chevron-right')}</button>
+            <button type="button" class="sheet-item" data-action="open-sync"><span class="sheet-item-icon">${icon('user-round')}</span><span class="sheet-item-text"><strong>Account</strong><small>${app.ui.account ? `Signed in as ${esc(app.ui.account.user.email)}` : 'Sign in, create an account or restore a backup'}</small></span>${icon('chevron-right')}</button>
             <button type="button" class="sheet-item" data-action="open-settings"><span class="sheet-item-icon">${icon('settings')}</span><span class="sheet-item-text"><strong>Settings</strong><small>Theme, exam boards, AI and data</small></span>${icon('chevron-right')}</button>
             <button type="button" class="sheet-item" data-action="open-help" data-topic="start"><span class="sheet-item-icon">${icon('circle-help')}</span><span class="sheet-item-text"><strong>Help</strong><small>How Keystone works</small></span>${icon('chevron-right')}</button>
             <button type="button" class="sheet-item" data-action="open-palette"><span class="sheet-item-icon">${icon('search')}</span><span class="sheet-item-text"><strong>Search</strong><small>Jump to a page or subject</small></span><kbd>Ctrl K</kbd></button>

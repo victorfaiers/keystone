@@ -5,7 +5,7 @@
 
 import type { App } from './app';
 import { openAiCards, sendTutorMessage } from './actions';
-import { apiFetch, clearAuthToken, clearDeviceWorkspace, clearNativeStorage, command, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta } from './core';
+import { apiFetch, clearAuthToken, clearDeviceWorkspace, clearNativeStorage, command, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta, setGuestMode } from './core';
 import { activeDecks, activeNotes, subjectIds } from './derive';
 import { KNOWLEDGE } from './data/ko';
 import { PAPER_QUESTIONS } from './data/papers';
@@ -2007,6 +2007,7 @@ async function signOut(app: App): Promise<void> {
     // Offline or server unreachable: sign out locally anyway.
   }
   clearAuthToken();
+  setGuestMode(false);
   const optedOut = app.ui.account?.settings.cloud_sync === false;
   app.ui.account = null;
   app.ui.modal = null;
@@ -2024,6 +2025,7 @@ async function signOut(app: App): Promise<void> {
   saveCloudMeta({ ...before, serverUrl: before.serverUrl || '', connected: false, code: accountCode, cursor: 0, sessionToken: '' });
   app.ui.cloudStatus = 'offline';
   app.ui.cloudMessage = '';
+  app.ui.authGate = true;
   app.refreshSyncPillDom();
   app.toast(
     optedOut

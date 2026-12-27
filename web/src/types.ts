@@ -321,9 +321,9 @@ export interface ServerInfo {
   ai_base_url: string;
   ai_model: string;
   sync: string;
-  /** True when KEYSTONE_ADMIN_TOKEN is set, so Settings shows the Server admin card with a token field. */
+  /** Server setting, kept for diagnostics. Normal users do not see admin controls. */
   admin_update?: boolean;
-  /** True when KEYSTONE_ADMIN_EMAIL is set. That signed-in account can use Server admin without a token. */
+  /** Server setting, kept for diagnostics. Normal users do not see admin controls. */
   admin_account?: boolean;
   time: string;
 }

@@ -165,7 +165,7 @@ It should return JSON with `"status":"ok"` and the version number.
 3. On your PC, phone or tablet on the same Wi-Fi/LAN, open:
    `http://192.168.1.118:3001`
 4. In the Windows and Android apps, enter `http://192.168.1.118:3001` in
-   **Account & sync**. The Android app uses this address by default.
+   **Account**. The Android app uses this address by default.
 
 Keep this server inside the house. Do not forward port 3001 on your router to
 the internet. If you need access from outside, use a VPN such as Tailscale or

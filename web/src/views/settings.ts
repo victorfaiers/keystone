@@ -109,7 +109,7 @@ function profilePanel(app: App): string {
     </form>
     <div class="settings-shortcuts">
       <button type="button" class="btn btn-secondary" data-action="open-help" data-topic="start">${icon('circle-help')} Open help</button>
-      <button type="button" class="btn btn-secondary" data-action="open-sync">${icon('cloud')} Open account &amp; sync</button>
+      <button type="button" class="btn btn-secondary" data-action="open-sync">${icon('user-round')} Open account</button>
       <button type="button" class="btn btn-secondary" data-action="open-vault">${icon('folder-sync')} Open Obsidian vault</button>
     </div>
   </div>`;
@@ -162,6 +162,7 @@ function timetablePanel(app: App): string {
 }
 
 function aiPanel(app: App): string {
+  const accountIsAdmin = Boolean(app.ui.account?.is_admin);
   const server = app.serverInfo;
   const ready = Boolean(server?.ai_configured);
   const test = app.ui.aiTest;
@@ -177,10 +178,10 @@ function aiPanel(app: App): string {
       <span class="chat-status-dot ${ready ? 'is-online' : ''}"></span>
       <div>
         <strong>${ready ? 'AI is ready to use' : online ? 'AI is not set up on the server yet' : 'Offline — AI works again when you reconnect'}</strong>
-        <span>${ready ? `Provided by ${esc(provider)}${model ? ` · model ${esc(model)}` : ''}. Everyone who uses this server gets it automatically.` : 'The server owner adds an ai.config.json file with the provider, URL and API key. All AI features then work for everyone. Without it, everything else still works.'}</span>
+        <span>${ready ? `Provided by ${esc(provider)}${model ? ` · model ${esc(model)}` : ''}. Everyone who uses this server gets it automatically.` : 'Ask the server owner to set up AI for this server. All AI features then work for everyone. Without it, everything else still works.'}</span>
       </div>
     </div>
-    ${test.message ? `<div class="ai-test-result ${test.ok === true ? 'is-ok' : test.ok === false ? 'is-error' : ''}">${icon(test.ok === true ? 'circle-check' : test.ok === false ? 'circle-alert' : 'loader-circle')} <span>${esc(test.message)}</span></div>` : ''}
+    ${accountIsAdmin ? `${test.message ? `<div class="ai-test-result ${test.ok === true ? 'is-ok' : test.ok === false ? 'is-error' : ''}">${icon(test.ok === true ? 'circle-check' : test.ok === false ? 'circle-alert' : 'loader-circle')} <span>${esc(test.message)}</span></div>` : ''}
     <div class="settings-block">
       <div class="settings-block-head"><h3>${icon('plug')} Test AI connection</h3><span>${ready ? `${esc(provider)}${model ? ` · ${esc(model)}` : ''}` : 'Waiting for the server owner'}</span></div>
       <p class="field-help">Sends one short message through the server to check that the provider answers. Your tutor, card generator and explanations use the same connection.</p>
@@ -196,8 +197,8 @@ function aiPanel(app: App): string {
   "model": "openai/gpt-4o-mini"
 }</pre>
       <p class="field-help">Works with Omniroute, OpenAI, OpenRouter, Groq, Google Gemini, DeepSeek, Mistral, xAI, Ollama or any OpenAI-compatible endpoint. Edits to the file apply without a restart. Everyone who signs in to this server gets AI automatically.</p>
-    </div>
-    <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> prompts include only what you type plus a short profile summary (year group, tiers and subjects), and they go through your Keystone server to the provider set in ai.config.json. Your notes, cards and keys are never used for training by Keystone.</span></div>
+    </div>` : ''}
+    <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> prompts include only what you type plus a short profile summary (year group, tiers and subjects), and they go through your Keystone server to the AI provider set up on this server. Your notes, cards and keys are never used for training by Keystone.</span></div>
   </div>`;
 }
 
@@ -210,21 +211,18 @@ function dataPanel(app: App): string {
   const online = isOnline();
   const backups = listLocalBackups();
   const shell = isTauri() ? 'This app' : 'This browser copy';
+  const admin = app.ui.serverAdmin;
+  const accountIsAdmin = Boolean(app.ui.account?.is_admin);
   const updatesText = mobile
     ? upd.available
       ? `Version ${upd.latestVersion} is ready. Press Update app to install it. Your work stays on this device.`
       : `Keystone checks for a newer app when it starts and when you return to it. You have v${app.version}.`
-    : `Every build bumps the version by +0.01 in GitHub. The server owner can pull the newest code from GitHub, rebuild and restart from Server admin below, or run <code>npm run update</code> on the server. Then reload this page.`;
-  const admin = app.ui.serverAdmin;
-  const accountIsAdmin = Boolean(app.ui.account?.is_admin);
-  const adminTokenOn = Boolean(server?.admin_update);
-  const adminOn = adminTokenOn || accountIsAdmin;
-  // Only show the "update is off" note when neither an admin token nor an admin account is set.
-  const adminAccountOff = Boolean(server) && !adminTokenOn && !server?.admin_account;
+    : accountIsAdmin
+      ? `Every build bumps the version by +0.01 in GitHub. Pull the newest code from GitHub, rebuild and restart from Server admin below, or run <code>npm run update</code> on the server. Then reload this page.`
+      : `Ask the server owner to update the server, then reload this page. You have Keystone v${app.version}.`;
   const adminEmail = app.ui.account?.user?.email || '';
   const adminSummary = serverAdminSummary(app);
   const adminLog = admin.status?.log_tail || '';
-  const adminTokenPlaceholder = admin.saved ? 'Saved on this device — enter a new token to replace it' : 'Token from the server .env file';
   const updatesError = mobile ? upd.error || (check.ok === false ? check.message : '') : '';
   const updatesOk = mobile ? (upd.available ? '' : upd.message && !upd.error ? upd.message : '') : '';
   return `<div class="settings-section">
@@ -271,8 +269,8 @@ function dataPanel(app: App): string {
       </div>
       <div class="data-card">
         <span class="data-icon">${icon('cloud')}</span>
-        <div><strong>Account &amp; sync</strong><p>Sign in or create an account, choose cloud sync, or move files offline.</p></div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="open-sync">${icon('cloud')} Open account &amp; sync</button>
+        <div><strong>Account</strong><p>Sign in or create an account, or keep your work on this device.</p></div>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="open-sync">${icon('user-round')} Open account</button>
       </div>
     </div>
     <div class="settings-block backup-block">
@@ -290,23 +288,18 @@ function dataPanel(app: App): string {
       <div><strong>${icon('triangle-alert')} Reset this device</strong><span>Erase the workspace stored in this browser and start setup again. Export first!</span></div>
       <button type="button" class="btn btn-danger btn-sm" data-action="ask-reset">${icon('trash-2')} Reset…</button>
     </div>
-    ${adminOn ? `<div class="settings-block server-admin-block">
-      <div class="settings-block-head"><h3>${icon('server')} Server admin</h3><span>${accountIsAdmin ? `Signed in as ${esc(adminEmail || 'server admin')}` : 'Beta server · update from GitHub'}</span></div>
-      ${accountIsAdmin ? `<p class="field-help">You are signed in as the server admin, so no token is needed. The server pulls the newest code from GitHub, backs up the database, rebuilds the website and server, then restarts by itself. This page reloads when the new version is ready.</p>` : `<p class="field-help">Sign in with the server admin account, or paste the admin token from <code>KEYSTONE_ADMIN_TOKEN</code> in the server's <code>.env</code> file. The server pulls the newest code from GitHub, backs up the database, rebuilds the website and server, then restarts by itself. This page reloads when the new version is ready. The token stays only on this device.</p>
-      <div class="field">
-        <label class="field-label" for="server-admin-token">Admin token</label>
-        <input class="input" id="server-admin-token" type="password" autocomplete="off" spellcheck="false" placeholder="${esc(adminTokenPlaceholder)}" />
-      </div>`}
+    ${accountIsAdmin ? `<div class="settings-block server-admin-block">
+      <div class="settings-block-head"><h3>${icon('server')} Server admin</h3><span>Signed in as ${esc(adminEmail || 'server admin')}</span></div>
+      <p class="field-help">You are signed in as the server admin. The server pulls the newest code from GitHub, backs up the database, rebuilds the website and server, then restarts by itself. This page reloads when the new version is ready.</p>
       <div class="head-actions" style="width:auto;margin-top:10px">
         <button type="button" class="btn btn-secondary btn-sm" data-action="server-admin-check" ${admin.loading || admin.updating ? 'disabled' : ''}>${icon(admin.loading ? 'loader-circle' : 'refresh-cw', admin.loading ? 'spin' : '')} ${admin.loading ? 'Checking…' : 'Check for updates'}</button>
         <button type="button" class="btn btn-primary btn-sm" data-action="server-update" ${admin.loading || admin.updating ? 'disabled' : ''}>${icon(admin.updating ? 'loader-circle' : 'upload', admin.updating ? 'spin' : '')} ${admin.updating ? 'Updating…' : 'Update server'}</button>
-        ${admin.saved ? `<button type="button" class="btn btn-ghost btn-sm" data-action="server-admin-forget" ${admin.updating ? 'disabled' : ''}>Forget token</button>` : ''}
       </div>
       ${adminSummary.text ? `<div class="ai-test-result ${adminSummary.tone === 'ok' ? 'is-ok' : adminSummary.tone === 'error' ? 'is-error' : ''}">${icon(adminSummary.tone === 'ok' ? 'circle-check' : adminSummary.tone === 'error' ? 'circle-alert' : 'info')} <span>${esc(adminSummary.text)}</span></div>` : ''}
       ${admin.message ? `<div class="ai-test-result ${admin.ok === true ? 'is-ok' : admin.ok === false ? 'is-error' : ''}">${icon(admin.ok === true ? 'circle-check' : admin.ok === false ? 'circle-alert' : 'info')} <span>${esc(admin.message)}</span></div>` : ''}
       ${adminLog ? `<pre class="ai-config-sample server-admin-log">${esc(adminLog)}</pre>` : ''}
-    </div>` : adminAccountOff ? `<div class="settings-note">${icon('terminal')} <span><strong>Server admin update is off:</strong> set <code>KEYSTONE_ADMIN_EMAIL</code> to the admin account's email, or add a long random <code>KEYSTONE_ADMIN_TOKEN</code>, in <code>.env</code> on the server and restart it. Then this page can pull the newest code from GitHub, rebuild and restart the server for you.</span></div>` : ''}
-    <div class="settings-note">${icon('terminal')} <span><strong>Updating a self-hosted copy:</strong> run <code>npm run update</code> (in Git Bash on Windows) on the server to pull the newest code from GitHub, rebuild the WASM engine, website, web app and server, and restart the server automatically. Version bumps are committed and pushed to GitHub, not made on the server. Run <code>npm test</code> to run the checks. Windows and Android packages rebuild with the Tauri scripts in <code>scripts/</code>; see <code>docs/RUNNING.md</code>.</span></div>
+    </div>
+    <div class="settings-note">${icon('terminal')} <span><strong>Updating a self-hosted copy:</strong> run <code>npm run update</code> (in Git Bash on Windows) on the server to pull the newest code from GitHub, rebuild the WASM engine, website, web app and server, and restart the server automatically. Version bumps are committed and pushed to GitHub, not made on the server. Run <code>npm test</code> to run the checks. Windows and Android packages rebuild with the Tauri scripts in <code>scripts/</code>; see <code>docs/RUNNING.md</code>.</span></div>` : ''}
   </div>`;
 }
 
@@ -315,7 +308,7 @@ function aboutPanel(app: App): string {
     { icon: 'brain-circuit', title: 'FSRS-inspired recall', text: 'Stability, difficulty and retrievability drive every interval, with learning steps, undo and interleaved Smart Mix.' },
     { icon: 'graduation-cap', title: 'GCSE + Cambridge Nationals', text: 'Every core tier and 40+ option subjects, including Cambridge National IT, Creative iMedia, Enterprise & Marketing, Health & Social Care, Sport Science and Engineering.' },
     { icon: 'notebook-tabs', title: 'Obsidian-ready notes', text: 'Markdown, frontmatter, wikilinks, backlinks, tags, outlines and two-way vault sync.' },
-    { icon: 'sparkles', title: 'AI tutor, ready for everyone', text: 'Tutor chat, answer explanations and flashcard generation through the AI provider set in the server ai.config.json.' },
+    { icon: 'sparkles', title: 'AI tutor, ready for everyone', text: 'Tutor chat, answer explanations and flashcard generation through the AI provider set up on your Keystone server.' },
     { icon: 'cloud', title: 'One account, every device', text: 'Sign in to sync automatically, opt out of server storage, keep a full backup, or move work offline by USB, Bluetooth or peer relay.' },
     { icon: 'list-checks', title: 'Tasks and focus', text: 'Subject-linked tasks, estimates, priorities, a daily plan and a built-in focus timer.' },
   ];

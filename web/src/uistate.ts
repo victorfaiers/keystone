@@ -208,10 +208,8 @@ export interface AppUpdateUi {
   lastCheckedAt: number | null;
 }
 
-/** Settings -> Data & updates -> Server admin (pull, rebuild and restart from the page). */
+/** Settings -> Data & updates -> Server admin (shown only to the signed-in server admin account). */
 export interface ServerAdminUi {
-  /** True when an admin token is saved on this device. */
-  saved: boolean;
   loading: boolean;
   updating: boolean;
   status: ServerUpdateStatus | null;
@@ -239,6 +237,8 @@ export type ModalKind =
 
 export interface UIState {
   route: Route;
+  /** First-screen sign in: shown until the account signs in or the user continues without an account. */
+  authGate: boolean;
   onboarding: OnboardingDraft | null;
   modal: ModalKind | null;
   settingsTab: 'profile' | 'ai' | 'timetable' | 'data' | 'about';
@@ -248,7 +248,7 @@ export interface UIState {
   p2p: P2PUi;
   cloudStatus: 'offline' | 'syncing' | 'synced' | 'error';
   cloudMessage: string;
-  /** Sign in / create account form inside Account & sync. */
+  /** Sign in / create account form inside Account and on the first-screen sign in. */
   authMode: 'login' | 'register';
   authError: string;
   aiTest: { loading: boolean; ok: boolean | null; message: string };

@@ -81,7 +81,7 @@ Run the server on a separate computer in the house and use it from every device:
 4. Allow the server port in the server computer's firewall (3000 by default; 3001
    in the example below). Other devices open `http://<server-ip>:<port>` (for example
    `http://192.168.1.118:3001`). Enter that
-   address in Account & sync in the Windows and Android apps. The Android app uses
+   address in Account in the Windows and Android apps. The Android app uses
    `http://192.168.1.118:3001` by default and accepts plain `http://` addresses on
    the home network.
 5. Update the server from **Settings → Data & updates → Server admin** (signed in
@@ -243,10 +243,11 @@ publish the Windows installer and Android APK.
    APK, and publishes them on the GitHub Releases page for that tag.
 2. **The download page updates itself:** `/api/downloads` asks GitHub for the latest
    release of `KEYSTONE_GITHUB_REPO` (default `victorfaiers/keystone`) and lists its
-   Android and Windows files. The welcome page cards always link to the newest
-   release, so no file copies are needed after a release. The server caches this
-   answer for 10 minutes (failed lookups retry after 1 minute) to stay well below
-   GitHub's API rate limit.
+   Android and Windows files. The welcome page cards link straight to those GitHub
+   release files (downloads come from GitHub, not from a local copy), and local
+   files in `downloads/` are only a fallback. No file copies are needed after a
+   release. The server caches this answer for 2 minutes (failed lookups retry after
+   1 minute) to stay well below GitHub's API rate limit.
 3. **Optional:** add `KEYSTONE_KEYSTORE_BASE64`, `KEYSTONE_KEYSTORE_PASSWORD` and
    `KEYSTONE_KEY_PASSWORD` repository secrets to sign APKs with your own key; without
    them the workflow signs with a temporary key. Set `KEYSTONE_GITHUB_TOKEN` for a
@@ -339,7 +340,7 @@ when a server binary exists. Install Playwright with
 | `The website and web app are not built yet` | Run `npm run setup` |
 | Server did not answer after update | Read `.keystone-data/server.log`, then run `npm start` |
 | AI says it is not set up | Add `ai.config.json` with `api_key` and `base_url` (see section 3), or set `OMNIROUTE_API_KEY` in `.env`. The server prints a warning if the file is not valid JSON |
-| Sync says cloud sync is off | The account turned off **Store my work on this server**. Turn it on again in **Account & sync** |
+| Sync says cloud sync is off | The account turned off **Store my work on this server**. Turn it on again in **Account** |
 | Forgot a password | On the server run `npm run set-password -- --email <email>` and type a new password with at least 8 characters. The server keeps running and all old sessions of the account are signed out |
 | Bad account data after an update | Restore the server database from `.keystone-data/backups/` with `npm run restore -- --from <file>` (stop the server first) |
 | Version did not change | Run `node scripts/version.mjs --show`; local builds bump only when `KEYSTONE_SKIP_VERSION_BUMP` is not `1`. Server updates take the version from the GitHub commit |
@@ -368,6 +369,6 @@ Every account, session and synced workspace lives in one SQLite file:
   `--force` only after you have stopped the server yourself.
 - **Reset a password:** on the server run `npm run set-password -- --email <email>`. Type a new password with at least 8 characters when asked (it is not shown on a Unix terminal, and you type it twice), or pass it with `--password <password>` (this stays in the shell history). The server keeps running. All old sessions of the account are signed out.
 - **Users' own backups:** each user can download one JSON file with their workspace,
-  sync records, calendar and revision plan from **Account & sync → Download my
+  sync records, calendar and revision plan from **Account → Download my
   backup**, and restore it on any device. If they are signed in with cloud sync on,
   restoring also replaces their account copy on the server.

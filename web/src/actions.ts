@@ -1,8 +1,8 @@
 import type { App } from './app';
 import {
   P2PClient, STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, clearDeviceWorkspace, clearNativeStorage,
-  clearServerAdminToken, command, createLocalBackup, defaultMobileServer, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
-  getCloudMeta, getServerAdminToken, installAndroidUpdate, isAiConfigured, isNewerVersion, isOnline, saveServerAdminToken, startServerUpdate,
+  command, createLocalBackup, defaultMobileServer, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
+  getCloudMeta, installAndroidUpdate, isAiConfigured, isNewerVersion, isOnline, setGuestMode, startServerUpdate,
   isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards, replaceEngineFromJson, replaceWorkspaceFromRecords,
   restoreLocalBackup, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
 } from './core';
@@ -497,6 +497,17 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         app.ui.authError = '';
         app.render();
         break;
+      case 'auth-gate-skip':
+        setGuestMode(true);
+        app.ui.authGate = false;
+        app.ui.authError = '';
+        setAuthDraft(null);
+        if (!app.ws.profile && !app.ui.onboarding) {
+          app.ui.onboarding = profileToDraft(null, false);
+          app.focusAfter = '#ob-name';
+        }
+        app.render();
+        break;
       case 'account-backup':
         downloadFullBackup(app);
         break;
@@ -565,18 +576,6 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         break;
       case 'server-update':
         await startServerAdminUpdate(app);
-        break;
-      case 'server-admin-forget':
-        clearServerAdminToken();
-        app.ui.serverAdmin = {
-          saved: false,
-          loading: false,
-          updating: false,
-          status: null,
-          message: 'Admin token removed from this device.',
-          ok: true,
-        };
-        app.render();
         break;
       case 'open-app-update':
         app.ui.modal = 'app-update';
@@ -1188,7 +1187,7 @@ async function submitAiCards(app: App, form: HTMLFormElement): Promise<void> {
     return;
   }
   if (!isAiConfigured(app.serverInfo)) {
-    d.error = 'AI is not set up on this server yet. Ask the server owner to add ai.config.json.';
+    d.error = 'AI is not set up on this server yet. Ask the server owner to set it up.';
     app.render();
     return;
   }
@@ -1331,7 +1330,7 @@ async function explainStudy(app: App): Promise<void> {
   const card = s.queue[s.index];
   if (!card) return;
   if (!isAiConfigured(app.serverInfo)) {
-    s.ai = { loading: false, text: '', error: 'AI is not set up on this server yet. Ask the server owner to add ai.config.json, then try again.' };
+    s.ai = { loading: false, text: '', error: 'AI is not set up on this server yet. Ask the server owner to set it up, then try again.' };
     app.render();
     return;
   }
@@ -1762,6 +1761,8 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
     const data = await accountAuth(mode, mode === 'register' ? { name, email, password } : { email, password });
     setAuthDraft(null);
     app.ui.authError = '';
+    setGuestMode(false);
+    app.ui.authGate = false;
     const outcome = await app.applyAccountSession(data);
     if (outcome === 'needs-sync') {
       await app.syncCloud(false);
@@ -1770,6 +1771,14 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
       app.toast('Signed in. Cloud sync is off for this account, so your work stays on this device.', 'info');
     } else if (outcome === 'adopted') {
       app.toast(`Signed in as ${data.user.email}.`, 'success');
+    }
+    // Signing in from onboarding with an account that already has a profile opens the desk.
+    if (app.ws.profile && app.ui.onboarding && !app.ui.onboarding.editing) {
+      app.ui.onboarding = null;
+      app.ui.modal = null;
+      app.ui.route = 'home';
+      try { history.replaceState(null, '', '#/home'); } catch { /* ignore */ }
+      app.ensureNoteDraft(null, true);
     }
     app.ui.syncTab = 'account';
     app.render();
@@ -2190,7 +2199,7 @@ export async function checkAppUpdate(app: App, options: { manual?: boolean } = {
 /** Background check when the app starts or returns to the foreground (at most every 30 minutes). */
 export async function maybeAutoCheckAppUpdate(app: App): Promise<void> {
   if (!isMobileShell() || !isOnline()) return;
-  if (!app.ui || !app.ws.profile || app.ui.onboarding) return;
+  if (!app.ui || !app.ws.profile || app.ui.onboarding || app.ui.authGate) return;
   if (app.ui.appUpdate.checking || app.ui.appUpdate.installing) return;
   let last = 0;
   try { last = Number(localStorage.getItem(UPDATE_CHECKED_KEY) || 0); } catch { /* ignore */ }
@@ -2266,13 +2275,13 @@ async function checkUpdates(app: App): Promise<void> {
       ok: true,
       message: aligned
         ? `You are running Keystone v${app.version} and the server is healthy. You are up to date.`
-                  : `The app is running v${app.version} but the server reports v${info.version}. The server owner can update it in Settings → Data & updates → Server admin. Reload this page after the server restarts.`,
+                  : `The app is running v${app.version} but the server reports v${info.version}. Ask the server owner to update the server, then reload this page.`,
     };
   } else {
     app.ui.updateCheck = {
       loading: false,
       ok: false,
-      message: 'Could not reach /api/health. The server may be stopped, or this is a static build. Pull the latest code and restart keystone serve.',
+      message: 'Could not reach /api/health. The server may be stopped, or this is a static build. Try again in a moment.',
     };
   }
   app.render();
@@ -2280,29 +2289,16 @@ async function checkUpdates(app: App): Promise<void> {
 
 // ----------------------------- admin server update -----------------------------
 
-/** Read the token typed in the Server admin card (saving it), or the saved one. */
-function readServerAdminToken(app: App): string {
-  const input = document.getElementById('server-admin-token') as HTMLInputElement | null;
-  const typed = input?.value.trim() || '';
-  if (typed) {
-    saveServerAdminToken(typed);
-    app.ui.serverAdmin.saved = true;
-    return typed;
-  }
-  return getServerAdminToken();
-}
-
-/** True when Server admin can call the server: a token is entered or saved, or the admin account is signed in. */
-function serverAdminReady(app: App, token: string): boolean {
-  return Boolean(token || app.ui.account?.is_admin);
+/** True when Server admin can call the server: only the signed-in server admin account. */
+function serverAdminReady(app: App): boolean {
+  return Boolean(app.ui.account?.is_admin);
 }
 
 /** Compare the server checkout with GitHub and show the result. */
 async function checkServerAdmin(app: App): Promise<void> {
-  const token = readServerAdminToken(app);
   const admin = app.ui.serverAdmin;
-  if (!serverAdminReady(app, token)) {
-    admin.message = 'Sign in as the server admin account, or enter the admin token from the server .env file.';
+  if (!serverAdminReady(app)) {
+    admin.message = 'Sign in as the server admin account to update the server.';
     admin.ok = false;
     if (app.ui.modal === 'settings') app.render();
     return;
@@ -2312,7 +2308,7 @@ async function checkServerAdmin(app: App): Promise<void> {
   admin.ok = null;
   if (app.ui.modal === 'settings') app.render();
   try {
-    const status = await fetchServerUpdateStatus(token);
+    const status = await fetchServerUpdateStatus();
     admin.status = status;
     admin.loading = false;
     admin.ok = true;
@@ -2327,10 +2323,9 @@ async function checkServerAdmin(app: App): Promise<void> {
 
 /** Start the server update, then wait for the server to restart on a new version. */
 async function startServerAdminUpdate(app: App): Promise<void> {
-  const token = readServerAdminToken(app);
   const admin = app.ui.serverAdmin;
-  if (!serverAdminReady(app, token)) {
-    admin.message = 'Sign in as the server admin account, or enter the admin token from the server .env file.';
+  if (!serverAdminReady(app)) {
+    admin.message = 'Sign in as the server admin account to update the server.';
     admin.ok = false;
     if (app.ui.modal === 'settings') app.render();
     return;
@@ -2343,7 +2338,7 @@ async function startServerAdminUpdate(app: App): Promise<void> {
   if (app.ui.modal === 'settings') app.render();
   let started = false;
   try {
-    const reply = await startServerUpdate(token);
+    const reply = await startServerUpdate();
     started = reply.started;
     admin.loading = false;
     admin.message = reply.message || (started ? 'The server is updating…' : 'The server is already up to date.');
@@ -2359,10 +2354,10 @@ async function startServerAdminUpdate(app: App): Promise<void> {
   if (!started) return;
   admin.updating = true;
   const oldVersion = app.serverInfo?.version || app.version;
-  await pollServerAdminUpdate(app, token, oldVersion);
+  await pollServerAdminUpdate(app, oldVersion);
 }
 
-async function pollServerAdminUpdate(app: App, token: string, oldVersion: string): Promise<void> {
+async function pollServerAdminUpdate(app: App, oldVersion: string): Promise<void> {
   const admin = app.ui.serverAdmin;
   let downSeen = false;
   let sameUpPolls = 0;
@@ -2390,7 +2385,7 @@ async function pollServerAdminUpdate(app: App, token: string, oldVersion: string
     if (downSeen) {
       sameUpPolls += 1;
       try {
-        admin.status = await fetchServerUpdateStatus(token);
+        admin.status = await fetchServerUpdateStatus();
       } catch { /* keep the previous status */ }
       if (sameUpPolls >= 3) {
         admin.updating = false;
@@ -2406,7 +2401,7 @@ async function pollServerAdminUpdate(app: App, token: string, oldVersion: string
       let ended = false;
       if (i % 2 === 1) {
         try {
-          const status = await fetchServerUpdateStatus(token);
+          const status = await fetchServerUpdateStatus();
           admin.status = status;
           if (!status.updating) ended = true;
         } catch { /* ignore */ }
@@ -2821,6 +2816,9 @@ export function handleKeydown(app: App, event: KeyboardEvent): void {
   const lower = key.toLowerCase();
   const mod = event.ctrlKey || event.metaKey;
   const target = event.target as HTMLElement | null;
+
+  // The first-screen sign in has no shortcuts; normal typing and Tab work as usual.
+  if (app.ui.authGate) return;
 
   // Keep keyboard focus inside an open dialog, overlay or the onboarding wizard.
   if (key === 'Tab') {

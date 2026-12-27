@@ -55,8 +55,8 @@ function stepOne(app: App): string {
     ${d.error ? `<p class="form-error" role="alert">${icon('circle-alert')} ${esc(d.error)}</p>` : ''}
     ${d.editing ? '' : `<div class="ob-sync-alt">
       <span class="ob-sync-icon">${icon('cloud')}</span>
-      <div><strong>Already use Keystone on another device?</strong><small>Sign in with your account and this device will fill itself with your subjects, cards and notes.</small></div>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="ob-sync">${icon('refresh-cw')} Sync instead</button>
+      <div><strong>Already have an account?</strong><small>Sign in and this device will fill itself with your subjects, cards and notes.</small></div>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="ob-sync">${icon('log-in')} Sign in</button>
     </div>`}
   </div>`;
 }

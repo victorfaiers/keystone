@@ -1,7 +1,7 @@
 import {
-  P2PClient, STORAGE, accountRestoreCloud, apiFetch, clearDeviceWorkspace, clearNativeStorage, command, ensureDailyLocalBackup, fetchServerInfo,
-  getCloudMeta, hasServerAdminToken, initCore, isAbortError, isAiConfigured, isNewerVersion, isOnline, isWorkspaceUntouched, markWorkspaceTouched,
-  replaceWorkspaceFromRecords, resolveServerBase, saveAuthToken, saveCloudMeta, setConnectivity, stateJson, syncTransport, workspaceIdFor,
+  P2PClient, STORAGE, accountRestoreCloud, apiFetch, checkSignedIn, clearDeviceWorkspace, clearNativeStorage, command, ensureDailyLocalBackup, fetchServerInfo,
+  getCloudMeta, hasAuthToken, initCore, isAbortError, isAiConfigured, isGuestMode, isNewerVersion, isOnline, isWorkspaceUntouched, markWorkspaceTouched,
+  replaceWorkspaceFromRecords, resolveServerBase, saveAuthToken, saveCloudMeta, setConnectivity, setGuestMode, stateJson, syncTransport, workspaceIdFor,
 } from './core';
 import { clearPendingRestore, loadPendingRestore } from './backup';
 import { invalidateDocs, setDocListener } from './syncDocs';
@@ -34,7 +34,7 @@ import { renderStudyHub } from './views/studyHub';
 import { renderOnboarding } from './views/onboarding';
 import { renderPalette } from './views/palette';
 import { renderStudyOverlay } from './views/study';
-import { renderSyncModal, renderVaultModal } from './views/sync';
+import { renderAuthGate, renderSyncModal, renderVaultModal } from './views/sync';
 import { renderSettingsModal } from './views/settings';
 import {
   renderAiCardsModal, renderCardModal, renderConfirmReset, renderDeckModal, renderImportModal,
@@ -103,7 +103,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.23';
+  version = '0.1.24';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -153,11 +153,36 @@ export class App {
       }
     }
     app.refreshAnalytics();
-    if (!app.ws.profile) {
-      app.ui.onboarding = profileToDraft(null, false);
-      app.focusAfter = '#ob-name';
-    } else {
-      app.ensureNoteDraft();
+    // The website's “Continue without an account” link opens the app with ?guest=1.
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('guest') === '1') {
+        setGuestMode(true);
+        params.delete('guest');
+        const query = params.toString();
+        history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
+      }
+    } catch {
+      /* ignore */
+    }
+    // Sign in first by default. A saved session opens the desk straight away; otherwise
+    // the first screen asks the student to sign in or continue without an account.
+    if (!isGuestMode()) {
+      const meta = getCloudMeta();
+      const hasHint = Boolean(meta.code || meta.connected || meta.sessionToken) || hasAuthToken();
+      if (!hasHint) {
+        const existing = isOnline() ? await checkSignedIn() : null;
+        if (existing) await app.applyAccountSession(existing);
+      }
+      if (!app.ui.account) app.ui.authGate = true;
+    }
+    if (!app.ui.authGate) {
+      if (!app.ws.profile) {
+        app.ui.onboarding = profileToDraft(null, false);
+        app.focusAfter = '#ob-name';
+      } else {
+        app.ensureNoteDraft();
+      }
     }
     app.bindEvents();
     app.render();
@@ -183,12 +208,12 @@ export class App {
     this.ticker = window.setInterval(() => this.focusTick(), 1000);
     // Start pending sync work at once; it is asynchronous and never blocks the screen.
     const firstMeta = getCloudMeta();
-    if (firstMeta.connected && firstMeta.code && this.ws.profile && !this.ui.onboarding) {
+    if (firstMeta.connected && firstMeta.code && this.ws.profile && !this.ui.onboarding && !this.ui.authGate) {
       void this.syncCloud(false);
     }
     // Vault sync and the Android update check start now, not after the server answers: on a phone
     // away from the Keystone server those requests can take seconds to fail.
-    if (this.ws.profile) {
+    if (this.ws.profile && !this.ui.authGate) {
       if (this.takeVaultQueryFlag()) {
         // Opened from “Open in a new tab to connect”: restore the remembered folder first, then show the panel.
         void this.autoVaultSync('boot').finally(() => {
@@ -300,6 +325,7 @@ export class App {
     }
     return {
       route,
+      authGate: false,
       onboarding: null,
       modal: null,
       settingsTab: 'profile',
@@ -377,7 +403,7 @@ export class App {
         dismissedVersion: (() => { try { return localStorage.getItem('keystone.update.dismissed') || ''; } catch { return ''; } })(),
         lastCheckedAt: null,
       },
-      serverAdmin: { saved: hasServerAdminToken(), loading: false, updating: false, status: null, message: '', ok: null },
+      serverAdmin: { loading: false, updating: false, status: null, message: '', ok: null },
       importErrorSettings: '',
       noteLinks: null,
       handoffMessage: '',
@@ -484,6 +510,14 @@ export class App {
   // ----------------------------- rendering -----------------------------
 
   render(): void {
+    if (this.ui.authGate && !this.ui.account) {
+      this.root.innerHTML = `${renderAuthGate(this)}<div class="toasts" id="toast-root">${this.toastItemsHtml()}</div>`;
+      mountIcons();
+      this.applyFocusAfter();
+      this.lastRoute = null;
+      this.overlayWasOpen = true;
+      return;
+    }
     const oldMain = document.querySelector('#main-scroll') as HTMLElement | null;
     const scrollTop = oldMain?.scrollTop ?? 0;
     const sameRoute = this.lastRoute === this.ui.route && !this.ui.onboarding;
@@ -492,7 +526,7 @@ export class App {
     const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
       ? [active.selectionStart, active.selectionEnd] as const
       : null;
-    const overlayOpen = Boolean(this.ui.modal || this.ui.study || this.ui.onboarding);
+    const overlayOpen = Boolean(this.ui.modal || this.ui.study || this.ui.onboarding || this.ui.authGate);
     const openedNow = overlayOpen && !this.overlayWasOpen;
     if (openedNow && active && active !== document.body) this.focusReturnSelector = focusSelectorFor(active);
     this.overlayWasOpen = overlayOpen;
@@ -658,8 +692,8 @@ export class App {
     const cloudOn = Boolean(account?.settings.cloud_sync);
     let tone = 'offline';
     let iconName = 'cloud-off';
-    let title = 'Local only';
-    let sub = 'Sign in to sync';
+    let title = 'On this device';
+    let sub = 'Sign in';
     if (this.ui.p2p.active && this.ui.p2p.status === 'synced') {
       tone = 'peer';
       iconName = 'shield-check';
@@ -685,7 +719,7 @@ export class App {
         tone = 'error';
         iconName = 'circle-alert';
         title = 'Sync needs attention';
-        sub = 'Open account & sync';
+        sub = 'Open account';
       } else if (this.ui.cloudStatus === 'synced') {
         tone = 'synced';
         iconName = 'cloud-upload';
@@ -701,7 +735,7 @@ export class App {
       tone = 'offline';
       iconName = 'cloud-off';
       title = 'Cloud sync paused';
-      sub = 'Open account & sync';
+      sub = 'Open account';
     }
     return `<span class="sync-pill-icon tone-${tone}">${icon(iconName, tone === 'syncing' ? 'spin' : '')}</span><span class="sync-pill-text"><strong>${esc(title)}</strong><small>${esc(sub)}</small></span><span class="sync-pill-dot tone-${tone}"></span>`;
   }
@@ -824,7 +858,7 @@ export class App {
       window.clearTimeout(this.snapshotTimer);
       this.snapshotTimer = null;
     }
-    if (!this.ws?.profile || !this.ui || this.ui.onboarding || this.ui.modal || this.ui.study || this.ui.cover || this.ui.p2p?.active) return;
+    if (!this.ws?.profile || !this.ui || this.ui.authGate || this.ui.onboarding || this.ui.modal || this.ui.study || this.ui.cover || this.ui.p2p?.active) return;
     try {
       const html = this.root.innerHTML;
       if (html && html.length < 520000) localStorage.setItem(STORAGE.snapshot, html);
@@ -1239,7 +1273,7 @@ export class App {
 
   /** Quiet two-way vault sync when Keystone opens or the tab becomes visible again. */
   async autoVaultSync(reason: 'boot' | 'focus'): Promise<void> {
-    if (!this.ws.profile || this.ui.onboarding || this.ui.study || this.vaultAutoBusy) return;
+    if (!this.ws.profile || this.ui.authGate || this.ui.onboarding || this.ui.study || this.vaultAutoBusy) return;
     const now = Date.now();
     if (reason === 'focus' && now - this.vaultAutoAt < 3000) return;
     const native = isTauri() && !isMobileShell();
@@ -1385,7 +1419,10 @@ export class App {
       if (!res.ok) return;
       const data = (await res.json()) as Partial<AccountPayload> & { authenticated?: boolean };
       if (data.token) saveAuthToken(data.token);
-      if (!data.authenticated || !data.user || !data.code) return;
+      if (!data.authenticated || !data.user || !data.code) {
+        this.showGateIfSignedOut();
+        return;
+      }
       const outcome = await this.applyAccountSession(data as AccountPayload);
       if (this.ui) {
         if (!this.isTyping()) this.render();
@@ -1395,6 +1432,16 @@ export class App {
     } catch {
       // Local-only shell or offline: Keystone keeps working on this device.
     }
+  }
+
+  /** Show the first-screen sign in when the saved session has ended and this device is not in guest mode. */
+  private showGateIfSignedOut(): void {
+    if (this.ui.account || isGuestMode() || !isOnline() || this.ui.authGate) return;
+    this.ui.authGate = true;
+    this.ui.onboarding = null;
+    this.ui.modal = null;
+    this.ui.syncTab = 'account';
+    if (!this.isTyping()) this.render();
   }
 
   /**
@@ -1575,7 +1622,7 @@ export class App {
         throw new Error('You are offline. The AI tutor needs a connection — notes, cards, Smart Mix and tasks still work.');
       }
       if (!isAiConfigured(this.serverInfo)) {
-        throw new Error('AI is not set up on this server yet. Ask the server owner to add ai.config.json.');
+        throw new Error('AI is not set up on this server yet. Ask the server owner to set it up.');
       }
       const subject = tutor.subjectId ? subjectInfo(this.catalog, tutor.subjectId) : null;
       const history: ChatMsg[] = tutor.messages.filter((m) => !m.error && !m.streaming && m.role !== 'system').slice(-20);

@@ -34,7 +34,7 @@ if [ -z "${KEYSTONE_MOBILE_SERVER_URL:-}" ] && [ -f "$ROOT/web/src/serverConfig.
   KEYSTONE_MOBILE_SERVER_URL="$(sed -n "s/^export const DEFAULT_SERVER_URL = '\\([^']*\\)';.*/\\1/p" "$ROOT/web/src/serverConfig.ts" | head -n 1)"
 fi
 export KEYSTONE_MOBILE_SERVER_URL="${KEYSTONE_MOBILE_SERVER_URL:-}"
-echo "== App server compiled into the Android app: ${KEYSTONE_MOBILE_SERVER_URL:-not set (enter it in Account & sync)} =="
+echo "== App server compiled into the Android app: ${KEYSTONE_MOBILE_SERVER_URL:-not set (enter it in Account)} =="
 
 if [ "${KEYSTONE_SKIP_VERSION_BUMP:-0}" != "1" ]; then
   echo "== Bumping the version (+0.01) =="
@@ -130,5 +130,5 @@ echo "Signed APK copied to downloads/Keystone-android.apk (v$VERSION)"
 echo
 echo "APK files are in apps/keystone-app/src-tauri/gen/android/app/build/outputs/apk/"
 echo "Note: on Android the app works offline out of the box with every page and study file bundled."
-echo "To sync your timetable, calendar, revision plan and practice data, open Account & sync in the"
+echo "To sync your timetable, calendar, revision plan and practice data, open Account in the"
 echo "app, enter your Keystone server address and sign in. AI features need that server too."

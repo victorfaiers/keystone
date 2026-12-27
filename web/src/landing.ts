@@ -106,7 +106,7 @@ function webCard(recommended: boolean): string {
     <p class="dl-file">keystone · on this website</p>
     <p class="dl-meta">Works on school PCs, Windows, Mac, iPad and Android browsers</p>
     <a class="dl-btn" href="/app/">Open the web app ${ICON.arrow}</a>
-    <p class="dl-help">Sign in once and your work follows you. You can install it from the browser menu too.</p>
+    <p class="dl-help">Sign in once and your work follows you, or continue without an account. You can install it from the browser menu too.</p>
   </article>`;
 }
 
@@ -213,8 +213,10 @@ function showSignedIn(payload: AccountPayload): void {
   account = payload;
   const { form, sw, signed } = authEls();
   const card = document.getElementById('auth-card');
+  const guest = document.getElementById('auth-guest');
   if (form) form.hidden = true;
   if (sw) sw.hidden = true;
+  if (guest) guest.hidden = true;
   if (card) card.classList.add('is-signed');
   document.querySelectorAll<HTMLElement>('.auth-tabs').forEach((t) => { t.hidden = true; });
   if (signed) {
@@ -234,8 +236,10 @@ function showSignedOut(): void {
   account = null;
   const { form, sw, signed } = authEls();
   const card = document.getElementById('auth-card');
+  const guest = document.getElementById('auth-guest');
   if (form) form.hidden = false;
   if (sw) sw.hidden = false;
+  if (guest) guest.hidden = false;
   if (card) card.classList.remove('is-signed');
   document.querySelectorAll<HTMLElement>('.auth-tabs').forEach((t) => { t.hidden = false; });
   if (signed) signed.hidden = true;

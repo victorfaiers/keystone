@@ -34,6 +34,11 @@ function exactText(text) {
 }
 
 async function onboard(page, name) {
+  // The app opens with the sign-in screen; continue without an account for the local-only checks.
+  // The first screen renders after the WASM engine starts, so wait for the gate or the wizard.
+  await page.waitForSelector('[data-action="auth-gate-skip"], #ob-name');
+  const guest = await page.$('[data-action="auth-gate-skip"]');
+  if (guest) await guest.click();
   await page.waitForSelector('#ob-name');
   await page.fill('#ob-name', name);
   for (let i = 0; i < 2; i += 1) {
@@ -88,6 +93,8 @@ async function main() {
   {
     const { context, page } = await newPage(browser);
     await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-action="auth-gate-skip"], #ob-name');
+    check('new visitors see the sign in screen first', Boolean(await page.$('.auth-gate')) && /Sign in/i.test((await page.textContent('.auth-gate-title')) || ''));
     await onboard(page, 'E2E Learner');
     check('onboarding opens the home desk', await page.$('.home-view') !== null);
     check('aria-current marks the active nav item', (await page.getAttribute('.nav-item[data-route="home"]', 'aria-current')) === 'page');

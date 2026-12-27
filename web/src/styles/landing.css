@@ -487,6 +487,7 @@ svg { display: block; }
 .auth-error { font-size: 12.6px; font-weight: 700; line-height: 1.45; color: #a81d12; background: #fde8e5; border: 1px solid #f6c9c3; padding: 9px 11px; border-radius: 11px; }
 .auth-submit { width: 100%; margin-top: 2px; }
 .auth-switch { margin-top: 13px; text-align: center; font-size: 12.8px; color: var(--l-muted); }
+.auth-guest { margin: 10px 0 0; text-align: center; font-size: 12.4px; line-height: 1.5; color: var(--l-muted); }
 .auth-link { padding: 0; border: none; background: none; font-family: var(--sans); font-size: inherit; font-weight: 800; color: var(--l-cobalt); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .auth-signed { display: flex; flex-direction: column; gap: 13px; }
 .auth-signed-who { display: flex; align-items: center; gap: 11px; padding: 11px 12px; border-radius: 14px; background: var(--l-paper); border: 1px solid var(--l-line); }
