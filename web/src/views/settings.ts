@@ -328,6 +328,15 @@ function dataPanel(app: App): string {
       <button type="button" class="btn btn-secondary btn-sm" data-action="local-backup-now">${icon('database')} Back up now</button>
       <p class="field-help">Backups are stored on this device only and work offline. Restoring replaces this device's workspace and device data; synced copies on other devices are untouched.</p>
     </div>
+    ${mobile ? `<div class="settings-block">
+      <div class="settings-block-head"><h3>${icon('layout-grid')} Home screen widgets</h3><span>Tasks · Calendar · Timetable</span></div>
+      <p class="field-help">Add Keystone widgets to your home screen. Tap a widget to open that page. Widgets update when you open Keystone or change your work.</p>
+      <div class="head-actions" style="width:auto;margin-top:10px">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="pin-widget" data-widget="tasks">${icon('list-checks')} Add Tasks widget</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="pin-widget" data-widget="calendar">${icon('calendar-days')} Add Calendar widget</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="pin-widget" data-widget="timetable">${icon('clock')} Add Timetable widget</button>
+      </div>
+    </div>` : ''}
     <div class="danger-zone">
       <div><strong>${icon('triangle-alert')} Reset this device</strong><span>Erase the workspace stored in this browser and start setup again. Export first!</span></div>
       <button type="button" class="btn btn-danger btn-sm" data-action="ask-reset">${icon('trash-2')} Reset…</button>

@@ -1,7 +1,7 @@
 import {
   P2PClient, STORAGE, accountRestoreCloud, apiFetch, checkSignedIn, clearDeviceWorkspace, clearNativeStorage, command, ensureDailyLocalBackup, fetchServerInfo,
   getCloudMeta, hasAuthToken, initCore, isAbortError, isAiConfigured, isGuestMode, isNewerVersion, isOnline, isWorkspaceUntouched, markWorkspaceTouched,
-  replaceWorkspaceFromRecords, resolveServerBase, saveAuthToken, saveCloudMeta, setConnectivity, setGuestMode, stateJson, syncTransport, workspaceIdFor,
+  nativeInvoke, replaceWorkspaceFromRecords, resolveServerBase, saveAuthToken, saveCloudMeta, setConnectivity, setGuestMode, stateJson, syncTransport, workspaceIdFor,
 } from './core';
 import { clearPendingRestore, loadPendingRestore } from './backup';
 import { invalidateDocs, setDocListener } from './syncDocs';
@@ -63,6 +63,7 @@ import {
 } from './actions-study';
 import { clampConfig, formatTimer, loadPomo } from './pomodoro';
 import { buildKnowledgeContext, retrieveKnowledge, sourceLabels } from './retrieval';
+import { buildWidgetSnapshot, takeWidgetLaunchRoute } from './androidWidgets';
 
 const ROUTES: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'notes', 'tasks', 'focus'];
 
@@ -106,7 +107,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.27';
+  version = '0.1.28';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -120,6 +121,7 @@ export class App {
   private cloudRetryTimer: number | null = null;
   private cloudRetryDelay = 4000;
   private snapshotTimer: number | null = null;
+  private widgetTimer: number | null = null;
   private overlayWasOpen = false;
   private focusReturnSelector: string | null = null;
   private vaultAutoBusy = false;
@@ -230,6 +232,7 @@ export class App {
 
   private async backgroundBoot(): Promise<void> {
     this.bindLifecycle();
+    if (this.ws.profile && !this.ui.onboarding) void this.consumeWidgetRoute();
     this.scheduleSnapshotSave(1200);
     this.ticker = window.setInterval(() => this.focusTick(), 1000);
     // Start pending sync work at once; it is asynchronous and never blocks the screen.
@@ -299,9 +302,11 @@ export class App {
       if (document.visibilityState === 'hidden') {
         this.flushNoteSave();
         this.saveSnapshotNow();
+        void this.saveWidgetSnapshotNow();
         return;
       }
       if (!this.ws.profile || this.ui.onboarding) return;
+      void this.consumeWidgetRoute();
       void this.autoVaultSync('focus');
       const meta = getCloudMeta();
       if (meta.connected && meta.code && isOnline() && !this.cloudSyncing) void this.syncCloud(false);
@@ -639,6 +644,7 @@ export class App {
       if (!current || current === document.body) (document.querySelector(selector) as HTMLElement | null)?.focus({ preventScroll: true });
     }
     if (!overlayOpen && this.ui.modal === null) this.scheduleSnapshotSave(1500);
+    if (!this.ui.authGate && this.ws.profile && !this.ui.onboarding) this.scheduleWidgetSnapshot();
   }
 
   applyFocusAfter(): void {
@@ -916,6 +922,43 @@ export class App {
       if (html && html.length < 520000) localStorage.setItem(STORAGE.snapshot, html);
     } catch {
       /* storage full: the app still opens normally without the snapshot */
+    }
+  }
+
+  /** Push a compact snapshot to the Android home screen widgets (debounced). */
+  scheduleWidgetSnapshot(delay = 1200): void {
+    if (!isMobileShell() || !this.ws?.profile || this.ui.authGate || this.ui.onboarding) return;
+    if (this.widgetTimer !== null) window.clearTimeout(this.widgetTimer);
+    this.widgetTimer = window.setTimeout(() => {
+      this.widgetTimer = null;
+      void this.saveWidgetSnapshotNow();
+    }, delay);
+  }
+
+  async saveWidgetSnapshotNow(): Promise<void> {
+    if (!isMobileShell() || !this.ws?.profile) return;
+    if (this.widgetTimer !== null) {
+      window.clearTimeout(this.widgetTimer);
+      this.widgetTimer = null;
+    }
+    try {
+      const snapshot = buildWidgetSnapshot(this);
+      await nativeInvoke('widget_save', { dataJson: JSON.stringify(snapshot) });
+    } catch (error) {
+      console.warn('Could not update Android home screen widgets', error);
+    }
+  }
+
+  /** Open the page a widget tapped (tasks or timetable) when the app comes to the front. */
+  async consumeWidgetRoute(): Promise<void> {
+    if (!isMobileShell() || !this.ws?.profile || this.ui.onboarding) return;
+    try {
+      const route = (await takeWidgetLaunchRoute()) as Route;
+      if (!route || !ROUTES.includes(route)) return;
+      if (route === this.ui.route && this.ui.modal === null && !this.ui.study) return;
+      this.go(route);
+    } catch (error) {
+      console.warn('Could not read the widget launch route', error);
     }
   }
 

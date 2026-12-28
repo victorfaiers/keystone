@@ -2,7 +2,7 @@ import type { App } from './app';
 import {
   P2PClient, STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, clearDeviceWorkspace, clearNativeStorage,
   command, createLocalBackup, defaultMobileServer, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
-  getCloudMeta, installAndroidUpdate, isAiConfigured, isNewerVersion, isOnline, setGuestMode, startServerUpdate,
+  getCloudMeta, installAndroidUpdate, isAiConfigured, isNewerVersion, isOnline, nativeInvoke, setGuestMode, startServerUpdate,
   isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards, replaceEngineFromJson, replaceWorkspaceFromRecords,
   restoreLocalBackup, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
 } from './core';
@@ -604,6 +604,15 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         app.ui.modal = 'app-update';
         app.render();
         break;
+      case 'pin-widget': {
+        const name = ds.widget || '';
+        if (name !== 'tasks' && name !== 'calendar' && name !== 'timetable') break;
+        const result = await nativeInvoke<{ requested?: boolean; message?: string }>('widget_pin', { name });
+        if (!result) throw new Error('Home screen widgets are only available in the Android app.');
+        if (result.requested) app.toast('Follow the prompt to add the widget to your home screen.', 'success');
+        else app.toast(result.message || 'Long-press your home screen and choose Widgets, then Keystone.', 'info');
+        break;
+      }
       case 'app-update-dismiss': {
         const version = app.ui.appUpdate.latestVersion;
         app.ui.appUpdate.dismissedVersion = version;

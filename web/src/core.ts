@@ -55,6 +55,13 @@ function nativeCore(): NativeCore | null {
   return { invoke: g.core.invoke.bind(g.core) };
 }
 
+/** Invoke a native Tauri command when running in an app shell. Returns null outside the shells. */
+export async function nativeInvoke<T = unknown>(cmd: string, args: Record<string, unknown> = {}): Promise<T | null> {
+  const native = nativeCore();
+  if (!native) return null;
+  return (await native.invoke(cmd, args)) as T;
+}
+
 /** Ask the native shell to delete its autosaved workspace (before a reload or sign-out). */
 export async function clearNativeStorage(): Promise<void> {
   const native = nativeCore();

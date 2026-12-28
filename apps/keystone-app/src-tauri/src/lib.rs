@@ -221,16 +221,117 @@ async fn install_android_update(app: tauri::AppHandle, url: String) -> Result<()
     }
 }
 
+/// Android home screen widgets: talks to `WidgetPlugin.kt` in the generated Android project.
+#[cfg(target_os = "android")]
+mod android_widget {
+    use tauri::{
+        plugin::{Builder, PluginHandle, TauriPlugin},
+        Manager, Runtime,
+    };
+
+    pub struct WidgetState<R: Runtime>(pub PluginHandle<R>);
+
+    pub fn init<R: Runtime>() -> TauriPlugin<R> {
+        Builder::new("android-widgets")
+            .setup(|app, api| {
+                let handle = api.register_android_plugin("uk.keystone.study", "WidgetPlugin")?;
+                app.manage(WidgetState(handle));
+                Ok(())
+            })
+            .build()
+    }
+}
+
+/// Send the widget snapshot JSON to the Android widgets and refresh them.
+#[tauri::command]
+async fn widget_save(app: tauri::AppHandle, data_json: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        if data_json.len() > 1_500_000 {
+            return Err("The widget data is too large.".to_string());
+        }
+        let state = app
+            .try_state::<android_widget::WidgetState<tauri::Wry>>()
+            .ok_or_else(|| "Home screen widgets are not ready yet.".to_string())?;
+        let _: serde_json::Value = state
+            .0
+            .run_mobile_plugin("saveWidgetData", serde_json::json!({ "dataJson": data_json }))
+            .map_err(|e| format!("{e}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, data_json);
+        Ok(())
+    }
+}
+
+/// Read and clear the page from the last widget tap, if there was one.
+#[tauri::command]
+async fn widget_launch_route(app: tauri::AppHandle) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let state = app
+            .try_state::<android_widget::WidgetState<tauri::Wry>>()
+            .ok_or_else(|| "Home screen widgets are not ready yet.".to_string())?;
+        let value: serde_json::Value = state
+            .0
+            .run_mobile_plugin("launchRoute", serde_json::json!({}))
+            .map_err(|e| format!("{e}"))?;
+        Ok(value
+            .get("route")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(String::new())
+    }
+}
+
+/// Ask the Android launcher to pin one of the Keystone widgets.
+#[tauri::command]
+async fn widget_pin(app: tauri::AppHandle, name: String) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let trimmed = name.trim().to_string();
+        if !["tasks", "calendar", "timetable"].contains(&trimmed.as_str()) {
+            return Err("Unknown widget.".to_string());
+        }
+        let state = app
+            .try_state::<android_widget::WidgetState<tauri::Wry>>()
+            .ok_or_else(|| "Home screen widgets are not ready yet.".to_string())?;
+        let value: serde_json::Value = state
+            .0
+            .run_mobile_plugin("pinWidget", serde_json::json!({ "name": trimmed }))
+            .map_err(|e| format!("{e}"))?;
+        Ok(value)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, name);
+        Err("Home screen widgets are only available in the Android app.".to_string())
+    }
+}
+
 /// Entry point used by desktop and by the Android/iOS webview shells.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(android_update::init());
+    let builder = builder.plugin(android_update::init()).plugin(android_widget::init());
     builder.invoke_handler(tauri::generate_handler![
         sync_vault_folder,
         preview_vault_folder,
         install_android_update,
+        widget_save,
+        widget_launch_route,
+        widget_pin,
         native_state_load,
         native_state_save,
         native_state_clear

@@ -391,7 +391,8 @@ npm run build:android
 
 The script runs `tauri android init` the first time, re-applies the **safe-area fix**
 in `MainActivity.kt` (pads the WebView for the status bar, camera cutout and keyboard
-so the top bar is never behind the camera), and builds an APK under
+so the top bar is never behind the camera), adds the native home screen widgets, and
+builds an APK under
 `apps/keystone-app/src-tauri/gen/android/app/build/outputs/apk/`. Copy the new APK
 into `downloads/` to offer it on the website. For development on a connected device,
 run `cd apps/keystone-app && npx tauri android dev`.
@@ -411,6 +412,13 @@ local backups, handoff files and progress tracking.
   hints are hidden on touch screens and in the Android app; tap targets are larger;
   inputs use a 16 px font so Android does not zoom on focus; the safe-area fix keeps
   the top bar clear of the status bar, camera cutout and keyboard.
+- **Home screen widgets** — three native widgets: **Tasks** (open tasks by due date),
+  **Timetable** (today's lessons from the imported school calendar) and **Calendar**
+  (week strip with dots plus today's lessons, revision blocks and tasks due). Add them
+  from Android's widget picker or from **Settings → Data & updates → Home screen
+  widgets**. Tap a widget to open its page in the app. The web client sends a compact
+  snapshot to the native shell; the widgets redraw when Keystone saves changes, at
+  date/time changes, on reboot and every 30 minutes.
 - **Native workspace autosave** — the workspace is written atomically to
   `workspace-state.json` in the app data folder and restored at launch, so the study
   desk is on screen without waiting for a download.
@@ -419,8 +427,9 @@ local backups, handoff files and progress tracking.
   `http://192.168.1.118:3001` and accepts a plain `http://` address on your home
   network. Live vault folder sync is disabled on
   phones; use notes sync, handoff files or Markdown import. The Android UI is the
-  shared Keystone web client inside the Rust host, not a separate native widget
-  toolkit, and startup time has not been measured on a physical device. Sign release
+  shared Keystone web client inside the Rust host, while the home screen widgets are
+  native Android `RemoteViews`, and startup time has not been measured on a physical
+  device. Sign release
   APKs with your own keystore before sharing them (`tauri android build --apk`
   prompts for signing setup).
 
