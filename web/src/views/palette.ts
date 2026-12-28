@@ -17,7 +17,7 @@ function items(app: App): PaletteItem[] {
   const nav: { route: Route; title: string; sub: string; icon: string }[] = [
     { route: 'home', title: 'Home', sub: 'Today’s focus and plan', icon: 'house' },
     { route: 'tasks', title: 'Tasks', sub: 'Brain dump, homework weeks, lists and study tasks', icon: 'list-checks' },
-    { route: 'timetable', title: 'Calendar', sub: 'School lessons, revision blocks and sessions', icon: 'calendar-days' },
+    { route: 'timetable', title: 'Calendar', sub: 'Lessons, revision blocks, events and booked tasks', icon: 'calendar-days' },
     { route: 'study', title: 'Study', sub: 'Focus timer with next tasks and subjects', icon: 'timer' },
     { route: 'subjects', title: 'Subjects', sub: 'Subject pages, RAG tracker, organisers and flashcards', icon: 'library' },
     { route: 'papers', title: 'Exam practice', sub: 'Practice questions, mark schemes and past papers', icon: 'clipboard-check' },

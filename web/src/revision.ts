@@ -35,6 +35,22 @@ export interface SchoolCalendar {
   total: number;
 }
 
+/** A custom event, or time booked for a task, added by the student on the calendar. */
+export interface UserEvent {
+  id: string;
+  /** Local date key YYYY-MM-DD. */
+  date: string;
+  /** Local start and end times HH:MM. */
+  start: string;
+  end: string;
+  title: string;
+  note?: string;
+  /** Optional Keystone subject id, used for the colour. */
+  subjectId?: string | null;
+  /** When set, this block is booked time for a task from Tasks. */
+  taskId?: string | null;
+}
+
 export interface RevisionConfig {
   /** Subject ids to spread across the blocks. */
   subjects: string[];
@@ -105,6 +121,8 @@ export interface WeekDayPlan {
   weekday: number;
   events: SchoolEvent[];
   blocks: RevisionBlock[];
+  /** Custom events and booked task times added by the student. */
+  userEvents: UserEvent[];
   hasLessons: boolean;
   /** True when the school timetable is on and this day has no lessons or events. */
   noLessons: boolean;
@@ -185,8 +203,103 @@ export function hhmmFromMinutes(mins: number): string {
 // ----------------------------- storage -----------------------------
 
 const CALENDAR_DOC = 'calendar';
+const LEGACY_USER_EVENTS_DOC = 'user-events';
+const USER_EVENT_PREFIX = 'user-event:';
 const REVISION_CONFIG_DOC = 'revision-config';
 const REVISION_OVERRIDE_PREFIX = 'revision-override:';
+
+/** Safe document key part for an event id. Normal ids pass through unchanged. */
+function safeUserEventId(id: string): string {
+  let out = '';
+  for (const ch of id) {
+    if (/[A-Za-z0-9_-]/.test(ch)) {
+      out += ch;
+    } else {
+      for (const byte of new TextEncoder().encode(ch)) out += `_${byte.toString(16).padStart(2, '0')}`;
+    }
+  }
+  return out.slice(0, 100);
+}
+
+function normalizeUserEvent(raw: Partial<UserEvent> | null | undefined): UserEvent | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  const date = typeof raw.date === 'string' ? raw.date.slice(0, 10) : '';
+  const start = typeof raw.start === 'string' ? raw.start.slice(0, 5) : '';
+  const end = typeof raw.end === 'string' ? raw.end.slice(0, 5) : '';
+  const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 120) : '';
+  if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) return null;
+  if (minutesOf(end) <= minutesOf(start)) return null;
+  const taskId = typeof raw.taskId === 'string' && raw.taskId.trim() ? raw.taskId.trim() : null;
+  if (!title && !taskId) return null;
+  const subjectId = typeof raw.subjectId === 'string' && raw.subjectId.trim() ? raw.subjectId.trim() : null;
+  return {
+    id,
+    date,
+    start,
+    end,
+    title,
+    note: typeof raw.note === 'string' ? raw.note.slice(0, 240) : '',
+    subjectId,
+    taskId,
+  };
+}
+
+/** All custom events and booked task times, sorted by date and time. */
+export function loadUserEvents(): UserEvent[] {
+  try {
+    const byId = new Map<string, UserEvent>();
+    for (const doc of docsWithPrefix(USER_EVENT_PREFIX)) {
+      if (doc.deleted) continue;
+      const event = normalizeUserEvent(doc.data as Partial<UserEvent>);
+      if (event) byId.set(event.id, event);
+    }
+    // Upgrade path: earlier versions stored all events in one document. Split them so
+    // additions and edits made offline on two devices both survive the next sync.
+    const legacy = getDoc<{ version?: number; events?: Partial<UserEvent>[] }>(LEGACY_USER_EVENTS_DOC);
+    const legacyList = legacy && Array.isArray(legacy.events) ? legacy.events : [];
+    if (legacyList.length > 0 || hasDocRecord(LEGACY_USER_EVENTS_DOC)) {
+      batchDocs(() => {
+        for (const item of legacyList) {
+          const event = normalizeUserEvent(item);
+          if (!event || byId.has(event.id)) continue;
+          byId.set(event.id, event);
+          putDoc(`${USER_EVENT_PREFIX}${safeUserEventId(event.id)}`, 'user-event', event, { notify: false });
+        }
+        if (hasDocRecord(LEGACY_USER_EVENTS_DOC)) deleteDoc(LEGACY_USER_EVENTS_DOC, { notify: false });
+      });
+    }
+    return Array.from(byId.values()).sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+  } catch {
+    return [];
+  }
+}
+
+/** Save the student's calendar events, one synced document per event so edits merge. */
+export function saveUserEvents(events: UserEvent[]): void {
+  const clean = events.map((e) => normalizeUserEvent(e)).filter((e): e is UserEvent => Boolean(e));
+  try {
+    const prevDocs = docsWithPrefix(USER_EVENT_PREFIX);
+    batchDocs(() => {
+      const keep = new Set<string>();
+      for (const event of clean) {
+        const docId = `${USER_EVENT_PREFIX}${safeUserEventId(event.id)}`;
+        keep.add(docId);
+        const current = normalizeUserEvent(getDoc<UserEvent>(docId));
+        if (current && JSON.stringify(current) === JSON.stringify(event)) continue;
+        putDoc(docId, 'user-event', event, { notify: false });
+      }
+      for (const doc of prevDocs) {
+        if (doc.deleted || keep.has(doc.id)) continue;
+        deleteDoc(doc.id, { notify: false });
+      }
+      if (hasDocRecord(LEGACY_USER_EVENTS_DOC)) deleteDoc(LEGACY_USER_EVENTS_DOC, { notify: false });
+    });
+  } catch (error) {
+    // The events stay in the caller's state; the next save retries the write.
+    console.warn('Could not store calendar events in synced documents', error);
+  }
+}
 
 let calendarCache: SchoolCalendar | null | undefined;
 let calendarCacheVersion = -1;
@@ -1022,6 +1135,7 @@ export function buildWeekPlan(
   calendar: SchoolCalendar | null,
   overrides: Record<string, RevisionOverride>,
   now = new Date(),
+  userEvents: UserEvent[] = [],
 ): WeekPlan {
   const mondayKey = keyFromUtcMs(mondayMs);
   const active = calendarActive(calendar);
@@ -1042,6 +1156,14 @@ export function buildWeekPlan(
   let seqIndex = 0;
   const days: WeekDayPlan[] = dateKeys.map((date, i) => {
     const events = dayEvents[i];
+    const dayUserEvents = userEvents
+      .filter((e) => e.date === date)
+      .sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+    // Generated revision blocks stay clear of school events and the student's own events.
+    const busyEvents: SchoolEvent[] = [
+      ...events,
+      ...dayUserEvents.map((e) => ({ d: e.date, s: e.start, e: e.end, t: e.title, r: '', k: e.subjectId || null })),
+    ];
     const hasSchoolLessons = hasLessons[i];
     const planned: string[] = [];
     for (let k = 0; k < counts[i]; k += 1) {
@@ -1053,11 +1175,11 @@ export function buildWeekPlan(
     if (events.length > 0) {
       const lastEnd = events.reduce((max, e) => Math.max(max, minutesOf(e.e)), 0);
       const startFrom = Math.ceil(Math.max(16 * 60 + 30, lastEnd + 30) / 5) * 5;
-      slots = scheduleTimes(startFrom, durations, events);
+      slots = scheduleTimes(startFrom, durations, busyEvents);
     } else if (i <= 4 && !active) {
-      slots = scheduleTimes(16 * 60 + 30, durations, []);
+      slots = scheduleTimes(16 * 60 + 30, durations, busyEvents);
     } else {
-      slots = scheduleTimes(10 * 60, durations, events, FREE_DAY_SLOTS);
+      slots = scheduleTimes(10 * 60, durations, busyEvents, FREE_DAY_SLOTS);
     }
     const blocks: RevisionBlock[] = [];
     slots.forEach((slot, k) => {
@@ -1090,6 +1212,7 @@ export function buildWeekPlan(
       weekday: i,
       events,
       blocks,
+      userEvents: dayUserEvents,
       hasLessons: hasSchoolLessons,
       noLessons: active && events.length === 0,
     };

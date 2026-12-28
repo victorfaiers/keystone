@@ -56,11 +56,11 @@ import { loadRevisionStore, revisionLoad } from './revision';
 import { PAPER_SUBJECTS, firstPaperId } from './data/paperSubjects';
 import { applyTheme, loadActiveAttempt, localDateInput } from './examStore';
 import { pomoTargetText } from './views/pomodoro';
-import { renderRevisionBlockModal, renderTimetable } from './views/timetable';
+import { renderCalendarEventModal, renderRevisionBlockModal, renderTimetable } from './views/timetable';
 import { renderMoreMenu } from './views/more';
 import {
-  completeFocusBlock, handleStudyAction, handleStudyChange, handleStudyForm, handleStudyInput, handleStudyKeydown,
-  loadPaperResults, updateCoverTimer, updatePaperTimer,
+  calendarDragEnd, calendarDragOver, calendarDragStart, calendarDrop, completeFocusBlock, handleStudyAction, handleStudyChange,
+  handleStudyForm, handleStudyInput, handleStudyKeydown, loadPaperResults, updateCoverTimer, updatePaperTimer,
 } from './actions-study';
 import { clampConfig, formatTimer, loadPomo } from './pomodoro';
 import { buildKnowledgeContext, retrieveKnowledge, sourceLabels } from './retrieval';
@@ -411,6 +411,8 @@ export class App {
       timetable: { weekOffset: 0 },
       revBlockId: null,
       revBlockSubject: '',
+      calTray: null,
+      calEventDraft: null,
       timetableNotice: { message: '', ok: null },
       account: null,
       vaultResult: null,
@@ -512,7 +514,7 @@ export class App {
       if (action === 'modal-backdrop' && event.target !== target) return;
       if (action === 'palette-backdrop' && event.target !== target) return;
       if (target.tagName === 'A' || action === 'modal-backdrop' || action === 'palette-backdrop') event.preventDefault();
-      if (handleStudyAction(this, action, target)) return;
+      if (handleStudyAction(this, action, target, event)) return;
       void handleAction(this, action, target, event);
     });
     document.addEventListener('submit', (event) => {
@@ -545,6 +547,11 @@ export class App {
       const el = event.target as HTMLElement | null;
       if (el?.closest?.('.note-toolbar [data-action="note-format"]')) event.preventDefault();
     });
+    // Calendar: drag a task from the tray onto a revision block or a free time.
+    document.addEventListener('dragstart', (event) => { calendarDragStart(event); });
+    document.addEventListener('dragover', (event) => { calendarDragOver(event); });
+    document.addEventListener('drop', (event) => { if (calendarDrop(this, event)) event.preventDefault(); });
+    document.addEventListener('dragend', () => calendarDragEnd());
     window.addEventListener('resize', () => mountMatchLines());
     // Clicking away from a live Markdown block renders it back to formatted HTML.
     document.addEventListener('focusout', (event) => {
@@ -568,6 +575,10 @@ export class App {
     }
     const oldMain = document.querySelector('#main-scroll') as HTMLElement | null;
     const scrollTop = oldMain?.scrollTop ?? 0;
+    const oldGrid = document.querySelector('.cal-grid-wrap') as HTMLElement | null;
+    const gridLeft = oldGrid?.scrollLeft ?? 0;
+    const oldTrayList = document.querySelector('.cal-tray-list') as HTMLElement | null;
+    const trayListTop = oldTrayList?.scrollTop ?? 0;
     const sameRoute = this.lastRoute === this.ui.route && !this.ui.onboarding;
     const active = document.activeElement as HTMLElement | null;
     const activeId = active?.id || '';
@@ -608,6 +619,10 @@ export class App {
 
     const newMain = document.querySelector('#main-scroll') as HTMLElement | null;
     if (newMain && sameRoute) newMain.scrollTop = scrollTop;
+    const newGrid = document.querySelector('.cal-grid-wrap') as HTMLElement | null;
+    if (newGrid && oldGrid && gridLeft > 0) newGrid.scrollLeft = gridLeft;
+    const newTrayList = document.querySelector('.cal-tray-list') as HTMLElement | null;
+    if (newTrayList && oldTrayList) newTrayList.scrollTop = trayListTop;
 
     if (!this.ui.onboarding && this.ui.route === 'tutor' && !this.ui.modal && (this.ui.tutor.messages.length > 0 || this.ui.tutor.loading)) {
       const chat = document.querySelector('#tutor-messages') as HTMLElement | null;
@@ -714,6 +729,8 @@ export class App {
         return renderSubjectModal(this);
       case 'revision-block':
         return renderRevisionBlockModal(this);
+      case 'calendar-event':
+        return renderCalendarEventModal(this);
       case 'menu':
         return renderMoreMenu(this);
       case 'paper-import':
@@ -829,7 +846,8 @@ export class App {
         return `<button type="button" class="mobile-nav-item mobile-nav-more" data-action="open-menu">${icon('menu')}<span>${esc(item.label)}</span></button>`;
       }
       const active = navActive(item.route);
-      return `<button type="button" class="mobile-nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
+      const badge = item.route === 'tasks' && taskBadge > 0 ? `<span class="nav-badge">${taskBadge}</span>` : '';
+      return `<button type="button" class="mobile-nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}${badge}<span>${esc(item.label)}</span></button>`;
     }).join('');
 
     return `<div class="app-shell" style="--paper-dots:1">
@@ -886,6 +904,7 @@ export class App {
   go(route: Route): void {
     if (!ROUTES.includes(route)) return;
     if (route === 'papers' || this.ui.route === 'papers') this.clearFinishedPaperResults();
+    if (route !== 'timetable') this.ui.calTray = null;
     this.ui.route = route;
     this.ui.modal = null;
     this.persistUi();
@@ -1036,6 +1055,7 @@ export class App {
     this.ui.taskListDraft = null;
     this.ui.revBlockId = null;
     this.ui.revBlockSubject = '';
+    this.ui.calEventDraft = null;
     this.ui.aiCards = null;
     this.ui.importError = '';
     this.ui.importErrorSettings = '';

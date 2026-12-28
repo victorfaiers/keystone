@@ -95,6 +95,27 @@ export interface TaskListDraft {
   color: string;
 }
 
+/** Custom event editor on the Calendar (also used to edit a booked task block). */
+export interface CalEventDraft {
+  id?: string;
+  date: string;
+  start: string;
+  end: string;
+  title: string;
+  note: string;
+  subjectId: string;
+  /** Set when this block is booked time for a task. */
+  taskId?: string;
+}
+
+/** Task tray opened by clicking a time on the Calendar. */
+export interface CalTrayState {
+  date: string;
+  start: string;
+  /** Task picked with a tap, waiting for a tap on a block or time. */
+  taskId: string;
+}
+
 export interface CardDraft {
   id?: string;
   deck_id: string;
@@ -290,6 +311,7 @@ export type ModalKind =
   | 'task-list'
   | 'subject'
   | 'revision-block'
+  | 'calendar-event'
   | 'palette'
   | 'menu'
   | 'paper-import'
@@ -367,6 +389,10 @@ export interface UIState {
   /** Revision block open in the editor modal (block id is date + start time). */
   revBlockId: string | null;
   revBlockSubject: string;
+  /** Task tray open on the Calendar, anchored to the clicked time. */
+  calTray: CalTrayState | null;
+  /** Event open in the Calendar event modal. */
+  calEventDraft: CalEventDraft | null;
   /** Status line shown on the Calendar view after an import or error. */
   timetableNotice: { message: string; ok: boolean | null };
   account: AccountState | null;

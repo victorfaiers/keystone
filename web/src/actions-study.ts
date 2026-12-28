@@ -29,17 +29,19 @@ import { defaultBoardFor } from './examSchemes';
 import { allQuestions, customQuestions, findQuestion, questionsForPaper } from './paperBank';
 import { blankDraftQuestion, blankImportDraft, draftsToQuestions, extractPdfText, parsePaperJson, parsePaperText, type ImportDraft } from './paperImport';
 import {
-  defaultRevisionSubjects, exportTimetableIcs, importIcsText, loadCalendar, loadRevisionStore, normalizeRevisionConfig,
-  saveCalendar, saveRevisionStore, type RevisionConfig, type RevisionOverride,
+  BLOCK_MINUTES, defaultRevisionSubjects, exportTimetableIcs, hhmmFromMinutes, importIcsText, loadCalendar, loadRevisionStore,
+  loadUserEvents, minutesOf, normalizeRevisionConfig, saveCalendar, saveRevisionStore, saveUserEvents,
+  type RevisionConfig, type RevisionOverride, type UserEvent,
 } from './revision';
+import { STUDY_LIST, loadTaskLists, taskListInfo, taskViewsFor } from './taskSystem';
 import { getMusic, playSpotify, setMusicTrack, setMusicVolume, setSpotifyUrl, spotifyEmbedUrl, stopAllMusic, stopSpotify, toggleMusic } from './music';
 import { setSpotifyDraft, setSpotifyError } from './views/music';
-import { downloadFile } from './ui';
+import { downloadFile, todayKey } from './ui';
 import { currentPlan } from './views/timetable';
 import { activeRagMarks, markFor, ragSubjects, sheetsForSubject } from './views/rag';
 import { findKnowledgeForTopic } from './views/knowledge';
 import { clearLiveCache, noteBelongsToSubject, updateLiveBlock } from './views/notes';
-import type { Note, RagLevel, Route } from './types';
+import type { Note, RagLevel, Route, Task } from './types';
 import type { PomodoroMode, SelfMark } from './uistate';
 
 const PAPER_RESULTS_KEY = 'keystone.papers.v1';
@@ -1105,8 +1107,264 @@ function setFocusMode(app: App, mode: PomodoroMode, resetRound = false): void {
   app.render();
 }
 
+// ----------------------------- calendar planning helpers -----------------------------
+
+/** Turn a click or drop on a day column into a snapped start time (minutes from midnight). */
+function slotMinutesFromClick(target: HTMLElement, event?: { clientY?: number }): number {
+  const rangeStart = Number(target.dataset.rangeStart) || 8 * 60;
+  const scale = Number(target.dataset.scale) || 1;
+  if (!event || typeof event.clientY !== 'number') return Math.min(22 * 60, rangeStart + 60);
+  const rect = target.getBoundingClientRect();
+  const raw = rangeStart + (event.clientY - rect.top) / scale;
+  const snapped = Math.round(raw / 5) * 5;
+  return Math.max(6 * 60, Math.min(23 * 60, snapped));
+}
+
+function openCalendarEventModal(app: App, opts: { date?: string; start?: string } = {}): void {
+  const { plan } = currentPlan(app);
+  const today = todayKey();
+  const inWeek = plan.days.some((d) => d.date === today);
+  const date = opts.date || (inWeek ? today : plan.monday);
+  const startMin = Math.max(6 * 60, Math.min(23 * 60, opts.start ? minutesOf(opts.start) : 17 * 60));
+  const endMin = Math.min(23 * 60 + 55, Math.max(startMin + 15, startMin + 60));
+  app.ui.calEventDraft = {
+    date,
+    start: hhmmFromMinutes(startMin),
+    end: hhmmFromMinutes(endMin),
+    title: '',
+    note: '',
+    subjectId: '',
+  };
+  app.ui.calTray = null;
+  app.ui.modal = 'calendar-event';
+  app.render();
+}
+
+/** Scroll the tray list just enough to show a task (used after adding a new one). */
+function revealTrayTask(taskId: string): void {
+  if (!taskId) return;
+  const list = document.querySelector('.cal-tray-list') as HTMLElement | null;
+  const el = list?.querySelector(`.cal-tray-task[data-id="${taskId}"]`) as HTMLElement | null;
+  if (!list || !el) return;
+  const lr = list.getBoundingClientRect();
+  const er = el.getBoundingClientRect();
+  if (er.top < lr.top) list.scrollTop -= lr.top - er.top + 4;
+  else if (er.bottom > lr.bottom) list.scrollTop += er.bottom - lr.bottom + 4;
+}
+
+/** Open the task editor for an existing task (used from a booked task block). */
+function openTaskEditorById(app: App, taskId: string): void {
+  const view = taskViewsFor(app.ws).find((t) => t.id === taskId);
+  if (!view) {
+    app.toast('That task no longer exists.', 'info');
+    return;
+  }
+  const lists = loadTaskLists();
+  app.ui.taskDraft = {
+    id: view.id, title: view.title, subject_id: view.subject_id || '', due_date: view.due_date || '',
+    priority: view.priority, estimate_minutes: view.estimate_minutes,
+    paper_id: view.paper_id || '', topic_id: view.topic_id || '', subtopic_id: view.subtopic_id || '',
+    list_id: taskListInfo(lists, view.listId).id, kind: view.homework ? 'homework' : 'task',
+    week: view.weekNumber != null ? String(view.weekNumber) : '', repeat_weekly: view.repeats,
+  };
+  app.ui.calEventDraft = null;
+  app.ui.modal = 'task';
+  app.render();
+}
+
+/** Link an existing task to a revision block. Also moves the block to the task's subject when it has one. */
+function assignTaskToBlock(app: App, taskId: string, blockId: string): boolean {
+  const task = taskViewsFor(app.ws).find((t) => t.id === taskId);
+  if (!task) {
+    app.toast('That task no longer exists.', 'info');
+    return false;
+  }
+  const { plan, store } = currentPlan(app);
+  const block = plan.days.flatMap((d) => d.blocks).find((b) => b.id === blockId);
+  if (!block) {
+    app.toast('That block is not in this week any more.', 'info');
+    return false;
+  }
+  const prev = store.overrides[blockId] || {};
+  const next: RevisionOverride = { ...prev, hidden: false, taskId: task.id };
+  const previousSubject = prev.subjectId || block.subjectId;
+  const subjectId = task.subject_id && app.catalog.some((s) => s.id === task.subject_id) ? task.subject_id : block.subjectId;
+  if (subjectId) next.subjectId = subjectId;
+  // A subtopic belongs to one subject: drop it when the task moves this block to another subject.
+  if (subjectId && subjectId !== previousSubject) {
+    delete next.subtopicId;
+    delete next.subtopicLabel;
+  }
+  if (!next.subtopicId && task.subtopic_id && (!task.subject_id || task.subject_id === subjectId)) {
+    const ref = findSubtopic(app, task.subject_id || subjectId, task.subtopic_id, task.topic_id, task.paper_id);
+    if (ref) {
+      next.subtopicId = ref.subtopicId;
+      next.subtopicLabel = `${ref.topicTitle} · ${ref.subtopicTitle}`;
+    }
+  }
+  store.overrides = { ...store.overrides, [blockId]: next };
+  saveRevisionStore(store);
+  if (app.ui.calTray) app.ui.calTray.taskId = '';
+  app.render();
+  app.toast(`Linked "${task.title}" to the ${block.start} revision block.`, 'success');
+  return true;
+}
+
+/** Book a task on the timetable at a date and start time. */
+function bookTaskAt(app: App, taskId: string, date: string, startMin: number): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const task = taskViewsFor(app.ws).find((t) => t.id === taskId);
+  if (!task) {
+    app.toast('That task no longer exists.', 'info');
+    return false;
+  }
+  const events = loadUserEvents();
+  const estimate = Math.max(15, Math.min(120, Math.round((task.estimate_minutes || 30) / 5) * 5));
+  const startClamped = Math.max(6 * 60, Math.min(23 * 60, Math.round(startMin / 5) * 5));
+  const endMin = Math.min(23 * 60 + 55, startClamped + estimate);
+  const start = hhmmFromMinutes(startClamped);
+  if (events.some((e) => e.taskId === taskId && e.date === date && e.start === start)) {
+    app.toast('That task is already booked in this slot.', 'info');
+    return true;
+  }
+  const { plan } = currentPlan(app);
+  const day = plan.days.find((d) => d.date === date);
+  if (day?.events.some((e) => startClamped < minutesOf(e.e) && endMin > minutesOf(e.s))) {
+    app.toast('That time has a lesson or school event. Pick a free time.', 'info');
+    return false;
+  }
+  if (events.some((e) => e.date === date && startClamped < minutesOf(e.end) && endMin > minutesOf(e.start))) {
+    app.toast('That time overlaps another item on your timetable. Pick a free time.', 'info');
+    return false;
+  }
+  const end = hhmmFromMinutes(endMin);
+  const event: UserEvent = {
+    id: `ev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    date,
+    start,
+    end,
+    title: task.title.slice(0, 100),
+    note: '',
+    subjectId: task.subject_id || null,
+    taskId: task.id,
+  };
+  saveUserEvents([...events, event]);
+  app.ui.calTray = null;
+  app.render();
+  const dt = new Date(`${date}T00:00:00`);
+  const dayLabel = Number.isNaN(dt.getTime()) ? date : dt.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  app.toast(`Booked "${task.title}" on ${dayLabel}, ${start}–${end}.`, 'success');
+  return true;
+}
+
+// Drag a task from the tray onto a revision block (link) or a day column (book time).
+let draggedTaskId = '';
+
+function clearDropMarks(): void {
+  document.querySelectorAll('.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
+  document.getElementById('cal-drop-pin')?.remove();
+}
+
+function dragTaskIdFrom(event: DragEvent): string {
+  if (draggedTaskId) return draggedTaskId;
+  try {
+    return event.dataTransfer?.getData('text/plain') || '';
+  } catch {
+    return '';
+  }
+}
+
+function endCalendarDrag(): void {
+  draggedTaskId = '';
+  document.body.classList.remove('cal-dragging');
+  document.querySelectorAll('.is-dragging').forEach((el) => el.classList.remove('is-dragging'));
+  clearDropMarks();
+}
+
+export function calendarDragStart(event: DragEvent): boolean {
+  const el = (event.target as HTMLElement | null)?.closest?.('[data-drag-task]') as HTMLElement | null;
+  if (!el) return false;
+  const id = el.dataset.dragTask || el.dataset.id || '';
+  if (!id) return false;
+  draggedTaskId = id;
+  try {
+    event.dataTransfer?.setData('text/plain', id);
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+  } catch {
+    /* dataTransfer can be read-only in some browsers */
+  }
+  document.body.classList.add('cal-dragging');
+  el.classList.add('is-dragging');
+  return true;
+}
+
+export function calendarDragOver(event: DragEvent): boolean {
+  const id = dragTaskIdFrom(event);
+  if (!id) return false;
+  const target = event.target as HTMLElement | null;
+  const block = target?.closest?.('.cal-block') as HTMLElement | null;
+  const col = target?.closest?.('.cal-col') as HTMLElement | null;
+  if (block && col) {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    if (!block.classList.contains('is-drop-target')) {
+      clearDropMarks();
+      block.classList.add('is-drop-target');
+    }
+    return true;
+  }
+  if (col && !target?.closest?.('.cal-event, .cal-user')) {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    if (!col.classList.contains('is-drop-target')) {
+      clearDropMarks();
+      col.classList.add('is-drop-target');
+    }
+    const rangeStart = Number(col.dataset.rangeStart) || 8 * 60;
+    const scale = Number(col.dataset.scale) || 1;
+    const snapped = slotMinutesFromClick(col, event);
+    let pin = document.getElementById('cal-drop-pin');
+    if (!pin) {
+      pin = document.createElement('div');
+      pin.id = 'cal-drop-pin';
+      pin.className = 'cal-drop-pin';
+      const label = document.createElement('span');
+      pin.appendChild(label);
+      col.appendChild(pin);
+    }
+    pin.style.top = `${((snapped - rangeStart) * scale).toFixed(1)}px`;
+    const label = pin.firstElementChild as HTMLElement | null;
+    if (label) label.textContent = `Book ${hhmmFromMinutes(snapped)}`;
+    return true;
+  }
+  clearDropMarks();
+  return false;
+}
+
+export function calendarDrop(app: App, event: DragEvent): boolean {
+  const id = dragTaskIdFrom(event);
+  if (!id) return false;
+  const target = event.target as HTMLElement | null;
+  const block = target?.closest?.('.cal-block') as HTMLElement | null;
+  const col = target?.closest?.('.cal-col') as HTMLElement | null;
+  endCalendarDrag();
+  if (block && col) {
+    event.preventDefault();
+    return assignTaskToBlock(app, id, block.dataset.id || '');
+  }
+  if (col && !target?.closest?.('.cal-event, .cal-user')) {
+    event.preventDefault();
+    return bookTaskAt(app, id, col.dataset.date || '', slotMinutesFromClick(col, event));
+  }
+  return false;
+}
+
+export function calendarDragEnd(): void {
+  endCalendarDrag();
+}
+
 /** Click actions. Returns true when the action was handled here. */
-export function handleStudyAction(app: App, action: string, target: HTMLElement): boolean {
+export function handleStudyAction(app: App, action: string, target: HTMLElement, event?: MouseEvent): boolean {
   const ds = target.dataset;
   const id = ds.id || '';
   switch (action) {
@@ -1870,11 +2128,107 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement)
     case 'tt-week': {
       const delta = Number(ds.delta) || 0;
       app.ui.timetable.weekOffset = Math.max(-52, Math.min(52, app.ui.timetable.weekOffset + delta));
+      app.ui.calTray = null;
       app.render();
       return true;
     }
     case 'tt-today':
       app.ui.timetable.weekOffset = 0;
+      app.ui.calTray = null;
+      app.render();
+      return true;
+    case 'cal-slot': {
+      const date = ds.date || '';
+      if (!date) return true;
+      const startMin = slotMinutesFromClick(target, event);
+      if (app.ui.calTray?.taskId) {
+        bookTaskAt(app, app.ui.calTray.taskId, date, startMin);
+        return true;
+      }
+      app.ui.calTray = { date, start: hhmmFromMinutes(startMin), taskId: '' };
+      app.render();
+      return true;
+    }
+    case 'cal-busy':
+      app.toast('That time has a school event. Pick a free time.', 'info');
+      return true;
+    case 'cal-tray-close':
+      app.ui.calTray = null;
+      app.render();
+      return true;
+    case 'cal-tray-pick': {
+      const tray = app.ui.calTray;
+      if (!tray || !id) return true;
+      tray.taskId = tray.taskId === id ? '' : id;
+      app.render();
+      return true;
+    }
+    case 'cal-tray-new-event': {
+      const tray = app.ui.calTray;
+      if (!tray) return true;
+      openCalendarEventModal(app, { date: tray.date, start: tray.start });
+      return true;
+    }
+    case 'cal-new-event':
+      openCalendarEventModal(app);
+      return true;
+    case 'cal-edit-event': {
+      const ue = loadUserEvents().find((e) => e.id === id);
+      if (!ue) {
+        app.toast('That event is no longer on your timetable.', 'info');
+        return true;
+      }
+      const taskExists = Boolean(ue.taskId && taskViewsFor(app.ws).some((t) => t.id === ue.taskId));
+      app.ui.calEventDraft = {
+        id: ue.id,
+        date: ue.date,
+        start: ue.start,
+        end: ue.end,
+        title: ue.title,
+        note: ue.note || '',
+        subjectId: ue.subjectId || '',
+        taskId: taskExists ? ue.taskId || undefined : undefined,
+      };
+      app.ui.calTray = null;
+      app.ui.modal = 'calendar-event';
+      app.render();
+      return true;
+    }
+    case 'cal-event-delete': {
+      const eventId = id || app.ui.calEventDraft?.id || '';
+      if (!eventId) return true;
+      const events = loadUserEvents();
+      const had = events.some((e) => e.id === eventId);
+      if (had) saveUserEvents(events.filter((e) => e.id !== eventId));
+      app.ui.modal = null;
+      app.ui.calEventDraft = null;
+      app.render();
+      app.toast(had ? 'Removed from your timetable.' : 'That event was already gone.', 'info');
+      return true;
+    }
+    case 'cal-event-toggle-task': {
+      const view = taskViewsFor(app.ws).find((t) => t.id === id);
+      if (!view) {
+        app.toast('That task no longer exists.', 'info');
+        return true;
+      }
+      const res = command('set_task_done', { task_id: id, done: !view.done });
+      app.applyState(res.state);
+      app.refreshAnalytics();
+      app.scheduleCloudSync();
+      app.toast(!view.done ? 'Task marked done.' : 'Task marked not done.', 'success');
+      app.render();
+      return true;
+    }
+    case 'cal-event-open-task':
+      openTaskEditorById(app, id);
+      return true;
+    case 'cal-tips-dismiss':
+      try { localStorage.setItem('keystone.calendar.tips.v1', '1'); } catch { /* ignore */ }
+      app.render();
+      return true;
+    case 'cal-tips-show':
+      try { localStorage.removeItem('keystone.calendar.tips.v1'); } catch { /* ignore */ }
       app.render();
       return true;
     case 'tt-open': {
@@ -1888,6 +2242,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement)
     case 'open-timetable-settings':
       app.ui.modal = 'settings';
       app.ui.settingsTab = 'timetable';
+      app.ui.calTray = null;
       app.render();
       return true;
     case 'tt-pick-calendar': {
@@ -1931,6 +2286,10 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement)
     case 'rev-edit-block': {
       const blockId = ds.id || '';
       if (!blockId) return true;
+      if (app.ui.calTray?.taskId) {
+        assignTaskToBlock(app, app.ui.calTray.taskId, blockId);
+        return true;
+      }
       const { plan } = currentPlan(app);
       const block = plan.days.flatMap((d) => d.blocks).find((b) => b.id === blockId);
       if (!block) {
@@ -2367,6 +2726,97 @@ export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<
     app.toast('Exam added to your plan.', 'success');
     return true;
   }
+  if (form.dataset.form === 'calendar-event') {
+    const draft = app.ui.calEventDraft;
+    if (!draft) return true;
+    const data = new FormData(form);
+    const date = String(data.get('date') || '').trim();
+    const start = String(data.get('start') || '').trim().slice(0, 5);
+    const end = String(data.get('end') || '').trim().slice(0, 5);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) {
+      app.toast('Add a valid date and start and end time.', 'error');
+      return true;
+    }
+    const startMin = minutesOf(start);
+    const endMin = minutesOf(end);
+    if (startMin < 6 * 60 || endMin > 23 * 60 + 55) {
+      app.toast('Choose a time between 06:00 and 23:55.', 'error');
+      return true;
+    }
+    if (endMin <= startMin) {
+      app.toast('The end time must be after the start time.', 'error');
+      return true;
+    }
+    const events = loadUserEvents();
+    const existing = draft.id ? events.find((e) => e.id === draft.id) : undefined;
+    const taskId = draft.taskId || String(data.get('task_id') || '') || '';
+    const task = taskId ? taskViewsFor(app.ws).find((t) => t.id === taskId) : null;
+    if (task) {
+      const { plan } = currentPlan(app);
+      const day = plan.days.find((d) => d.date === date);
+      const clashesLesson = Boolean(day && day.events.some((e) => startMin < minutesOf(e.e) && endMin > minutesOf(e.s)));
+      const clashesItem = events.some((e) => e.id !== existing?.id && e.date === date && startMin < minutesOf(e.end) && endMin > minutesOf(e.start));
+      if (clashesLesson || clashesItem) {
+        app.toast('That time overlaps a lesson or another item. Pick a free time.', 'error');
+        return true;
+      }
+    }
+    const title = task ? task.title.slice(0, 100) : String(data.get('title') || '').trim().slice(0, 120);
+    if (!title) {
+      app.toast('Give the event a title first.', 'error');
+      return true;
+    }
+    const subjectId = task
+      ? task.subject_id || existing?.subjectId || null
+      : String(data.get('subject_id') || '') || null;
+    const event: UserEvent = {
+      id: existing?.id || `ev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      date,
+      start,
+      end,
+      title,
+      note: task ? existing?.note || '' : String(data.get('note') || '').trim().slice(0, 240),
+      subjectId,
+      taskId: task ? task.id : null,
+    };
+    saveUserEvents(existing ? events.map((e) => (e.id === existing.id ? event : e)) : [...events, event]);
+    app.ui.modal = null;
+    app.ui.calEventDraft = null;
+    app.render();
+    app.toast(existing ? (task ? 'Booked time saved.' : 'Event saved.') : task ? 'Time booked on your timetable.' : 'Event added to your timetable.', 'success');
+    return true;
+  }
+  if (form.dataset.form === 'cal-quick-task') {
+    const tray = app.ui.calTray;
+    if (!tray) return true;
+    const data = new FormData(form);
+    const title = String(data.get('title') || '').trim();
+    if (!title) {
+      app.toast('Give the new task a title first.', 'error');
+      return true;
+    }
+    const subjectId = String(data.get('subject_id') || '') || null;
+    const res = command<{ task: Task }>('upsert_task', {
+      input: {
+        title: title.slice(0, 180),
+        subject_id: subjectId,
+        due_date: tray.date,
+        priority: 'medium',
+        estimate_minutes: 25,
+        list_id: STUDY_LIST,
+        kind: 'task',
+      },
+    });
+    app.applyState(res.state);
+    const newId = res.data?.task?.id || '';
+    if (newId && app.ui.calTray) app.ui.calTray.taskId = newId;
+    app.refreshAnalytics();
+    app.scheduleCloudSync();
+    app.toast('Task added. Drag it onto the timetable, or tap a block or time.', 'success');
+    app.render();
+    revealTrayTask(newId);
+    return true;
+  }
   if (form.dataset.form === 'revision-plan') {
     const data = new FormData(form);
     const subjects = data.getAll('subjects').filter((v): v is string => typeof v === 'string' && v.length > 0);
@@ -2396,12 +2846,44 @@ export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<
     const blockId = String(data.get('id') || '');
     if (!blockId) return true;
     const subjectId = String(data.get('subject_id') || '');
-    const taskIdRaw = String(data.get('task_id') || '');
+    const { plan } = currentPlan(app);
+    const block = plan.days.flatMap((d) => d.blocks).find((b) => b.id === blockId);
+    const blockMinutes = block ? Math.max(5, Math.min(120, block.endMin - block.startMin)) : BLOCK_MINUTES;
+    const blockDate = block?.date || blockId.split('T')[0] || null;
     const subSelect = form.querySelector('select[name="subtopic_id"]') as HTMLSelectElement | null;
     let subtopicId = subSelect?.value || '';
     const subOption = subSelect?.selectedOptions?.[0];
     const topicId = subOption?.dataset.topic || '';
     const paperId = subOption?.dataset.paper || '';
+    // A new task typed in the block editor is created in Study plan and linked straight to this block.
+    const newTaskTitle = String(data.get('new_task_title') || '').trim();
+    let createdTaskId = '';
+    if (newTaskTitle) {
+      try {
+        const created = command<{ task: Task }>('upsert_task', {
+          input: {
+            title: newTaskTitle.slice(0, 180),
+            subject_id: subjectId || null,
+            due_date: blockDate,
+            priority: 'medium',
+            estimate_minutes: blockMinutes,
+            list_id: STUDY_LIST,
+            kind: 'task',
+            subtopic_id: subtopicId || null,
+            topic_id: topicId || null,
+            paper_id: paperId || null,
+          },
+        });
+        app.applyState(created.state);
+        createdTaskId = created.data?.task?.id || '';
+        app.refreshAnalytics();
+        app.scheduleCloudSync();
+      } catch (error) {
+        app.toast(error instanceof Error ? error.message : 'Could not create that task.', 'error');
+        return true;
+      }
+    }
+    const taskIdRaw = createdTaskId || String(data.get('task_id') || '');
     let subtopicLabel: string | null = null;
     if (subtopicId) {
       const ref = findSubtopic(app, subjectId, subtopicId, topicId, paperId);
@@ -2433,7 +2915,7 @@ export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<
     app.ui.revBlockId = null;
     app.ui.revBlockSubject = '';
     app.render();
-    app.toast('Revision block saved.', 'success');
+    app.toast(createdTaskId ? 'New task created and linked to this block.' : 'Revision block saved.', 'success');
     return true;
   }
   if (form.dataset.form !== 'pomodoro') return false;
@@ -2464,6 +2946,12 @@ export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<
 /** Keyboard shortcuts for fast RAG rating (R / A / G). Returns true when handled. */
 export function handleStudyKeydown(app: App, event: KeyboardEvent): boolean {
   if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return false;
+  if (event.key === 'Escape' && app.ui.calTray && !app.ui.modal) {
+    event.preventDefault();
+    app.ui.calTray = null;
+    app.render();
+    return true;
+  }
   const onRag = app.ui.route === 'rag' || (app.ui.route === 'subject' && app.ui.subjectPage.tab === 'rag');
   if (!onRag || app.ui.modal || app.ui.study || app.ui.onboarding) return false;
   const key = event.key.toLowerCase();

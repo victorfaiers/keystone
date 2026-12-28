@@ -23,7 +23,20 @@ const TOPICS: { id: string; label: string; title: string; body: string }[] = [
     body: [
       '**Tasks** has its own section. Use **Brain dump** to type several tasks at once, one per line. Use **Homework** for class homework and **Study plan** for revision jobs. Press **New list** to make your own lists.',
       'Open a task and switch its type to **Homework** to set a booklet **week**, for example Week 1. Turn on **Repeats every week** and the week number and due date move on by one every Monday: Week 1 this week becomes Week 2 next week. Tick it off and it comes back next week with the new week number.',
-      'Link a task to a subject and a RAG subtopic. Press **Start** to run the focus timer on it. On the Calendar you can link a revision block to a task, and the Tasks widget on Android shows your open tasks with their week numbers.',
+      'Link a task to a subject and a RAG subtopic. Press **Start** to run the focus timer on it. On the Calendar you can drag a task onto a revision block or book a time for it, and the Tasks widget on Android shows your open tasks with their week numbers.',
+    ].join('\n\n'),
+  },
+  {
+    id: 'calendar',
+    label: 'Calendar',
+    title: 'Plan your week on the Calendar',
+    body: [
+      'The Calendar shows your school lessons (from your imported `.ics` file) next to your revision blocks, your own events and the time you book for tasks. Use the arrows to move a week and **This week** to come back.',
+      'Click any free time to open the **task tray**. Drag a task onto a revision block to link it to that block, or drop it on free time to book that slot. On a phone, tap a task, then tap a block or time. You can also type a new task in the tray.',
+      'Press **Add event** to add your own event. Click any event or booked task block to edit its time, mark the task done or remove it from the timetable.',
+      'Click a revision block to change its subject, link a task or subtopic, or type a **new task** for that block. Keystone adds the task to Study plan and links it to the block. Generated revision blocks stay clear of lessons and your own events.',
+      'The tips card explains the planner on first use. Press **Got it** to dismiss it and **How to plan** to show it again. Your events and booked tasks sync to your account like your revision plan.',
+      'To use your school timetable in your home Google account, open **Settings → Timetable → Google Calendar · export**.',
     ].join('\n\n'),
   },
   {

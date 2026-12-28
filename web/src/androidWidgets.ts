@@ -8,7 +8,7 @@ import { subjectIds, subjectInfo, taskBuckets } from './derive';
 import type { TaskView } from './taskSystem';
 import {
   addDaysKey, buildWeekPlan, dateKeyFromLocal, defaultRevisionSubjects, keyFromUtcMs, loadCalendar,
-  loadRevisionStore, mondayOf, normalizeRevisionConfig, weekdayIndex,
+  loadRevisionStore, loadUserEvents, mondayOf, normalizeRevisionConfig, weekdayIndex,
 } from './revision';
 import type { WeekDayPlan } from './revision';
 
@@ -133,8 +133,9 @@ export function buildWidgetSnapshot(app: App, now = new Date()): WidgetSnapshot 
   const mondayMs = mondayOf(now);
   const mondayKey = keyFromUtcMs(mondayMs);
   const dayMap = new Map<string, WeekDayPlan>();
+  const userEvents = loadUserEvents();
   for (let week = 0; week < 4; week += 1) {
-    const plan = buildWeekPlan(mondayMs + week * 7 * DAY_MS, config, calendar, store.overrides, now);
+    const plan = buildWeekPlan(mondayMs + week * 7 * DAY_MS, config, calendar, store.overrides, now, userEvents);
     for (const day of plan.days) dayMap.set(day.date, day);
   }
 

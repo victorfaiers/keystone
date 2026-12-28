@@ -175,14 +175,21 @@ function timetablePanel(app: App): string {
       <div class="tt-settings-actions">
         <input type="file" id="settings-timetable-input" accept=".ics,.ical,text/calendar" hidden />
         <button type="button" class="btn ${cal ? 'btn-secondary' : 'btn-primary'}" data-action="tt-pick-calendar">${icon('upload')} ${cal ? 'Replace calendar (.ics)' : 'Import school calendar (.ics)'}</button>
-        ${cal ? `<button type="button" class="btn btn-primary" data-action="tt-export-ics">${icon('download')} Export for Google Calendar (.ics)</button>` : ''}
-        ${cal ? `<button type="button" class="btn btn-secondary" data-action="tt-open-google-import">${icon('external-link')} Open Google Calendar import</button>` : ''}
         ${cal ? `<button type="button" class="btn btn-secondary" data-action="tt-remove-calendar">${icon('trash-2')} Remove calendar</button>` : ''}
         <button type="button" class="btn btn-ghost" data-action="go" data-route="timetable">${icon('calendar-days')} Open Calendar</button>
       </div>
     </div>
     <div class="settings-note">${icon('info')} <span><strong>Where to get the file:</strong> in Google Calendar open Settings → Import &amp; export → Export, or in Outlook use File → Save calendar. Pick your school calendar's <code>.ics</code> file. Timed events become lessons; all-day events are ignored. Lesson names such as “Maths” or “Chemistry” link to your Keystone subjects.</span></div>
-    <div class="settings-note">${icon('upload')} <span><strong>Sending it to your home Google account:</strong> if the school's file is corrupted or will not upload, press <strong>Export for Google Calendar</strong> above. Keystone writes a clean <code>.ics</code> with only your timed lessons. Then in Google Calendar open Settings → Import &amp; export → Import, choose <code>school-timetable.ics</code> and pick your home calendar.</span></div>
+    <div class="settings-block cal-export-settings" id="google-calendar-export">
+      <div class="settings-block-head"><h3>${icon('download')} Google Calendar · export</h3><span>${cal ? 'Optional' : 'Import a calendar first'}</span></div>
+      <p class="field-help">Use this timetable in your home Google account. Download only the school timetable as a clean <code>.ics</code> file. Google Calendar accepts it as it is: open <strong>Settings → Import &amp; export → Import</strong>, choose the file and pick your home calendar.</p>
+      ${cal
+        ? `<div class="tt-settings-actions cal-export-actions">
+            <button type="button" class="btn btn-primary" data-action="tt-export-ics">${icon('download')} Export timetable (.ics)</button>
+            <button type="button" class="btn btn-secondary" data-action="tt-open-google-import">${icon('external-link')} Open Google Calendar import</button>
+          </div>`
+        : `<p class="field-help">${icon('info')} Import your school calendar above first. Then you can export a clean copy for your home Google account here.</p>`}
+    </div>
     <div class="settings-block">
       <div class="settings-block-head"><h3>${icon('timer')} Revision load and session lengths</h3><span>For each subject</span></div>
       <p class="field-help">Choose how much revision each subject gets. <strong>Paused</strong> stops Smart Mix quizzes and drops the subject from the timetable — flashcards still open by hand. Session length sets how long one block lasts for that subject (10–90 minutes).</p>
@@ -209,8 +216,8 @@ function timetablePanel(app: App): string {
       </form>
     </div>
     <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('calendar-days')} Revision timetable</h3><span>Variable session lengths</span></div>
-      <p class="field-help">Build and edit your revision plan on the Calendar: choose subjects, blocks per day for school weeks and holiday weeks, then link any block to a task or RAG subtopic. School-week blocks start after your last lesson; holiday-week blocks start earlier and there are more of them. Low-load and paused subjects get less or no time. Your timetable and revision plan sync to your account and merge across your devices, and keep working offline.</p>
+      <div class="settings-block-head"><h3>${icon('calendar-days')} Revision plan</h3><span>On the Calendar</span></div>
+      <p class="field-help">Choose subjects and blocks per day on the Calendar. School blocks start after lessons; free-day blocks start at 10:00. Paused subjects get no blocks.</p>
       <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="timetable">${icon('arrow-right')} Open Calendar</button>
     </div>
   </div>`;

@@ -64,18 +64,25 @@ lessons, the Calendar plans 20-minute revision blocks: a separate plan for schoo
 weeks (fewer blocks, starting after your last lesson or event) and holiday weeks
 (more blocks, starting earlier), so revision never overlaps school. Choose your own
 subjects and block counts or shuffle the order, and link each block to a task or RAG
-subtopic. Your imported timetable, calendar and revision plan sync to your account
-as workspace documents: sign in on a new phone or computer and they arrive by
-themselves, edits made offline merge when you reconnect, and a block hidden or
-deleted on one device stays deleted. **Download timetable (.ics)** in Settings →
-Timetable or on the Calendar exports only your school timetable as a clean iCalendar
-file that Google Calendar, Outlook and Apple Calendar accept (CRLF line endings,
-75-octet folding, UTC times that respect summer time, stable event IDs so a repeat
-import can match the same events in the same calendar instead of adding duplicates
-where the calendar app supports it). Google Calendar imports it from Settings →
-Import & export → Import; the card has a button that opens that page and explains
-the two clicks, because Google has no way to push a calendar file into a personal
-account silently.
+subtopic. The Calendar is also a planner you can use by hand: click any free time to
+open a tray of your open tasks, drag a task onto a revision block to link it, or
+drop it on spare time to book that slot (on a phone, tap a task then tap a block or
+time). Add your own events with **Add event**, and in a revision block create a new
+study task for that block straight from the block editor. Booked tasks appear as
+task blocks that open the task or mark it done, and generated revision blocks stay
+clear of your own events. A short, dismissible tips card explains the planner on
+first use. Your imported timetable, calendar, revision plan, events and booked
+tasks sync to your account as workspace documents: sign in on a new phone or
+computer and they arrive by themselves, edits made offline merge when you
+reconnect, and a block hidden or deleted on one device stays deleted. **Google
+Calendar · export** lives in Settings → Timetable: **Export timetable (.ics)**
+downloads only your school timetable as a clean iCalendar file that Google
+Calendar, Outlook and Apple Calendar accept (CRLF line endings, 75-octet folding,
+UTC times that respect summer time, stable event IDs so a repeat import can match
+the same events in the same calendar instead of adding duplicates where the
+calendar app supports it). The same block has a button that opens Google
+Calendar's Import & export page and explains the two clicks, because Google has no
+way to push a calendar file into a personal account silently.
 - **Works for any school** — no school names in the app. Exam boards and
   specifications are shown per subject (Knowledge → Exam boards), study techniques
   (Knowledge → Study techniques) are school-neutral and evidence-based, and the school
