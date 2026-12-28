@@ -418,8 +418,8 @@ const widgetStrings = `<?xml version="1.0" encoding="utf-8"?>
     <string name="keystone_widget_calendar_label">Calendar</string>
     <string name="keystone_widget_timetable_label">Timetable</string>
     <string name="keystone_widget_tasks_description">Your open Keystone tasks, sorted by due date.</string>
-    <string name="keystone_widget_calendar_description">Today's school events, revision blocks and tasks, with a week strip.</string>
-    <string name="keystone_widget_timetable_description">Today's school lessons from your timetable.</string>
+    <string name="keystone_widget_calendar_description">School events, revision blocks and tasks for today, with a week strip.</string>
+    <string name="keystone_widget_timetable_description">School lessons for today from your timetable.</string>
 </resources>
 `;
 writeIfChanged(join(resDir, 'values/keystone_widgets.xml'), widgetStrings);

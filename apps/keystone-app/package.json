@@ -1,6 +1,6 @@
 {
   "name": "keystone-app",
-  "version": "0.1.28",
+  "version": "0.1.29",
   "private": true,
   "description": "Tauri 2 shell for the Keystone Windows and Android apps.",
   "scripts": {
