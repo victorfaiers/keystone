@@ -2,10 +2,11 @@ import type { App } from '../app';
 import { isOnline, listLocalBackups } from '../core';
 import { subjectIds, subjectInfo } from '../derive';
 import { esc, examCountdown, fmtDateKeyLong, fmtRelative, icon, initials, plural, tint } from '../ui';
-import { loadCalendar } from '../revision';
-import { loadPrefs } from '../examStore';
+import { REVISION_LOAD_OPTIONS, SESSION_MINUTE_OPTIONS, defaultRevisionSubjects, loadCalendar, loadRevisionStore, normalizeRevisionConfig, revisionLoad, revisionMinutes } from '../revision';
+import { ACCENTS, loadPrefs } from '../examStore';
 import { isMobileShell, isTauri, isTouchUI } from '../vault';
 import { modalHeader } from './sync';
+import { feedbackButton } from './feedback';
 
 /** One-line summary of the admin update check for the server admin card. */
 function serverAdminSummary(app: App): { text: string; tone: 'ok' | 'info' | 'error' } {
@@ -32,6 +33,7 @@ function profilePanel(app: App): string {
   const p = app.ws.profile!;
   const exam = examCountdown(p.exam_date);
   const ids = subjectIds(p);
+  const prefs = loadPrefs();
   return `<div class="settings-section">
     <div class="profile-banner">
       <div class="profile-avatar">${esc(initials(p.name))}</div>
@@ -55,11 +57,33 @@ function profilePanel(app: App): string {
         }).join('')}
       </div>
       <div class="theme-picker accent-picker" role="group" aria-label="Accent colour">
-        ${([['pine', 'Pine', '#1d6252'], ['cobalt', 'Cobalt', '#2a4fc0'], ['plum', 'Plum', '#7a3d8f']] as const).map(([key, label, swatch]) => {
-          const active = (loadPrefs().accent || 'pine') === key;
-          return `<button type="button" class="theme-option ${active ? 'is-active' : ''}" data-action="accent-set" data-accent="${key}" aria-pressed="${active}"><span class="accent-swatch" style="background:${swatch}"></span><span>${label}</span></button>`;
+        ${ACCENTS.map((a) => {
+          const active = (prefs.accent || 'pine') === a.key;
+          return `<button type="button" class="theme-option ${active ? 'is-active' : ''}" data-action="accent-set" data-accent="${a.key}" aria-pressed="${active}"><span class="accent-swatch" style="background:${a.swatch}"></span><span>${esc(a.label)}</span></button>`;
         }).join('')}
       </div>
+    </div>
+    <div class="settings-block">
+      <div class="settings-block-head"><h3>Personalisation</h3><span>Saved on this device</span></div>
+      <div class="prefs-group">
+        <span class="field-label">Text size</span>
+        <div class="chip-row" role="group" aria-label="Text size">
+          ${([['sm', 'Small'], ['md', 'Standard'], ['lg', 'Large']] as const).map(([v, l]) => `<button type="button" class="choice-chip ${prefs.fontSize === v ? 'is-selected' : ''}" data-action="pref-set" data-pref="fontSize" data-value="${v}" aria-pressed="${prefs.fontSize === v}">${l}</button>`).join('')}
+        </div>
+      </div>
+      <div class="prefs-group">
+        <span class="field-label">Layout density</span>
+        <div class="chip-row" role="group" aria-label="Layout density">
+          ${([['comfortable', 'Comfortable'], ['compact', 'Compact']] as const).map(([v, l]) => `<button type="button" class="choice-chip ${prefs.density === v ? 'is-selected' : ''}" data-action="pref-set" data-pref="density" data-value="${v}" aria-pressed="${prefs.density === v}">${l}</button>`).join('')}
+        </div>
+      </div>
+      <div class="prefs-group">
+        <span class="field-label">Font</span>
+        <div class="chip-row" role="group" aria-label="Font">
+          ${([['default', 'Default'], ['readable', 'Readable'], ['rounded', 'Rounded']] as const).map(([v, l]) => `<button type="button" class="choice-chip ${prefs.font === v ? 'is-selected' : ''}" data-action="pref-set" data-pref="font" data-value="${v}" aria-pressed="${prefs.font === v}">${l}</button>`).join('')}
+        </div>
+      </div>
+      <label class="prefs-toggle"><input type="checkbox" ${prefs.reduceMotion ? 'checked' : ''} data-action="pref-set" data-pref="reduceMotion" data-value="${prefs.reduceMotion ? '0' : '1'}" /><span><strong>Reduce motion</strong> — turn off animations and smooth scrolling</span></label>
     </div>
     <div class="settings-block">
       <div class="settings-block-head"><h3>Your subjects</h3><span>${plural(ids.length, 'subject')}</span></div>
@@ -111,6 +135,8 @@ function profilePanel(app: App): string {
       <button type="button" class="btn btn-secondary" data-action="open-help" data-topic="start">${icon('circle-help')} Open help</button>
       <button type="button" class="btn btn-secondary" data-action="open-sync">${icon('user-round')} Open account</button>
       <button type="button" class="btn btn-secondary" data-action="open-vault">${icon('folder-sync')} Open Obsidian vault</button>
+      ${feedbackButton('Send feedback', 'btn btn-secondary')}
+      ${app.ui.account?.is_admin ? `<button type="button" class="btn btn-primary" data-action="open-admin">${icon('shield-check')} Admin panel</button>` : ''}
     </div>
   </div>`;
 }
@@ -120,6 +146,9 @@ function timetablePanel(app: App): string {
   const enabled = Boolean(cal && cal.enabled);
   const mapped = cal ? cal.events.filter((e) => e.k).length : 0;
   const notice = app.ui.timetableNotice;
+  const profile = app.ws.profile!;
+  const expanded = subjectIds(profile).flatMap((id) => (id === 'combined-science' ? ['biology', 'chemistry', 'physics'] : [id]));
+  const revCfg = normalizeRevisionConfig(loadRevisionStore().config, defaultRevisionSubjects(subjectIds(profile)));
   return `<div class="settings-section">
     <div class="settings-intro">
       <h3>${icon('calendar-days')} School timetable</h3>
@@ -154,8 +183,33 @@ function timetablePanel(app: App): string {
     <div class="settings-note">${icon('info')} <span><strong>Where to get the file:</strong> in Google Calendar open Settings → Import &amp; export → Export, or in Outlook use File → Save calendar. Pick your school calendar's <code>.ics</code> file. Timed events become lessons; all-day events are ignored. Lesson names such as “Maths” or “Chemistry” link to your Keystone subjects.</span></div>
     <div class="settings-note">${icon('upload')} <span><strong>Sending it to your home Google account:</strong> if the school's file is corrupted or will not upload, press <strong>Export for Google Calendar</strong> above. Keystone writes a clean <code>.ics</code> with only your timed lessons. Then in Google Calendar open Settings → Import &amp; export → Import, choose <code>school-timetable.ics</code> and pick your home calendar.</span></div>
     <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('timer')} Revision timetable</h3><span>20-minute blocks</span></div>
-      <p class="field-help">Build and edit your revision plan on the Calendar: choose subjects, blocks per day for school weeks and holiday weeks, then link any block to a task or RAG subtopic. School-week blocks start after your last lesson; holiday-week blocks start earlier and there are more of them. Your timetable and revision plan sync to your account and merge across your devices, and keep working offline.</p>
+      <div class="settings-block-head"><h3>${icon('timer')} Revision load and session lengths</h3><span>For each subject</span></div>
+      <p class="field-help">Choose how much revision each subject gets. <strong>Paused</strong> stops Smart Mix quizzes and drops the subject from the timetable — flashcards still open by hand. Session length sets how long one block lasts for that subject (10–90 minutes).</p>
+      <form class="revision-load-form" data-form="revision-load">
+        ${expanded.map((id) => {
+          const s = subjectInfo(app.catalog, id);
+          const load = revisionLoad(revCfg, id);
+          const mins = revisionMinutes(revCfg, id);
+          return `<div class="revision-load-row">
+            <span class="revision-load-name">${icon(s.icon)} ${esc(s.short_name || s.name)}</span>
+            <label class="field"><span class="field-label">Revision load</span>
+              <select class="select" name="load-${esc(id)}" aria-label="${esc(s.name)} revision load">
+                ${REVISION_LOAD_OPTIONS.map((o) => `<option value="${o.value}" ${load === o.value ? 'selected' : ''}>${o.label}</option>`).join('')}
+              </select>
+            </label>
+            <label class="field"><span class="field-label">Session length</span>
+              <select class="select" name="minutes-${esc(id)}" aria-label="${esc(s.name)} session length">
+                ${SESSION_MINUTE_OPTIONS.map((m) => `<option value="${m}" ${mins === m ? 'selected' : ''}>${m} min</option>`).join('')}
+              </select>
+            </label>
+          </div>`;
+        }).join('')}
+        <div class="form-actions"><button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save revision load</button></div>
+      </form>
+    </div>
+    <div class="settings-block">
+      <div class="settings-block-head"><h3>${icon('calendar-days')} Revision timetable</h3><span>Variable session lengths</span></div>
+      <p class="field-help">Build and edit your revision plan on the Calendar: choose subjects, blocks per day for school weeks and holiday weeks, then link any block to a task or RAG subtopic. School-week blocks start after your last lesson; holiday-week blocks start earlier and there are more of them. Low-load and paused subjects get less or no time. Your timetable and revision plan sync to your account and merge across your devices, and keep working offline.</p>
       <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="timetable">${icon('arrow-right')} Open Calendar</button>
     </div>
   </div>`;
@@ -178,25 +232,14 @@ function aiPanel(app: App): string {
       <span class="chat-status-dot ${ready ? 'is-online' : ''}"></span>
       <div>
         <strong>${ready ? 'AI is ready to use' : online ? 'AI is not set up on the server yet' : 'Offline — AI works again when you reconnect'}</strong>
-        <span>${ready ? `Provided by ${esc(provider)}${model ? ` · model ${esc(model)}` : ''}. Everyone who uses this server gets it automatically.` : 'Ask the server owner to set up AI for this server. All AI features then work for everyone. Without it, everything else still works.'}</span>
+        <span>${ready ? `Provided by ${esc(provider)}${model ? ` · model ${esc(model)}` : ''}. Everyone who uses this server gets it automatically.` : accountIsAdmin ? 'Set up AI in the Admin panel. All AI features then work for everyone.' : 'AI is not ready yet. Try again later. Without it, everything else still works.'}</span>
       </div>
     </div>
     ${accountIsAdmin ? `${test.message ? `<div class="ai-test-result ${test.ok === true ? 'is-ok' : test.ok === false ? 'is-error' : ''}">${icon(test.ok === true ? 'circle-check' : test.ok === false ? 'circle-alert' : 'loader-circle')} <span>${esc(test.message)}</span></div>` : ''}
     <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('plug')} Test AI connection</h3><span>${ready ? `${esc(provider)}${model ? ` · ${esc(model)}` : ''}` : 'Waiting for the server owner'}</span></div>
+      <div class="settings-block-head"><h3>${icon('plug')} Test AI connection</h3><span>${ready ? `${esc(provider)}${model ? ` · ${esc(model)}` : ''}` : 'Not ready'}</span></div>
       <p class="field-help">Sends one short message through the server to check that the provider answers. Your tutor, card generator and explanations use the same connection.</p>
       <button type="button" class="btn btn-secondary btn-sm" data-action="ai-test" ${test.loading || !online ? 'disabled' : ''}>${icon(test.loading ? 'loader-circle' : 'plug')} ${test.loading ? 'Testing…' : 'Test AI connection'}</button>
-    </div>
-    <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('server')} For the server owner</h3><span>One file, every user</span></div>
-      <p class="field-help">Put <code>ai.config.json</code> in the Keystone folder next to <code>npm start</code>, with the provider, URL and key. For example:</p>
-      <pre class="ai-config-sample">{
-  "provider": "openrouter",
-  "base_url": "https://openrouter.ai/api/v1",
-  "api_key": "your-key",
-  "model": "openai/gpt-4o-mini"
-}</pre>
-      <p class="field-help">Works with Omniroute, OpenAI, OpenRouter, Groq, Google Gemini, DeepSeek, Mistral, xAI, Ollama or any OpenAI-compatible endpoint. Edits to the file apply without a restart. Everyone who signs in to this server gets AI automatically.</p>
     </div>` : ''}
     <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> prompts include only what you type plus a short profile summary (year group, tiers and subjects), and they go through your Keystone server to the AI provider set up on this server. Your notes, cards and keys are never used for training by Keystone.</span></div>
   </div>`;
@@ -217,9 +260,9 @@ function dataPanel(app: App): string {
     ? upd.available
       ? `Version ${upd.latestVersion} is ready. Press Update app to install it. Your work stays on this device.`
       : `Keystone checks for a newer app when it starts and when you return to it. You have v${app.version}.`
-    : accountIsAdmin
-      ? `Every build bumps the version by +0.01 in GitHub. Pull the newest code from GitHub, rebuild and restart from Server admin below, or run <code>npm run update</code> on the server. Then reload this page.`
-      : `Ask the server owner to update the server, then reload this page. You have Keystone v${app.version}.`;
+          : accountIsAdmin
+      ? `Open the Admin panel to check for updates, rebuild and restart the server. You have Keystone v${app.version}.`
+      : `Updates are managed for this server. You have Keystone v${app.version}.`;
   const adminEmail = app.ui.account?.user?.email || '';
   const adminSummary = serverAdminSummary(app);
   const adminLog = admin.status?.log_tail || '';
@@ -289,17 +332,12 @@ function dataPanel(app: App): string {
       <button type="button" class="btn btn-danger btn-sm" data-action="ask-reset">${icon('trash-2')} Reset…</button>
     </div>
     ${accountIsAdmin ? `<div class="settings-block server-admin-block">
-      <div class="settings-block-head"><h3>${icon('server')} Server admin</h3><span>Signed in as ${esc(adminEmail || 'server admin')}</span></div>
-      <p class="field-help">You are signed in as the server admin. The server pulls the newest code from GitHub, backs up the database, rebuilds the website and server, then restarts by itself. This page reloads when the new version is ready.</p>
+      <div class="settings-block-head"><h3>${icon('shield-check')} Admin panel</h3><span>Signed in as ${esc(adminEmail || 'admin')}</span></div>
+      <p class="field-help">Manage backups, accounts, the AI provider, feedback and server maintenance in one place.</p>
       <div class="head-actions" style="width:auto;margin-top:10px">
-        <button type="button" class="btn btn-secondary btn-sm" data-action="server-admin-check" ${admin.loading || admin.updating ? 'disabled' : ''}>${icon(admin.loading ? 'loader-circle' : 'refresh-cw', admin.loading ? 'spin' : '')} ${admin.loading ? 'Checking…' : 'Check for updates'}</button>
-        <button type="button" class="btn btn-primary btn-sm" data-action="server-update" ${admin.loading || admin.updating ? 'disabled' : ''}>${icon(admin.updating ? 'loader-circle' : 'upload', admin.updating ? 'spin' : '')} ${admin.updating ? 'Updating…' : 'Update server'}</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="open-admin">${icon('shield-check')} Open admin panel</button>
       </div>
-      ${adminSummary.text ? `<div class="ai-test-result ${adminSummary.tone === 'ok' ? 'is-ok' : adminSummary.tone === 'error' ? 'is-error' : ''}">${icon(adminSummary.tone === 'ok' ? 'circle-check' : adminSummary.tone === 'error' ? 'circle-alert' : 'info')} <span>${esc(adminSummary.text)}</span></div>` : ''}
-      ${admin.message ? `<div class="ai-test-result ${admin.ok === true ? 'is-ok' : admin.ok === false ? 'is-error' : ''}">${icon(admin.ok === true ? 'circle-check' : admin.ok === false ? 'circle-alert' : 'info')} <span>${esc(admin.message)}</span></div>` : ''}
-      ${adminLog ? `<pre class="ai-config-sample server-admin-log">${esc(adminLog)}</pre>` : ''}
-    </div>
-    <div class="settings-note">${icon('terminal')} <span><strong>Updating a self-hosted copy:</strong> run <code>npm run update</code> (in Git Bash on Windows) on the server to pull the newest code from GitHub, rebuild the WASM engine, website, web app and server, and restart the server automatically. Version bumps are committed and pushed to GitHub, not made on the server. Run <code>npm test</code> to run the checks. Windows and Android packages rebuild with the Tauri scripts in <code>scripts/</code>; see <code>docs/RUNNING.md</code>.</span></div>` : ''}
+    </div>` : ''}
   </div>`;
 }
 

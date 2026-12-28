@@ -9,6 +9,7 @@ import {
   scoreQuestion, summarizeAttempt, type AttemptSummary, type PaperAttempt,
 } from '../examStore';
 import { isEssayQuestion, isMatchingQuestion } from '../marking';
+import { describeScheme, schemeForQuestion } from '../examSchemes';
 import { questionsForPaper } from '../paperBank';
 import { esc, fmtDuration, icon, plural, renderMarkdown, tint } from '../ui';
 
@@ -235,8 +236,8 @@ function renderAiPanel(attempt: PaperAttempt, q: PaperQuestion): string {
   const ai = attempt.ai;
   return `<section class="ai-mark-panel">
     <div class="ai-mark-head">
-      <div><p class="ai-mark-kicker">${icon('sparkles')} Strict examiner marking</p><h3>AI marking</h3></div>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="papers-ai-mark" ${ai?.loading ? 'disabled' : ''}>${icon(ai?.loading ? 'loader-circle' : 'sparkles', ai?.loading ? 'spin' : '')} ${ai?.loading ? 'Marking…' : ai?.result ? 'Mark again' : 'Mark with AI'}</button>
+      <div><p class="ai-mark-kicker">${icon('sparkles')} Mark scheme first · AI for the rest</p><h3>Auto marking</h3></div>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="papers-ai-mark" ${ai?.loading ? 'disabled' : ''}>${icon(ai?.loading ? 'loader-circle' : 'sparkles', ai?.loading ? 'spin' : '')} ${ai?.loading ? 'Marking…' : ai?.result ? 'Mark again' : 'Mark this answer'}</button>
     </div>
     ${ai?.error ? `<p class="form-error" role="alert">${esc(ai.error)}</p>` : ''}
     ${ai?.result ? `<div class="ai-result">
@@ -277,10 +278,12 @@ function attemptHeaderHtml(app: App, attempt: PaperAttempt, q: PaperQuestion, qu
       ${attempt.countdown ? `<span class="pq-timer pq-timer-count ${attempt.paused ? 'is-paused' : ''}" title="Time remaining">${icon('timer')} <span data-paper-countdown>${countdownText}</span></span>
         <button type="button" class="btn btn-ghost btn-sm" data-action="papers-timer-pause" aria-pressed="${attempt.paused}">${icon(attempt.paused ? 'play' : 'pause')} ${attempt.paused ? 'Resume' : 'Pause'}</button>` : ''}
       <button type="button" class="btn btn-ghost btn-sm" data-action="papers-end">${icon('log-out')} Save &amp; exit</button>
-      <button type="button" class="btn btn-ghost btn-sm" data-action="papers-finish" title="Mark now and see results">${icon('check-check')} Finish</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="papers-auto-mark" title="Mark every answer against the mark scheme, then finish" ${p.autoMark?.running ? 'disabled' : ''}>${icon(p.autoMark?.running ? 'loader-circle' : 'list-checks', p.autoMark?.running ? 'spin' : '')} ${p.autoMark?.running ? `Marking ${p.autoMark.done}/${p.autoMark.total}…` : 'Auto-mark whole paper'}</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="papers-finish" title="Finish and see your current marks">${icon('check-check')} Finish</button>
     </div>
   </header>
   <div class="pq-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="Paper progress"><span style="width:${Math.max(2, progress)}%"></span></div>
+  ${p.autoMark ? `<div class="pq-automark" role="status">${icon(p.autoMark.running ? 'loader-circle' : 'circle-check', p.autoMark.running ? 'spin' : '')} <span>${esc(p.autoMark.message)}</span></div>` : ''}
   ${attempt.paused ? `<div class="pq-paused-banner" role="status">${icon('pause')} Timer paused. Your answers are saved. <button type="button" class="link-btn small" data-action="papers-timer-pause">Resume timer</button></div>` : ''}`;
 }
 
@@ -555,6 +558,11 @@ function listHtml(app: App): string {
         <button type="button" class="link-btn small danger" data-action="papers-delete-custom" data-id="${esc(custom.id)}">${icon('trash-2')} Delete</button>
       </div>` : ''}
     </div>
+    ${(() => {
+      const scheme = schemeForQuestion({ subjectId: subject.id, paper: custom ? '' : p.paper }, board);
+      const line = describeScheme(scheme, custom ? '' : p.paper);
+      return `<div class="pq-scheme-card">${icon('badge-check')} <div><strong>${esc(line)}</strong><span>Exam board and mark scheme detected automatically. Marking matches the local mark scheme first and only asks AI for ambiguous wording and essays.</span></div></div>`;
+    })()}
 
     <div class="pq-toolbar">
       <div class="pq-filters">

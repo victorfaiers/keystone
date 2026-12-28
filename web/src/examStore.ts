@@ -564,15 +564,41 @@ export function saveExamPlan(list: ExamEntry[]): void {
 // Local prefs (theme + notices)
 // ---------------------------------------------------------------------------
 
+export type AccentName = 'pine' | 'cobalt' | 'plum' | 'amber' | 'rose' | 'slate';
+export type FontSizeName = 'sm' | 'md' | 'lg';
+export type DensityName = 'comfortable' | 'compact';
+export type FontName = 'default' | 'readable' | 'rounded';
+
 export interface LocalPrefs {
   theme: 'light' | 'dark' | 'contrast';
-  accent?: 'pine' | 'cobalt' | 'plum';
+  accent?: AccentName;
+  /** Text size across the app. */
+  fontSize?: FontSizeName;
+  /** Spacing density. */
+  density?: DensityName;
+  /** Turn off animations and transitions. */
+  reduceMotion?: boolean;
+  /** Body font. */
+  font?: FontName;
 }
+
+export const ACCENTS: { key: AccentName; label: string; swatch: string }[] = [
+  { key: 'pine', label: 'Pine', swatch: '#1d6252' },
+  { key: 'cobalt', label: 'Cobalt', swatch: '#2a4fc0' },
+  { key: 'plum', label: 'Plum', swatch: '#7a3d8f' },
+  { key: 'amber', label: 'Amber', swatch: '#b45309' },
+  { key: 'rose', label: 'Rose', swatch: '#be185d' },
+  { key: 'slate', label: 'Slate', swatch: '#475569' },
+];
 
 export function loadPrefs(): LocalPrefs {
   const raw = readStore<Partial<LocalPrefs>>(STORAGE.prefs, {});
   const theme = raw.theme === 'dark' || raw.theme === 'contrast' ? raw.theme : 'light';
-  return { theme, accent: raw.accent || 'pine' };
+  const accent: AccentName = ACCENTS.some((a) => a.key === raw.accent) ? (raw.accent as AccentName) : 'pine';
+  const fontSize: FontSizeName = raw.fontSize === 'sm' || raw.fontSize === 'lg' ? raw.fontSize : 'md';
+  const density: DensityName = raw.density === 'compact' ? 'compact' : 'comfortable';
+  const font: FontName = raw.font === 'readable' || raw.font === 'rounded' ? raw.font : 'default';
+  return { theme, accent, fontSize, density, reduceMotion: raw.reduceMotion === true, font };
 }
 
 export function savePrefs(prefs: LocalPrefs): void {
@@ -582,8 +608,13 @@ export function savePrefs(prefs: LocalPrefs): void {
 
 export function applyTheme(prefs: LocalPrefs = loadPrefs()): void {
   if (typeof document === 'undefined') return;
-  document.documentElement.dataset.theme = prefs.theme;
-  document.documentElement.dataset.accent = prefs.accent || 'pine';
+  const html = document.documentElement;
+  html.dataset.theme = prefs.theme;
+  html.dataset.accent = prefs.accent || 'pine';
+  html.dataset.fontsize = prefs.fontSize || 'md';
+  html.dataset.density = prefs.density || 'comfortable';
+  html.dataset.motion = prefs.reduceMotion ? 'reduce' : 'full';
+  html.dataset.font = prefs.font || 'default';
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', prefs.theme === 'light' ? '#f3f5f7' : prefs.theme === 'dark' ? '#0e1622' : '#000000');
 }

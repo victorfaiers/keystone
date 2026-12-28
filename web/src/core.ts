@@ -493,6 +493,61 @@ export async function accountRestoreCloud(records: SyncRecord[]): Promise<{ curs
   return { cursor: typeof data.cursor === 'number' ? data.cursor : 0 };
 }
 
+/** Delete the signed-in account. It can be restored by signing in again within 3 days. */
+export async function accountDelete(password: string): Promise<{ restoreDays: number; message: string }> {
+  let res: Response;
+  try {
+    res = await apiFetch('/api/account/delete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+  } catch {
+    throw new Error('Could not reach the Keystone server. Check your connection and try again.');
+  }
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not delete the account.'));
+  return {
+    restoreDays: typeof data.restore_days === 'number' ? data.restore_days : 3,
+    message: apiMessage(data, 'Your account is deleted.'),
+  };
+}
+
+/** Send a piece of feedback to the server owner. Works with or without an account. */
+export async function sendFeedback(input: { kind: string; message: string; page?: string }): Promise<{ message: string }> {
+  let res: Response;
+  try {
+    res = await apiFetch('/api/feedback', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+  } catch {
+    throw new Error('Could not reach the Keystone server. Check your connection and try again.');
+  }
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not send your feedback.'));
+  return { message: apiMessage(data, 'Thank you. Your feedback was sent.') };
+}
+
+/** Call an admin panel endpoint. GET when `body` is omitted, POST JSON otherwise. */
+export async function adminRequest<T = Record<string, unknown>>(path: string, body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await apiFetch(path, {
+      method: body === undefined ? 'GET' : 'POST',
+      cache: 'no-store',
+      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error('Could not reach the Keystone server. Check your connection and try again.');
+  }
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, `The server returned ${res.status}.`));
+  return data as unknown as T;
+}
+
 // ----------------------------- AI -----------------------------
 
 export class AiRequestError extends Error {
@@ -517,9 +572,9 @@ export function isAbortError(error: unknown): boolean {
 
 function friendlyAiError(status: number, payload: Record<string, unknown>): string {
   const message = typeof payload.message === 'string' ? payload.message : '';
-  if (status === 401 || status === 403) return 'The AI service rejected the server key. Ask the server owner to check the AI setup.';
+  if (status === 401 || status === 403) return 'The AI service rejected the server key. AI will work again once the server AI settings are fixed.';
   if (status === 429) return 'The AI service is busy or you reached its rate limit. Wait a moment and try again.';
-  if (status === 502 || status === 503 || status === 504) return message || 'The AI service is not set up or not reachable right now. Check your connection, or ask the server owner to check the AI setup, then try again.';
+  if (status === 502 || status === 503 || status === 504) return message || 'The AI service is not reachable right now. Check your connection and try again in a moment.';
   return message || 'The AI request failed. Try again.';
 }
 

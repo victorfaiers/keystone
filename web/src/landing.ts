@@ -105,8 +105,8 @@ function webCard(recommended: boolean): string {
     ${rec}
     <p class="dl-file">keystone · on this website</p>
     <p class="dl-meta">Works on school PCs, Windows, Mac, iPad and Android browsers</p>
-    <a class="dl-btn" href="/app/">Open the web app ${ICON.arrow}</a>
-    <p class="dl-help">Sign in once and your work follows you, or continue without an account. You can install it from the browser menu too.</p>
+    <a class="dl-btn" href="/app/">Already have an account? Log in ${ICON.arrow}</a>
+    <p class="dl-help">No account? <a class="auth-link" href="/app/?guest=1&sync=1">Sync without an account</a> with one code on all your devices, or work on this device only. You can install it from the browser menu too.</p>
   </article>`;
 }
 

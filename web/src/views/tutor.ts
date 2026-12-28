@@ -97,8 +97,8 @@ export function renderTutor(app: App): string {
     ${!configured ? `<div class="ai-banner" role="status">
       <span class="ai-banner-icon">${icon('sparkles')}</span>
       <div class="ai-banner-copy">
-        <strong>AI is not set up on this server yet</strong>
-        <span>Ask the server owner to set up AI for this server. Then the tutor, card generator and explanations work here for everyone automatically.</span>
+        <strong>AI is not ready yet</strong>
+        <span>The tutor, card generator and explanations work here automatically once AI is ready. Everything else still works.</span>
       </div>
       <button type="button" class="btn btn-primary btn-sm" data-action="open-ai-settings">${icon('plug')} See AI setup</button>
     </div>` : ''}

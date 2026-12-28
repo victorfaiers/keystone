@@ -4,7 +4,7 @@ import { esc, icon, plural, tint } from '../ui';
 import { subtopicSelectHtml } from '../taskLinks';
 import {
   BLOCK_MINUTES, MAX_BLOCKS_PER_DAY, buildWeekPlan, dateFromKey, defaultRevisionSubjects, loadCalendar,
-  loadRevisionStore, minutesOf, mondayOf, normalizeRevisionConfig, weekdayIndex,
+  loadRevisionStore, minutesOf, mondayOf, normalizeRevisionConfig, revisionLoad, weekdayIndex,
   type RevisionBlock, type RevisionConfig, type RevisionOverride, type SchoolCalendar, type SchoolEvent, type WeekPlan,
 } from '../revision';
 import { modalHeader } from './sync';
@@ -19,8 +19,11 @@ const DAY_MS = 86400000;
 
 function profilePool(app: App, extra: string[] = []): string[] {
   const ids = defaultRevisionSubjects(subjectIds(app.ws.profile));
-  for (const id of extra) if (id && !ids.includes(id)) ids.push(id);
-  return ids;
+  const config = loadRevisionStore().config;
+  // Paused subjects are left out of the timetable mix unless a block explicitly uses them.
+  const active = ids.filter((id) => extra.includes(id) || revisionLoad(config, id) > 0);
+  for (const id of extra) if (id && !active.includes(id)) active.push(id);
+  return active;
 }
 
 /** Everything the calendar view and the block editor need for the shown week. */
@@ -242,10 +245,10 @@ export function renderTimetable(app: App): string {
 
   const weekNote = calendarActive
     ? plan.kind === 'school'
-      ? `School week from your imported calendar: ${plural(plan.lessonCount, 'lesson')} across ${plural(plan.days.filter((d) => d.hasLessons).length, 'school day')}. You do ${config.schoolBlocks} × 20-minute revision ${config.schoolBlocks === 1 ? 'block' : 'blocks'} a day, after your last lesson or event.`
-      : `Holiday week: your imported calendar has no lessons. You do ${config.holidayBlocks} × 20-minute revision ${config.holidayBlocks === 1 ? 'block' : 'blocks'} a day, with earlier start times.`
+      ? `School week from your imported calendar: ${plural(plan.lessonCount, 'lesson')} across ${plural(plan.days.filter((d) => d.hasLessons).length, 'school day')}. You do ${config.schoolBlocks} revision ${config.schoolBlocks === 1 ? 'block' : 'blocks'} a day, after your last lesson or event.`
+      : `Holiday week: your imported calendar has no lessons. You do ${config.holidayBlocks} revision ${config.holidayBlocks === 1 ? 'block' : 'blocks'} a day, with earlier start times.`
     : calendar && !calendar.enabled
-      ? `Your school timetable is turned off, so this is a default week: weekdays ${config.schoolBlocks} × 20-minute ${config.schoolBlocks === 1 ? 'block' : 'blocks'} from 16:30, weekends ${config.holidayBlocks} × 20-minute ${config.holidayBlocks === 1 ? 'block' : 'blocks'} from 10:00.`
+      ? `Your school timetable is turned off, so this is a default week: weekdays ${config.schoolBlocks} ${config.schoolBlocks === 1 ? 'block' : 'blocks'} from 16:30, weekends ${config.holidayBlocks} ${config.holidayBlocks === 1 ? 'block' : 'blocks'} from 10:00.`
       : `Default week: import your school calendar to see lessons. Until then, weekdays use the school-week count (${config.schoolBlocks}) from 16:30 and weekends use the holiday-week count (${config.holidayBlocks}) from 10:00.`;
 
   // ----- revision plan form -----
@@ -268,9 +271,9 @@ export function renderTimetable(app: App): string {
         <p class="eyebrow">Revision timetable</p>
         <h2>Build your revision week</h2>
       </div>
-      <span class="cal-pill">${icon('timer')} 20-minute blocks</span>
+      <span class="cal-pill">${icon('timer')} Your session lengths</span>
     </div>
-    <p class="field-help">Keystone spreads these subjects across the week. Tap any block to change it.</p>
+    <p class="field-help">Keystone spreads these subjects across the week using each subject's revision load and session length. Paused subjects are left out. Change them in Settings → Timetable. Tap any block to change it.</p>
     <div class="field">
       <span class="field-label">Subjects in your revision mix</span>
       ${pool.length ? `<div class="cal-subjects">${subjectChecks}</div>` : `<p class="field-help">Add subjects to your profile first.</p>`}

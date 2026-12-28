@@ -6,12 +6,19 @@
 
 use keystone_core::sync::workspace_id as derive_workspace_id;
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SESSION_DAYS: i64 = 60;
+
+/// Days a deleted account can be restored by signing in again (or from the admin panel).
+pub const DELETE_GRACE_DAYS: i64 = 3;
+const DELETE_GRACE_MS: i64 = DELETE_GRACE_DAYS * 24 * 60 * 60 * 1000;
+/// Permissions that can be given to an admin account. The owner always has all of them.
+pub const ADMIN_PERMISSIONS: [&str; 6] = ["backups", "accounts", "health", "ai", "server", "feedback"];
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -132,6 +139,8 @@ pub struct Account {
     pub id: String,
     pub name: String,
     pub email: String,
+    /// Login handle shown in the app and admin panel. The owner account uses "Victor".
+    pub username: String,
     /// The sync code for this account's workspace. Devices enter the same code in Sync & devices.
     pub code: String,
     /// Hashed workspace id derived from `code`.
@@ -140,11 +149,133 @@ pub struct Account {
     pub cloud_sync: bool,
     /// Account creation time (ms since the Unix epoch).
     pub created_at: i64,
+    /// "user", "admin" or "owner".
+    pub role: String,
+    /// Free-form labels set by an admin (for example "Year 11", "Beta tester").
+    pub tags: Vec<String>,
+    /// Admin-panel permissions: see `ADMIN_PERMISSIONS`, or `*` for everything.
+    pub permissions: Vec<String>,
+    /// Set when the account was deleted. It can be restored for `DELETE_GRACE_DAYS` days.
+    pub deleted_at: Option<i64>,
+    /// True only on the login reply that just restored a deleted account.
+    pub restored_from_delete: bool,
 }
 
-fn account_from_row(id: String, name: String, email: String, code: String, workspace: String, cloud_sync: i64, created_at: i64) -> Account {
+fn parse_list(raw: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(raw).unwrap_or_else(|_| {
+        raw.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    })
+}
+
+fn list_json(list: &[String]) -> String {
+    serde_json::to_string(list).unwrap_or_else(|_| "[]".into())
+}
+
+fn clean_tags(list: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in list {
+        let tag: String = raw.trim().chars().take(24).collect();
+        if tag.is_empty() || out.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
+            continue;
+        }
+        out.push(tag);
+        if out.len() >= 10 {
+            break;
+        }
+    }
+    out
+}
+
+fn clean_permissions(list: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in list {
+        let p = raw.trim().to_lowercase();
+        if (p == "*" || ADMIN_PERMISSIONS.contains(&p.as_str())) && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn normalize_role(raw: &str) -> String {
+    match raw.trim().to_lowercase().as_str() {
+        "admin" => "admin".into(),
+        "owner" => "owner".into(),
+        _ => "user".into(),
+    }
+}
+
+fn default_username(name: &str, email: &str) -> String {
+    let raw = if !name.trim().is_empty() { name.trim().to_string() } else { email_local(email) };
+    raw.chars().take(40).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn account_from_row(
+    id: String,
+    name: String,
+    email: String,
+    username: String,
+    code: String,
+    workspace: String,
+    cloud_sync: i64,
+    created_at: i64,
+    role: String,
+    tags: String,
+    permissions: String,
+    deleted_at: Option<i64>,
+) -> Account {
     let workspace = if workspace.trim().is_empty() { derive_workspace_id(&code) } else { workspace };
-    Account { id, name, email, code, workspace, cloud_sync: cloud_sync != 0, created_at }
+    let username = if username.trim().is_empty() { default_username(&name, &email) } else { username };
+    Account {
+        id,
+        name,
+        email,
+        username,
+        code,
+        workspace,
+        cloud_sync: cloud_sync != 0,
+        created_at,
+        role: normalize_role(&role),
+        tags: parse_list(&tags),
+        permissions: clean_permissions(&parse_list(&permissions)),
+        deleted_at,
+        restored_from_delete: false,
+    }
+}
+
+/// One piece of user feedback shown in the admin panel.
+#[derive(Debug, Clone, Serialize)]
+pub struct Feedback {
+    pub id: String,
+    pub user_id: String,
+    pub name: String,
+    pub email: String,
+    pub kind: String,
+    pub message: String,
+    pub page: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+fn validate_email(email: &str) -> Result<String, AuthError> {
+    let email = email.trim().to_lowercase();
+    if email.is_empty() || email.len() > 200 || !email.contains('@') {
+        return Err(AuthError::BadRequest("Enter a valid email address.".into()));
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return Err(AuthError::BadRequest("Enter a valid email address.".into()));
+    };
+    let email_ok = !local.is_empty()
+        && !domain.is_empty()
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !email.contains(char::is_whitespace)
+        && email.is_ascii();
+    if !email_ok {
+        return Err(AuthError::BadRequest("Enter a valid email address.".into()));
+    }
+    Ok(email)
 }
 
 #[derive(Debug, Clone)]
@@ -222,12 +353,43 @@ impl Db {
                id TEXT PRIMARY KEY,
                log TEXT NOT NULL,
                updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS feedback (
+               id TEXT PRIMARY KEY,
+               user_id TEXT NOT NULL DEFAULT '',
+               name TEXT NOT NULL DEFAULT '',
+               email TEXT NOT NULL DEFAULT '',
+               kind TEXT NOT NULL DEFAULT 'idea',
+               message TEXT NOT NULL,
+               page TEXT NOT NULL DEFAULT '',
+               status TEXT NOT NULL DEFAULT 'open',
+               created_at INTEGER NOT NULL
              );",
         )
         .map_err(|e| format!("Could not prepare the database: {e}"))?;
         // Older databases were created before accounts had cloud-sync settings.
         ensure_column(&conn, "users", "workspace", "TEXT NOT NULL DEFAULT ''")?;
         ensure_column(&conn, "users", "cloud_sync", "INTEGER NOT NULL DEFAULT 1")?;
+        ensure_column(&conn, "users", "username", "TEXT NOT NULL DEFAULT ''")?;
+        ensure_column(&conn, "users", "role", "TEXT NOT NULL DEFAULT 'user'")?;
+        ensure_column(&conn, "users", "tags", "TEXT NOT NULL DEFAULT '[]'")?;
+        ensure_column(&conn, "users", "permissions", "TEXT NOT NULL DEFAULT '[]'")?;
+        ensure_column(&conn, "users", "deleted_at", "INTEGER")?;
+        ensure_column(&conn, "users", "deleted_by", "TEXT NOT NULL DEFAULT ''")?;
+        // Older accounts get a username from their name.
+        let unnamed: Vec<(String, String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, name, email FROM users WHERE username IS NULL OR username = ''")
+                .map_err(|e| format!("Could not read accounts: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+                .map_err(|e| format!("Could not read accounts: {e}"))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        for (id, name, email) in unnamed {
+            let username = default_username(&name, &email);
+            let _ = conn.execute("UPDATE users SET username = ?1 WHERE id = ?2", params![username, id]);
+        }
         let missing: Vec<(String, String)> = {
             let mut stmt = conn
                 .prepare("SELECT id, code FROM users WHERE workspace IS NULL OR workspace = ''")
@@ -248,24 +410,9 @@ impl Db {
         self.conn.lock().map_err(|_| AuthError::Internal("The database is busy. Try again.".into()))
     }
 
-    pub fn register(&self, name: &str, email: &str, password: &str) -> Result<Account, AuthError> {
+    fn insert_account(&self, name: &str, email: &str, password: &str, role: &str, permissions: &[String]) -> Result<Account, AuthError> {
         let name: String = name.trim().chars().take(60).collect();
-        let email = email.trim().to_lowercase();
-        if email.is_empty() || email.len() > 200 || !email.contains('@') {
-            return Err(AuthError::BadRequest("Enter a valid email address.".into()));
-        }
-        let Some((local, domain)) = email.split_once('@') else {
-            return Err(AuthError::BadRequest("Enter a valid email address.".into()));
-        };
-        let email_ok = !local.is_empty()
-            && !domain.is_empty()
-            && !domain.starts_with('.')
-            && !domain.ends_with('.')
-            && !email.contains(char::is_whitespace)
-            && email.is_ascii();
-        if !email_ok {
-            return Err(AuthError::BadRequest("Enter a valid email address.".into()));
-        }
+        let email = validate_email(email)?;
         validate_password(password)?;
         let conn = self.lock()?;
         let exists: Option<String> = conn
@@ -282,12 +429,41 @@ impl Db {
         let workspace = derive_workspace_id(&code);
         let created = now_ms() as i64;
         let display_name = if name.is_empty() { email_local(&email) } else { name.clone() };
+        let username = default_username(&name, &email);
+        let perms = if role == "admin" {
+            if permissions.is_empty() { ADMIN_PERMISSIONS.iter().map(|p| p.to_string()).collect() } else { clean_permissions(permissions) }
+        } else {
+            Vec::new()
+        };
         conn.execute(
-            "INSERT INTO users (id, name, email, pass_hash, salt, code, created_at, workspace, cloud_sync) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
-            params![id, display_name, email, pass_hash, salt, code, created, workspace],
+            "INSERT INTO users (id, name, email, pass_hash, salt, code, created_at, workspace, cloud_sync, username, role, tags, permissions) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, '[]', ?11)",
+            params![id, display_name, email, pass_hash, salt, code, created, workspace, username, role, list_json(&perms)],
         )
         .map_err(|e| AuthError::Internal(format!("Could not create the account: {e}")))?;
-        Ok(Account { id, name: name_or_default(name, &email), email, code, workspace, cloud_sync: true, created_at: created })
+        Ok(Account {
+            id,
+            name: name_or_default(name, &email),
+            email,
+            username,
+            code,
+            workspace,
+            cloud_sync: true,
+            created_at: created,
+            role: normalize_role(role),
+            tags: Vec::new(),
+            permissions: perms,
+            deleted_at: None,
+            restored_from_delete: false,
+        })
+    }
+
+    pub fn register(&self, name: &str, email: &str, password: &str) -> Result<Account, AuthError> {
+        self.insert_account(name, email, password, "user", &[])
+    }
+
+    /// Create an admin account from the admin panel. Admins can use the admin tools they are given.
+    pub fn create_admin_account(&self, name: &str, email: &str, password: &str, permissions: &[String]) -> Result<Account, AuthError> {
+        self.insert_account(name, email, password, "admin", permissions)
     }
 
     pub fn login(&self, email: &str, password: &str) -> Result<Account, AuthError> {
@@ -296,21 +472,52 @@ impl Db {
             return Err(AuthError::BadRequest("Enter your email and password.".into()));
         }
         let conn = self.lock()?;
-        let row: Option<(String, String, String, String, String, String, String, i64, i64)> = conn
+        let found = conn
             .query_row(
-                "SELECT id, name, email, pass_hash, salt, code, workspace, cloud_sync, created_at FROM users WHERE email = ?1",
+                "SELECT id, name, email, username, pass_hash, salt, code, workspace, cloud_sync, created_at, role, tags, permissions, deleted_at, deleted_by FROM users WHERE email = ?1",
                 params![email],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?,
+                        r.get::<_, i64>(8)?, r.get::<_, i64>(9)?, r.get::<_, String>(10)?, r.get::<_, String>(11)?,
+                        r.get::<_, String>(12)?, r.get::<_, Option<i64>>(13)?, r.get::<_, String>(14)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|e| AuthError::Internal(format!("Could not read the account: {e}")))?;
-        let Some((id, name, email, pass_hash, salt, code, workspace, cloud_sync, created_at)) = row else {
+        let Some((id, name, email, username, pass_hash, salt, code, workspace, cloud_sync, created_at, role, tags, permissions, deleted_at, deleted_by)) = found else {
             return Err(AuthError::Unauthorized("That email and password do not match an account.".into()));
         };
         if !verify_password(password, &salt, &pass_hash) {
             return Err(AuthError::Unauthorized("That email and password do not match an account.".into()));
         }
-        Ok(account_from_row(id, name, email, code, workspace, cloud_sync, created_at))
+        let mut restored = false;
+        let deleted_at = if let Some(at) = deleted_at {
+            // An account deleted by an admin only comes back from the admin panel.
+            if deleted_by == "admin" {
+                return Err(AuthError::Unauthorized("This account was deleted by an administrator. Contact an administrator to restore it.".into()));
+            }
+            let now = now_ms() as i64;
+            if now - at <= DELETE_GRACE_MS {
+                // Signing in during the 3-day window brings the account and its work back.
+                conn.execute("UPDATE users SET deleted_at = NULL WHERE id = ?1", params![id])
+                    .map_err(|e| AuthError::Internal(format!("Could not restore the account: {e}")))?;
+                restored = true;
+                None
+            } else {
+                // The restore window has passed: finish the deletion.
+                let _ = conn.execute("DELETE FROM workspaces WHERE id = ?1", params![workspace]);
+                let _ = conn.execute("DELETE FROM users WHERE id = ?1", params![id]);
+                return Err(AuthError::Unauthorized("That account was deleted and its restore window has ended. Create a new account.".into()));
+            }
+        } else {
+            None
+        };
+        let mut account = account_from_row(id, name, email, username, code, workspace, cloud_sync, created_at, role, tags, permissions, deleted_at);
+        account.restored_from_delete = restored;
+        Ok(account)
     }
 
     /// Set a new password for the account with this email. Closes all of its old sessions.
@@ -321,15 +528,21 @@ impl Db {
         }
         validate_password(password)?;
         let conn = self.lock()?;
-        let row: Option<(String, String, String, String, String, i64, i64)> = conn
+        let row = conn
             .query_row(
-                "SELECT id, name, email, code, workspace, cloud_sync, created_at FROM users WHERE email = ?1",
+                "SELECT id, name, email, username, code, workspace, cloud_sync, created_at, role, tags, permissions, deleted_at FROM users WHERE email = ?1",
                 params![email],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?,
+                        r.get::<_, String>(8)?, r.get::<_, String>(9)?, r.get::<_, String>(10)?, r.get::<_, Option<i64>>(11)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|e| AuthError::Internal(format!("Could not read the account: {e}")))?;
-        let Some((id, name, email, code, workspace, cloud_sync, created_at)) = row else {
+        let Some((id, name, email, username, code, workspace, cloud_sync, created_at, role, tags, permissions, deleted_at)) = row else {
             return Err(AuthError::BadRequest(format!("No account uses the email {email}. Check the address and try again.")));
         };
         let salt = hex(&random_bytes(16));
@@ -342,7 +555,17 @@ impl Db {
         tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![id])
             .map_err(|e| AuthError::Internal(format!("Could not close the old sessions: {e}")))?;
         tx.commit().map_err(|e| AuthError::Internal(format!("Could not save the new password: {e}")))?;
-        Ok(account_from_row(id, name, email, code, workspace, cloud_sync, created_at))
+        Ok(account_from_row(id, name, email, username, code, workspace, cloud_sync, created_at, role, tags, permissions, deleted_at))
+    }
+
+    /// True when `password` matches the stored password hash of this account.
+    pub fn check_password(&self, user_id: &str, password: &str) -> Result<bool, AuthError> {
+        let conn = self.lock()?;
+        let row: Option<(String, String)> = conn
+            .query_row("SELECT salt, pass_hash FROM users WHERE id = ?1", params![user_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(|e| AuthError::Internal(format!("Could not read the account: {e}")))?;
+        Ok(row.map(|(salt, hash)| verify_password(password, &salt, &hash)).unwrap_or(false))
     }
 
     /// Create a session for the account and return the raw token for the cookie.
@@ -367,24 +590,294 @@ impl Db {
         }
         let conn = self.lock()?;
         let now = now_ms() as i64;
-        let row: Option<(String, String, String, String, String, i64, i64, i64)> = conn
+        let row = conn
             .query_row(
-                "SELECT u.id, u.name, u.email, u.code, u.workspace, u.cloud_sync, u.created_at, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
+                "SELECT u.id, u.name, u.email, u.username, u.code, u.workspace, u.cloud_sync, u.created_at, u.role, u.tags, u.permissions, u.deleted_at, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
                 params![hash_token(token)],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
+                |r| {
+                    Ok((
+                        account_from_row(
+                            r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?,
+                        ),
+                        r.get::<_, i64>(12)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|e| AuthError::Internal(format!("Could not read the session: {e}")))?;
         match row {
-            Some((id, name, email, code, workspace, cloud_sync, created_at, expires_at)) if expires_at > now => {
-                Ok(Some(account_from_row(id, name, email, code, workspace, cloud_sync, created_at)))
-            }
+            Some((account, expires_at)) if expires_at > now && account.deleted_at.is_none() => Ok(Some(account)),
             Some(_) => {
                 let _ = conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash_token(token)]);
                 Ok(None)
             }
             None => Ok(None),
         }
+    }
+
+    pub fn account_by_id(&self, id: &str) -> Result<Option<Account>, AuthError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, name, email, username, code, workspace, cloud_sync, created_at, role, tags, permissions, deleted_at FROM users WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(account_from_row(
+                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| AuthError::Internal(format!("Could not read the account: {e}")))
+    }
+
+    /// Give the configured server admin account the owner role, the "Owner" tag, all permissions
+    /// and the username "Victor" when it has none. Called when the server starts.
+    pub fn ensure_owner(&self, email: &str, username_hint: &str) -> Result<bool, AuthError> {
+        let email = email.trim().to_lowercase();
+        let conn = self.lock()?;
+        let row: Option<(String, String, String, String, String)> = conn
+            .query_row("SELECT id, name, email, username, tags FROM users WHERE email = ?1", params![email], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .optional()
+            .map_err(|e| AuthError::Internal(format!("Could not read the account: {e}")))?;
+        let Some((id, name, email, username, tags_raw)) = row else { return Ok(false) };
+        let mut tags = parse_list(&tags_raw);
+        if !tags.iter().any(|t| t.eq_ignore_ascii_case("owner")) {
+            tags.push("Owner".into());
+        }
+        // The owner gets the username "Victor" unless they already chose a custom one.
+        let generated = default_username(&name, &email);
+        let username = if username.trim().is_empty() || username == generated {
+            username_hint.trim().chars().take(40).collect::<String>()
+        } else {
+            username
+        };
+        conn.execute(
+            "UPDATE users SET role = 'owner', username = ?1, tags = ?2, permissions = ?3 WHERE id = ?4",
+            params![username, list_json(&tags), list_json(&["*".to_string()]), id],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not update the owner account: {e}")))?;
+        Ok(true)
+    }
+
+    /// Delete an account softly: it is hidden and signed out, and can be restored for 3 days.
+    pub fn delete_account(&self, id: &str) -> Result<(), AuthError> {
+        let conn = self.lock()?;
+        let now = now_ms() as i64;
+        let changed = conn
+            .execute("UPDATE users SET deleted_at = ?1, deleted_by = 'self' WHERE id = ?2 AND deleted_at IS NULL", params![now, id])
+            .map_err(|e| AuthError::Internal(format!("Could not delete the account: {e}")))?;
+        if changed == 0 {
+            return Err(AuthError::BadRequest("That account no longer exists.".into()));
+        }
+        conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![id])
+            .map_err(|e| AuthError::Internal(format!("Could not close the sessions: {e}")))?;
+        Ok(())
+    }
+
+    /// Delete an account from the admin panel. Only an admin restore (or the 3-day purge) ends it;
+    /// the owner of the account cannot bring it back by signing in.
+    pub fn delete_account_by_admin(&self, id: &str) -> Result<(), AuthError> {
+        let conn = self.lock()?;
+        let now = now_ms() as i64;
+        let changed = conn
+            .execute("UPDATE users SET deleted_at = ?1, deleted_by = 'admin' WHERE id = ?2 AND deleted_at IS NULL", params![now, id])
+            .map_err(|e| AuthError::Internal(format!("Could not delete the account: {e}")))?;
+        if changed == 0 {
+            return Err(AuthError::BadRequest("That account no longer exists.".into()));
+        }
+        conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![id])
+            .map_err(|e| AuthError::Internal(format!("Could not close the sessions: {e}")))?;
+        Ok(())
+    }
+
+    /// Bring a deleted account back if it is still inside the 3-day restore window.
+    pub fn restore_account(&self, id: &str) -> Result<Account, AuthError> {
+        let conn = self.lock()?;
+        let deleted: Option<i64> = conn
+            .query_row("SELECT deleted_at FROM users WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()
+            .map_err(|e| AuthError::Internal(format!("Could not read the account: {e}")))?;
+        match deleted {
+            None => return Err(AuthError::BadRequest("That account no longer exists, or it was already restored.".into())),
+            Some(at) if now_ms() as i64 - at > DELETE_GRACE_MS => {
+                return Err(AuthError::BadRequest("The 3-day restore window for that account has passed.".into()));
+            }
+            Some(_) => {}
+        }
+        conn.execute("UPDATE users SET deleted_at = NULL, deleted_by = '' WHERE id = ?1", params![id])
+            .map_err(|e| AuthError::Internal(format!("Could not restore the account: {e}")))?;
+        drop(conn);
+        self.account_by_id(id)?.ok_or_else(|| AuthError::Internal("The account could not be read after restoring.".into()))
+    }
+
+    /// Permanently remove deleted accounts whose 3-day restore window has ended.
+    pub fn purge_expired_deleted(&self) -> Result<usize, AuthError> {
+        self.purge_deleted_before(now_ms() as i64 - DELETE_GRACE_MS)
+    }
+
+    /// Permanently remove every deleted account whose 3-day window ended before `cutoff_ms`.
+    pub fn purge_deleted_before(&self, cutoff_ms: i64) -> Result<usize, AuthError> {
+        let conn = self.lock()?;
+        let _ = conn.execute(
+            "DELETE FROM workspaces WHERE id IN (SELECT workspace FROM users WHERE deleted_at IS NOT NULL AND deleted_at < ?1)",
+            params![cutoff_ms],
+        );
+        let removed = conn
+            .execute("DELETE FROM users WHERE deleted_at IS NOT NULL AND deleted_at < ?1", params![cutoff_ms])
+            .map_err(|e| AuthError::Internal(format!("Could not purge deleted accounts: {e}")))?;
+        Ok(removed)
+    }
+
+    /// Every account, newest first, including ones waiting to be restored.
+    pub fn list_accounts(&self) -> Result<Vec<Account>, AuthError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT id, name, email, username, code, workspace, cloud_sync, created_at, role, tags, permissions, deleted_at FROM users ORDER BY created_at DESC")
+            .map_err(|e| AuthError::Internal(format!("Could not read accounts: {e}")))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(account_from_row(
+                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?,
+                ))
+            })
+            .map_err(|e| AuthError::Internal(format!("Could not read accounts: {e}")))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    /// Change an account's username, tags, admin permissions or role (admin panel).
+    pub fn update_account(
+        &self,
+        id: &str,
+        username: Option<&str>,
+        tags: Option<Vec<String>>,
+        permissions: Option<Vec<String>>,
+        role: Option<&str>,
+    ) -> Result<Account, AuthError> {
+        let existing = self.account_by_id(id)?.ok_or_else(|| AuthError::BadRequest("That account no longer exists.".into()))?;
+        let is_owner = existing.role == "owner";
+        let next_role = match role.map(normalize_role) {
+            None => existing.role.clone(),
+            Some(r) if is_owner => {
+                if r != "owner" {
+                    return Err(AuthError::Conflict("The owner account keeps the owner role.".into()));
+                }
+                "owner".into()
+            }
+            Some(r) if r == "owner" => return Err(AuthError::BadRequest("Only the configured owner account can have the owner role. Make the account an admin instead.".into())),
+            Some(r) => r,
+        };
+        let next_username = match username {
+            Some(raw) => {
+                let clean: String = raw.trim().chars().take(40).collect();
+                if clean.is_empty() { existing.username.clone() } else { clean }
+            }
+            None => existing.username.clone(),
+        };
+        let next_tags = match tags {
+            Some(list) => {
+                let mut clean = clean_tags(&list);
+                if is_owner && !clean.iter().any(|t| t.eq_ignore_ascii_case("owner")) {
+                    clean.insert(0, "Owner".into());
+                }
+                clean
+            }
+            None => existing.tags.clone(),
+        };
+        let next_perms = if next_role == "owner" {
+            vec!["*".to_string()]
+        } else if next_role == "admin" {
+            let clean = match permissions {
+                Some(list) => clean_permissions(&list),
+                None => clean_permissions(&existing.permissions),
+            };
+            // A new or empty admin always gets every permission until an owner narrows it.
+            if clean.is_empty() { ADMIN_PERMISSIONS.iter().map(|p| p.to_string()).collect() } else { clean }
+        } else {
+            Vec::new()
+        };
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE users SET username = ?1, role = ?2, tags = ?3, permissions = ?4 WHERE id = ?5",
+            params![next_username, next_role, list_json(&next_tags), list_json(&next_perms), id],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not save the account: {e}")))?;
+        drop(conn);
+        self.account_by_id(id)?.ok_or_else(|| AuthError::Internal("The account could not be read after saving.".into()))
+    }
+
+    /// Counts for the admin overview: active accounts, deleted accounts and stored workspaces.
+    pub fn counts(&self) -> Result<(i64, i64, i64), AuthError> {
+        let conn = self.lock()?;
+        let one = |sql: &str| -> Result<i64, AuthError> {
+            conn.query_row(sql, [], |r| r.get::<_, i64>(0)).map_err(|e| AuthError::Internal(format!("Could not count rows: {e}")))
+        };
+        Ok((
+            one("SELECT COUNT(*) FROM users WHERE deleted_at IS NULL")?,
+            one("SELECT COUNT(*) FROM users WHERE deleted_at IS NOT NULL")?,
+            one("SELECT COUNT(*) FROM workspaces")?,
+        ))
+    }
+
+    /// Save a piece of user feedback for the admin panel.
+    pub fn add_feedback(&self, account: Option<&Account>, kind: &str, message: &str, page: &str) -> Result<(), AuthError> {
+        let kind = match kind.trim().to_lowercase().as_str() {
+            "bug" => "bug",
+            "content" => "content",
+            "other" => "other",
+            _ => "idea",
+        };
+        let message: String = message.trim().chars().take(4000).collect();
+        if message.chars().count() < 5 {
+            return Err(AuthError::BadRequest("Write a little more so your feedback is useful (at least 5 characters).".into()));
+        }
+        let page: String = page.trim().chars().take(200).collect();
+        let id = format!("fb-{}", hex(&random_bytes(10)));
+        let (user_id, name, email) = match account {
+            Some(a) => (a.id.clone(), a.name.clone(), a.email.clone()),
+            None => (String::new(), String::new(), String::new()),
+        };
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO feedback (id, user_id, name, email, kind, message, page, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8)",
+            params![id, user_id, name, email, kind, message, page, now_ms() as i64],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not save your feedback: {e}")))?;
+        Ok(())
+    }
+
+    pub fn list_feedback(&self) -> Result<Vec<Feedback>, AuthError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT id, user_id, name, email, kind, message, page, status, created_at FROM feedback ORDER BY created_at DESC LIMIT 500")
+            .map_err(|e| AuthError::Internal(format!("Could not read feedback: {e}")))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(Feedback {
+                    id: r.get(0)?, user_id: r.get(1)?, name: r.get(2)?, email: r.get(3)?, kind: r.get(4)?,
+                    message: r.get(5)?, page: r.get(6)?, status: r.get(7)?, created_at: r.get(8)?,
+                })
+            })
+            .map_err(|e| AuthError::Internal(format!("Could not read feedback: {e}")))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn set_feedback_status(&self, id: &str, status: &str) -> Result<bool, AuthError> {
+        let status = if status == "done" { "done" } else { "open" };
+        let conn = self.lock()?;
+        let changed = conn
+            .execute("UPDATE feedback SET status = ?1 WHERE id = ?2", params![status, id])
+            .map_err(|e| AuthError::Internal(format!("Could not update the feedback: {e}")))?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_feedback(&self, id: &str) -> Result<bool, AuthError> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute("DELETE FROM feedback WHERE id = ?1", params![id])
+            .map_err(|e| AuthError::Internal(format!("Could not delete the feedback: {e}")))?;
+        Ok(changed > 0)
     }
 
     /// The id of the account with this email, if it exists. Used to recognise the server admin

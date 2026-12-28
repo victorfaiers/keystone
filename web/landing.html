@@ -33,7 +33,7 @@
         </nav>
         <div class="site-head-actions">
           <a class="site-signin" href="#account">Sign in</a>
-          <a class="btn-landing btn-apricot btn-small" href="/app/">Open web app</a>
+          <a class="btn-landing btn-apricot btn-small" href="/app/">Log in</a>
         </div>
       </div>
     </header>
@@ -53,12 +53,13 @@
               school computer.
             </p>
             <div class="hero-cta">
-              <a class="btn-landing btn-apricot btn-big" href="/app/">Open the web app <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+              <a class="btn-landing btn-apricot btn-big" href="/app/">Already have an account? Log in <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+              <a class="btn-landing btn-ghost-light btn-big" href="/app/?guest=1&sync=1">Sync without an account</a>
               <a class="btn-landing btn-ghost-light btn-big" href="#download">Download for Android &amp; Windows</a>
             </div>
             <ul class="hero-points" aria-label="Highlights">
               <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Works offline</li>
-              <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Syncs between devices</li>
+              <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Syncs between devices with an account or a code</li>
               <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Free to use in any browser</li>
             </ul>
           </div>
@@ -140,7 +141,7 @@
               <h3>Your calendar and revision plan, side by side</h3>
               <p>
                 Import your school calendar as an .ics file in Settings → Timetable and Keystone turns it into your own
-                week. Next to each lesson it plans 20-minute revision blocks: fewer on school days, more in holiday
+                week. Next to each lesson it plans revision blocks in the length you choose for each subject: fewer on school days, more in holiday
                 weeks, and never on top of a lesson. Link any block to a task or RAG subtopic.
               </p>
             </article>
@@ -305,7 +306,7 @@
               <div class="feature-copy">
                 <p class="feature-kicker">School calendar + revision blocks</p>
                 <h3>Your lessons and revision, in one week.</h3>
-                <p>Keystone ships no school timetable. Import your own school calendar .ics in Settings → Timetable, then see lessons next to 20-minute revision blocks with a different plan for school weeks and holiday weeks.</p>
+                <p>Keystone ships no school timetable. Import your own school calendar .ics in Settings → Timetable, then see lessons next to revision blocks whose length and load you set per subject, with a different plan for school weeks and holiday weeks.</p>
               </div>
               <div class="demo demo-tt" aria-hidden="true">
                 <div class="tt-strip"><span class="tt-p">Tue</span><b class="tt-bio">Bio</b><b class="tt-mat">Maths</b><b class="tt-span">Span</b><b class="tt-his">Hist</b></div>
@@ -390,7 +391,8 @@
               <div class="dl-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18"/></svg></div>
               <div class="dl-head"><h3>Web app</h3><span class="dl-badge">No install</span></div>
               <p class="dl-file">Works in any modern browser on Windows, ChromeOS, Mac, iPad and Android.</p>
-              <a class="dl-btn" href="/app/">Open the web app <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+              <a class="dl-btn" href="/app/">Already have an account? Log in <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+              <p class="dl-help">No account? <a class="auth-link" href="/app/?guest=1&sync=1">Sync without an account</a> with one code on all your devices.</p>
             </article>
           </div>
           <p class="download-note" id="download-note">
@@ -450,7 +452,7 @@
               <a class="btn-landing btn-apricot auth-submit" href="/app/">Continue to Keystone <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
               <button type="button" class="auth-link auth-signout" id="auth-signout">Sign out on this browser</button>
             </div>
-            <p class="auth-guest" id="auth-guest">No account? <a class="auth-link" href="/app/?guest=1">Continue without an account</a> — your work stays on this device.</p>
+            <p class="auth-guest" id="auth-guest">No account? <a class="auth-link" href="/app/?guest=1">Continue without an account</a> — your work stays on this device. Or <a class="auth-link" href="/app/?guest=1&sync=1">sync without an account</a> using one code across your devices.</p>
           </div>
         </div>
       </section>

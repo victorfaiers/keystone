@@ -89,8 +89,8 @@ const TOPICS: { id: string; label: string; title: string; body: string }[] = [
     title: 'Offline work and AI marking',
     body: [
       'The app works offline: flashcards, RAG ratings, knowledge organisers, Cover & Check, exam questions, marking against mark schemes, notes, timetable, revision plan and the mistake bank are all saved on this device. When you sign in they also sync to your account and merge with your other devices.',
-      'AI marking, hints, essay coaching and the tutor need a connection and AI set up on your Keystone server. Ask the server owner if AI is not ready yet.',
-      'AI marking is strict. It awards a mark only when the answer earns it and shows a reason for every mark point. Grade labels are indicative GCSE 9–1 estimates.',
+      'Marking checks your answer against the mark scheme first and only asks AI for ambiguous wording and essays. Hints, essay coaching and the tutor need a connection and AI to be ready.',
+      'AI marking is strict. It awards a mark only when the answer earns it and shows a reason for every mark point. Grade labels are indicative GCSE 9–1 estimates. Notes can become flashcards with one tap: open a note and press Flashcards.',
       'Cloud sync is separate from device storage. Without an account, your work stays in this browser. Use **Account** to sign in or create an account, or download a backup in Settings.',
     ].join('\n\n'),
   },
@@ -110,6 +110,7 @@ export function renderHelpModal(app: App): string {
       <div class="help-body md-body">${renderMarkdown(current.body)}</div>
       <div class="modal-actions">
         <button type="button" class="btn btn-secondary" data-action="open-paper-import">${icon('file-up')} Import a paper</button>
+        <button type="button" class="btn btn-secondary" data-action="open-feedback">${icon('message-square')} Send feedback</button>
         <button type="button" class="btn btn-primary" data-action="close-modal">Close</button>
       </div>
     </div>

@@ -24,6 +24,7 @@ import {
   type MistakeItem, type MistakeReason, type MockRecord, type MockRow, type PaperAttempt, type QuestionResult,
 } from './examStore';
 import { aiHintForQuestion, aiMarkAnswer, aiPointsToAwards, aiPointsToChecks, continueEssayCoach, finalEssayAudit, isEssayQuestion, isMatchingQuestion, startEssayCoach } from './marking';
+import { autoMarkPaper, autoMarkQuestion, summarizeAutoMark, type AutoMarkOutcome } from './autoMark';
 import { allQuestions, customQuestions, findQuestion, questionsForPaper } from './paperBank';
 import { blankDraftQuestion, blankImportDraft, draftsToQuestions, extractPdfText, parsePaperJson, parsePaperText, type ImportDraft } from './paperImport';
 import {
@@ -604,15 +605,27 @@ function setAttemptError(app: App, message: string): void {
   app.toast(message, 'error');
 }
 
+/** Student's exam board for a subject, used to pick the right mark-scheme guidance. */
+function boardFor(app: App, subjectId: string): string | undefined {
+  return app.ws.profile?.exam_boards?.[subjectId] || undefined;
+}
+
+/** Write one auto-mark outcome onto the attempt (shared by single-question and whole-paper marking). */
+function applyMarkOutcome(attempt: PaperAttempt, q: PaperQuestion, outcome: AutoMarkOutcome): void {
+  const result = outcome.result;
+  attempt.ai = { loading: false, error: '', result };
+  attempt.aiByQuestion = { ...(attempt.aiByQuestion || {}), [q.id]: result };
+  attempt.points[q.id] = aiPointsToChecks(result, q);
+  attempt.awards = { ...(attempt.awards || {}), [q.id]: aiPointsToAwards(result, q) };
+  attempt.marks[q.id] = gradeFromPoints(attempt, q);
+  attempt.revealed = true;
+}
+
 async function runAiMark(app: App, q: PaperQuestion): Promise<void> {
   const attempt = app.ui.papers.attempt;
   if (!attempt || attempt.finished) return;
-  if (!isAiConfigured(app.serverInfo)) {
-    setAttemptError(app, 'AI marking is not set up. Add an AI provider key on the server (Settings → AI).');
-    return;
-  }
-  if (!isOnline()) {
-    setAttemptError(app, 'You are offline. Use the mark scheme checkboxes to self-mark.');
+  if (!Array.isArray(q.markScheme) || q.markScheme.length === 0) {
+    setAttemptError(app, 'This question has no mark scheme yet, so it cannot be marked automatically.');
     return;
   }
   const answer = attempt.answers[q.id] || '';
@@ -622,26 +635,66 @@ async function runAiMark(app: App, q: PaperQuestion): Promise<void> {
   }
   attempt.ai = { loading: true, error: '', result: attempt.ai?.result || null };
   app.render();
-  try {
-    const result = await aiMarkAnswer(q, answer, attempt.confidence[q.id]);
-    const live = app.ui.papers.attempt;
-    if (!live || live.id !== attempt.id) return;
-    live.ai = { loading: false, error: '', result };
-    live.aiByQuestion = { ...(live.aiByQuestion || {}), [q.id]: result };
-    live.points[q.id] = aiPointsToChecks(result, q);
-    live.awards = { ...(live.awards || {}), [q.id]: aiPointsToAwards(result, q) };
-    live.marks[q.id] = gradeFromPoints(live, q);
-    live.revealed = true;
-    saveActiveAttempt(live);
-    app.render();
-    app.toast(`AI marked: ${result.total}/${result.max} · ${result.grade || ''}`.trim(), 'success');
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'AI marking failed. Try again.';
-    const live = app.ui.papers.attempt;
-    if (live && live.id === attempt.id) live.ai = { loading: false, error: message, result: null };
-    app.render();
-    app.toast(message, 'error');
+  const outcome = await autoMarkQuestion(q, answer, {
+    board: boardFor(app, q.subjectId || attempt.subjectId || ''),
+    confidence: attempt.confidence[q.id],
+    matches: attempt.matches[q.id],
+  });
+  const live = app.ui.papers.attempt;
+  if (!live || live.id !== attempt.id) return;
+  applyMarkOutcome(live, q, outcome);
+  saveActiveAttempt(live);
+  app.render();
+  const result = outcome.result;
+  if (outcome.method === 'local') app.toast(`Marked from the mark scheme: ${result.total}/${result.max}`, 'success');
+  else if (outcome.method === 'ai') app.toast(`AI marked: ${result.total}/${result.max} · ${result.grade || ''}`.trim(), 'success');
+  else if (outcome.error) app.toast(`Marked from the mark scheme only: ${result.total}/${result.max}. ${outcome.error}`, 'info');
+  else app.toast(`Marked from the mark scheme: ${result.total}/${result.max}`, 'success');
+}
+
+/** Mark every question in the open attempt: local mark-scheme matching first, AI only where needed. */
+async function runAutoMarkPaper(app: App): Promise<void> {
+  const attempt = app.ui.papers.attempt;
+  if (!attempt || attempt.finished || app.ui.papers.autoMark?.running) return;
+  const questions = attempt.ids.map((id) => findQuestion(id)).filter((q): q is PaperQuestion => Boolean(q && Array.isArray(q.markScheme) && q.markScheme.length > 0));
+  if (questions.length === 0) {
+    setAttemptError(app, 'None of the questions in this set have a mark scheme yet.');
+    return;
   }
+  app.ui.papers.autoMark = { running: true, done: 0, total: questions.length, message: `Checking ${questions.length} answers against the mark scheme…` };
+  app.render();
+  const subjectDefault = attempt.subjectId || '';
+  const outcomes = await autoMarkPaper(questions, attempt.answers, {
+    getBoard: (q) => boardFor(app, q.subjectId || subjectDefault),
+    confidence: attempt.confidence,
+    matches: attempt.matches,
+    concurrency: 2,
+    onProgress: (done, total) => {
+      const live = app.ui.papers.autoMark;
+      if (live) {
+        live.done = done;
+        live.total = total;
+        live.message = `Marked ${done} of ${total}…`;
+      }
+      const banner = document.querySelector('.pq-automark');
+      if (banner) banner.textContent = live?.message || '';
+    },
+  });
+  const live = app.ui.papers.attempt;
+  if (!live || live.id !== attempt.id) return;
+  for (const q of questions) {
+    const outcome = outcomes[q.id];
+    if (outcome) applyMarkOutcome(live, q, outcome);
+  }
+  live.revealed = true;
+  saveActiveAttempt(live);
+  const summary = summarizeAutoMark(outcomes);
+  app.ui.papers.autoMark = null;
+  finalizeAttempt(app);
+  app.render();
+  const parts = [`${summary.local} from the mark scheme`, `${summary.ai} with AI`];
+  if (summary.localOnly) parts.push(`${summary.localOnly} mark-scheme only (AI unavailable)`);
+  app.toast(`Whole paper marked: ${summary.total} questions — ${parts.join(', ')}.`, 'success');
 }
 
 async function runHint(app: App, q: PaperQuestion): Promise<void> {
@@ -1374,6 +1427,10 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement)
       if (q) void runAiMark(app, q);
       return true;
     }
+    case 'papers-auto-mark': {
+      if (app.ui.papers.attempt && !app.ui.papers.attempt.finished && !app.ui.papers.autoMark?.running) void runAutoMarkPaper(app);
+      return true;
+    }
     case 'papers-hint': {
       const attempt = app.ui.papers.attempt;
       const q = attempt ? currentQuestion(attempt) : undefined;
@@ -1685,9 +1742,9 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement)
       return true;
     }
     case 'accent-set': {
-      const accent = ds.accent as 'pine' | 'cobalt' | 'plum';
-      if (accent !== 'pine' && accent !== 'cobalt' && accent !== 'plum') return true;
-      savePrefs({ ...loadPrefs(), accent });
+      const accent = ds.accent || '';
+      if (!['pine', 'cobalt', 'plum', 'amber', 'rose', 'slate'].includes(accent)) return true;
+      savePrefs({ ...loadPrefs(), accent: accent as 'pine' | 'cobalt' | 'plum' | 'amber' | 'rose' | 'slate' });
       app.render();
       return true;
     }
@@ -2317,13 +2374,16 @@ export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<
       return true;
     }
     const fallback = defaultRevisionSubjects(subjectIds(app.ws.profile));
+    const store = loadRevisionStore();
+    // Keep the per-subject loads and session lengths saved in Settings when the plan is rebuilt.
     const cfg = normalizeRevisionConfig({
       subjects,
       schoolBlocks: Number(data.get('schoolBlocks')),
       holidayBlocks: Number(data.get('holidayBlocks')),
       seed: Number(data.get('seed')),
+      loads: store.config?.loads,
+      minutes: store.config?.minutes,
     }, fallback);
-    const store = loadRevisionStore();
     store.config = cfg;
     saveRevisionStore(store);
     app.render();

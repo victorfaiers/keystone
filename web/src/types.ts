@@ -157,10 +157,16 @@ export interface RagMark {
   deleted: boolean;
 }
 
+export type AccountRole = 'user' | 'admin' | 'owner';
+
 export interface AuthUser {
   id: string;
   name: string;
   email: string;
+  /** Login handle shown in the app and admin panel (the owner account uses "Victor"). */
+  username?: string;
+  role?: AccountRole;
+  tags?: string[];
 }
 
 export interface AccountSettings {
@@ -174,8 +180,14 @@ export interface AccountState {
   code: string;
   workspace: string;
   settings: AccountSettings;
-  /** True when this account is the server admin (`KEYSTONE_ADMIN_EMAIL`), so Server admin needs no token. */
+  /** True when this account can open the admin panel (owner or admin account). */
   is_admin?: boolean;
+  /** True for the server owner account. */
+  is_owner?: boolean;
+  role?: AccountRole;
+  tags?: string[];
+  /** Admin panel permissions: backups, accounts, health, ai, server, feedback, or * for everything. */
+  permissions?: string[];
 }
 
 /** Reply from /api/auth/register, /api/auth/login and /api/auth/me. */
@@ -185,10 +197,83 @@ export interface AccountPayload {
   code: string;
   workspace?: string;
   settings?: Partial<AccountSettings>;
-  /** True when this account is the server admin (`KEYSTONE_ADMIN_EMAIL`). */
+  /** True when this account can open the admin panel (owner or admin account). */
   is_admin?: boolean;
+  is_owner?: boolean;
+  role?: AccountRole;
+  tags?: string[];
+  permissions?: string[];
+  /** True when this sign-in just restored a deleted account inside its 3-day window. */
+  restored_from_delete?: boolean;
+  delete_grace_days?: number;
   /** Session token returned only to app shells; the website uses the HttpOnly cookie instead. */
   token?: string;
+}
+
+// ----------------------------- admin panel + feedback -----------------------------
+
+export interface AdminAccount {
+  id: string;
+  name: string;
+  email: string;
+  username: string;
+  role: AccountRole;
+  tags: string[];
+  permissions: string[];
+  cloud_sync: boolean;
+  created_at: number;
+  deleted: boolean;
+  deleted_at: number | null;
+  /** Whole hours left in the 3-day restore window, when deleted. */
+  restore_hours_left: number | null;
+}
+
+export interface AdminBackup {
+  name: string;
+  size_bytes: number;
+  modified_ms: number;
+  kind: 'auto' | 'manual' | 'pre-update' | 'pre-restore' | 'other';
+}
+
+export interface AdminCheck {
+  id: string;
+  name: string;
+  status: 'ok' | 'warn' | 'off' | 'error';
+  detail: string;
+}
+
+export interface AdminAiConfig {
+  configured: boolean;
+  provider: string;
+  base_url: string;
+  model: string;
+  timeout_seconds: number;
+  key_set: boolean;
+}
+
+export interface AdminOverview {
+  ok: boolean;
+  version: string;
+  uptime_seconds: number;
+  time: string;
+  counts: { active_accounts: number; deleted_accounts: number; workspaces: number; backups: number };
+  data_size_bytes: number;
+  ai: AdminAiConfig;
+  repo: ServerUpdateStatus | null;
+  checks: AdminCheck[];
+  permissions: string[];
+}
+
+export interface FeedbackItem {
+  id: string;
+  user_id: string;
+  name: string;
+  email: string;
+  kind: string;
+  message: string;
+  page: string;
+  status: 'open' | 'done';
+  created_at: number;
 }
 
 export interface ReviewLog {

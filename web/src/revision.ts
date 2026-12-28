@@ -38,13 +38,33 @@ export interface SchoolCalendar {
 export interface RevisionConfig {
   /** Subject ids to spread across the blocks. */
   subjects: string[];
-  /** 20-minute blocks per day in a school week. */
+  /** Blocks per day in a school week (each block uses the subject's session length). */
   schoolBlocks: number;
-  /** 20-minute blocks per day in a holiday week. */
+  /** Blocks per day in a holiday week. */
   holidayBlocks: number;
   /** Changes the random subject order. */
   seed: number;
+  /** Revision load for each subject id: 0 = paused (not quizzed or timetabled), 1 = light, 2 = normal, 3 = high. */
+  loads?: Record<string, number>;
+  /** Session length in minutes for each subject id (10–90). */
+  minutes?: Record<string, number>;
 }
+
+export type RevisionLoad = 0 | 1 | 2 | 3;
+
+export const REVISION_LOAD_OPTIONS: { value: RevisionLoad; label: string; hint: string; weight: number }[] = [
+  { value: 0, label: 'Paused', hint: 'No quizzes in Smart Mix and not on the timetable. Flashcards still open by hand.', weight: 0 },
+  { value: 1, label: 'Light', hint: 'A little revision. Good for a subject you are already strong in.', weight: 1 },
+  { value: 2, label: 'Normal', hint: 'A steady share of your revision time.', weight: 2 },
+  { value: 3, label: 'High', hint: 'Extra time and more quizzes. Good for a subject you want to improve.', weight: 4 },
+];
+
+/** Session lengths offered for each subject (minutes). */
+export const SESSION_MINUTE_OPTIONS = [10, 15, 20, 25, 30, 40, 45, 60, 75, 90];
+export const DEFAULT_SESSION_MINUTES = 20;
+/** Coursework-only subjects (mostly drawing and making) are paused by default. */
+export const DEFAULT_PAUSED_SUBJECTS = ['art-graphic-communication'];
+export const DEFAULT_REVISION_LOAD: RevisionLoad = 2;
 
 export interface RevisionOverride {
   subjectId?: string;
@@ -816,15 +836,57 @@ export function defaultRevisionSubjects(profileSubjectIds: string[]): string[] {
   return out;
 }
 
+export function defaultLoadFor(subjectId: string): RevisionLoad {
+  return DEFAULT_PAUSED_SUBJECTS.includes(subjectId) ? 0 : DEFAULT_REVISION_LOAD;
+}
+
+/** Revision load for one subject: explicit value, or the default (Graphics is paused by default). */
+export function revisionLoad(config: Pick<RevisionConfig, 'loads'> | null | undefined, subjectId: string): RevisionLoad {
+  const raw = config?.loads?.[subjectId];
+  if (raw === 0 || raw === 1 || raw === 2 || raw === 3) return raw;
+  return defaultLoadFor(subjectId);
+}
+
+/** Session length for one subject in minutes (10–90, default 20). */
+export function revisionMinutes(config: Pick<RevisionConfig, 'minutes'> | null | undefined, subjectId: string): number {
+  const raw = Number(config?.minutes?.[subjectId]);
+  if (Number.isFinite(raw) && raw >= 10 && raw <= 90) return Math.round(raw / 5) * 5;
+  return DEFAULT_SESSION_MINUTES;
+}
+
+function cleanLoads(input: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!input || typeof input !== 'object') return out;
+  for (const [id, raw] of Object.entries(input as Record<string, unknown>)) {
+    const n = Number(raw);
+    if (id && (n === 0 || n === 1 || n === 2 || n === 3)) out[id] = n;
+  }
+  return out;
+}
+
+function cleanMinutes(input: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!input || typeof input !== 'object') return out;
+  for (const [id, raw] of Object.entries(input as Record<string, unknown>)) {
+    const n = Number(raw);
+    if (id && Number.isFinite(n) && n >= 10 && n <= 90) out[id] = Math.round(n / 5) * 5;
+  }
+  return out;
+}
+
 export function normalizeRevisionConfig(input: Partial<RevisionConfig> | null | undefined, fallbackSubjects: string[]): RevisionConfig {
   const blocks = (v: unknown, fallback: number): number => {
     const n = Number(v);
     if (!Number.isFinite(n)) return fallback;
     return Math.max(0, Math.min(MAX_BLOCKS_PER_DAY, Math.round(n)));
   };
+  const loads = cleanLoads(input?.loads);
+  const minutes = cleanMinutes(input?.minutes);
+  // Paused-by-default coursework subjects stay out of the mix unless the student adds them.
+  const cleanFallback = fallbackSubjects.filter((id) => DEFAULT_PAUSED_SUBJECTS.includes(id) ? false : true);
   const rawSubjects = Array.isArray(input?.subjects)
     ? input!.subjects.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-    : fallbackSubjects;
+    : cleanFallback;
   const subjects = Array.from(new Set(rawSubjects.map((s) => s.trim())));
   const seed = Number(input?.seed);
   return {
@@ -832,7 +894,14 @@ export function normalizeRevisionConfig(input: Partial<RevisionConfig> | null | 
     schoolBlocks: blocks(input?.schoolBlocks, DEFAULT_SCHOOL_BLOCKS),
     holidayBlocks: blocks(input?.holidayBlocks, DEFAULT_HOLIDAY_BLOCKS),
     seed: Number.isFinite(seed) ? Math.trunc(seed) : 1,
+    loads,
+    minutes,
   };
+}
+
+/** Subjects with a revision load above zero: these are quizzed and timetabled. */
+export function activeRevisionSubjects(config: Pick<RevisionConfig, 'loads'> | null | undefined, subjectIds: string[]): string[] {
+  return subjectIds.filter((id) => revisionLoad(config, id) > 0);
 }
 
 export function calendarActive(calendar: SchoolCalendar | null): boolean {
@@ -848,37 +917,44 @@ function overlapsEvents(startMin: number, endMin: number, events: SchoolEvent[])
   return events.some((e) => startMin < minutesOf(e.e) && endMin > minutesOf(e.s));
 }
 
-function afterSchoolTimes(startFrom: number, count: number, events: SchoolEvent[]): number[] {
-  const out: number[] = [];
+/** Start times for blocks of the given minute lengths, skipping school events. */
+function scheduleTimes(startFrom: number, durations: number[], events: SchoolEvent[], startSlots: number[] = []): { start: number; minutes: number }[] {
+  const out: { start: number; minutes: number }[] = [];
   let cur = startFrom;
-  let guard = 0;
-  while (out.length < count && cur + BLOCK_MINUTES <= 22 * 60 && guard < 100) {
-    guard += 1;
-    if (!overlapsEvents(cur, cur + BLOCK_MINUTES, events)) {
-      out.push(cur);
-      cur += BLOCK_MINUTES + 10;
-    } else {
-      cur += 15;
+  let slotIndex = 0;
+  for (const minutes of durations) {
+    if (startSlots.length > 0 && slotIndex < startSlots.length) {
+      const slot = startSlots[slotIndex];
+      slotIndex += 1;
+      if (slot + minutes <= 22 * 60 && !overlapsEvents(slot, slot + minutes, events)) {
+        out.push({ start: slot, minutes });
+        cur = Math.max(cur, slot + minutes + 20);
+        continue;
+      }
+    }
+    let guard = 0;
+    while (guard < 100) {
+      guard += 1;
+      let bumped = false;
+      for (const ev of events) {
+        const evStart = minutesOf(ev.s);
+        const evEnd = minutesOf(ev.e);
+        if (cur < evEnd && cur + minutes > evStart) {
+          cur = Math.ceil(evEnd / 5) * 5;
+          bumped = true;
+        }
+      }
+      if (bumped) continue;
+      if (cur + minutes > 22 * 60) return out;
+      out.push({ start: cur, minutes });
+      cur += minutes + 10;
+      break;
     }
   }
   return out;
 }
 
-const FREE_DAY_SLOTS = [10 * 60, 10 * 60 + 40, 11 * 60 + 20, 14 * 60, 14 * 60 + 40, 15 * 60 + 20, 16 * 60, 16 * 60 + 40, 17 * 60 + 20, 18 * 60, 18 * 60 + 40];
-
-function freeDayTimes(count: number, events: SchoolEvent[]): number[] {
-  const out: number[] = [];
-  for (const st of FREE_DAY_SLOTS) {
-    if (out.length >= count) break;
-    if (!overlapsEvents(st, st + BLOCK_MINUTES, events)) out.push(st);
-  }
-  let cur = 19 * 60 + 20;
-  while (out.length < count && cur + BLOCK_MINUTES <= 22 * 60) {
-    if (!overlapsEvents(cur, cur + BLOCK_MINUTES, events)) out.push(cur);
-    cur += 40;
-  }
-  return out;
-}
+const FREE_DAY_SLOTS = [10 * 60, 11 * 60, 12 * 60, 14 * 60, 15 * 60, 16 * 60, 17 * 60, 18 * 60, 19 * 60];
 
 function mulberry32(seed: number): () => number {
   let t = seed >>> 0;
@@ -904,14 +980,20 @@ function weekSeed(mondayMs: number, seed: number): number {
   return (Math.imul(seed | 0, 2654435761) + Math.imul(week, 40503) + 12345) >>> 0;
 }
 
-/** Build a balanced random subject order: each subject appears about equally often. */
-function subjectSequence(pool: string[], total: number, seed: number): string[] {
-  const clean = pool.filter(Boolean);
+/** Build a weighted random subject order: high-load subjects appear more often, paused ones never. */
+function subjectSequence(pool: string[], total: number, seed: number, loads?: Record<string, number>): string[] {
+  const clean = pool.filter((id) => Boolean(id) && revisionLoad({ loads }, id) > 0);
   if (clean.length === 0 || total <= 0) return [];
   const rng = mulberry32(seed);
+  const weighted: string[] = [];
+  for (const id of clean) {
+    const load = revisionLoad({ loads }, id);
+    const weight = REVISION_LOAD_OPTIONS.find((o) => o.value === load)?.weight || 2;
+    for (let i = 0; i < weight; i += 1) weighted.push(id);
+  }
   const seq: string[] = [];
   while (seq.length < total) {
-    const bag = shuffle(clean, rng);
+    const bag = shuffle(weighted, rng);
     for (let i = 0; i < bag.length && seq.length < total; i += 1) {
       let pick = bag[i];
       if (seq.length > 0 && pick === seq[seq.length - 1] && bag.length > 1) {
@@ -947,37 +1029,45 @@ export function buildWeekPlan(
   const dayEvents = dateKeys.map((k) => (active ? eventsOnDate(calendar, k) : []));
   const hasLessons = dayEvents.map((evs) => evs.some((e) => minutesOf(e.s) < SCHOOL_DAY_CUTOFF));
   const kind: WeekKind = active ? (hasLessons.slice(0, 5).some(Boolean) ? 'school' : 'holiday') : 'school';
-  const subjects = config.subjects;
+  // Paused subjects (load 0) are left out of the timetable. If every subject is paused, use the list as typed.
+  const activePool = config.subjects.filter((id) => revisionLoad(config, id) > 0);
+  const subjects = activePool.length > 0 ? activePool : config.subjects;
   const counts = dateKeys.map((_, i) => {
     if (subjects.length === 0) return 0;
     if (active) return kind === 'school' ? config.schoolBlocks : config.holidayBlocks;
     return i <= 4 ? config.schoolBlocks : config.holidayBlocks;
   });
   const total = counts.reduce((n, c) => n + c, 0);
-  const sequence = subjectSequence(subjects, total, weekSeed(mondayMs, config.seed));
+  const sequence = subjectSequence(subjects, total, weekSeed(mondayMs, config.seed), config.loads);
   let seqIndex = 0;
   const days: WeekDayPlan[] = dateKeys.map((date, i) => {
     const events = dayEvents[i];
     const hasSchoolLessons = hasLessons[i];
-    let times: number[] = [];
+    const planned: string[] = [];
+    for (let k = 0; k < counts[i]; k += 1) {
+      planned.push(sequence[seqIndex] || subjects[0] || '');
+      seqIndex += 1;
+    }
+    const durations = planned.map((id) => revisionMinutes(config, id));
+    let slots: { start: number; minutes: number }[] = [];
     if (events.length > 0) {
       const lastEnd = events.reduce((max, e) => Math.max(max, minutesOf(e.e)), 0);
       const startFrom = Math.ceil(Math.max(16 * 60 + 30, lastEnd + 30) / 5) * 5;
-      times = afterSchoolTimes(startFrom, counts[i], events);
+      slots = scheduleTimes(startFrom, durations, events);
     } else if (i <= 4 && !active) {
-      times = afterSchoolTimes(16 * 60 + 30, counts[i], []);
+      slots = scheduleTimes(16 * 60 + 30, durations, []);
     } else {
-      times = freeDayTimes(counts[i], events);
+      slots = scheduleTimes(10 * 60, durations, events, FREE_DAY_SLOTS);
     }
     const blocks: RevisionBlock[] = [];
-    for (const startMin of times) {
-      const generatedSubjectId = sequence[seqIndex] || subjects[0] || '';
-      seqIndex += 1;
-      const endMin = startMin + BLOCK_MINUTES;
+    slots.forEach((slot, k) => {
+      const startMin = slot.start;
+      const generatedSubjectId = planned[k] || subjects[0] || '';
+      const endMin = startMin + slot.minutes;
       const start = hhmmFromMinutes(startMin);
       const id = `${date}T${start}`;
       const ov = overrides[id];
-      if (ov?.hidden) continue;
+      if (ov?.hidden) return;
       blocks.push({
         id,
         date,
@@ -993,7 +1083,7 @@ export function buildWeekPlan(
         label: ov?.label || '',
         done: Boolean(ov?.done),
       });
-    }
+    });
     blocks.sort((a, b) => a.startMin - b.startMin);
     return {
       date,

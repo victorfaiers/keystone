@@ -49,6 +49,9 @@ import { renderProgress } from './views/progress';
 import { renderCoverCheckOverlay } from './views/coverCheck';
 import { renderPaperImportModal } from './views/paperImport';
 import { renderHelpModal, renderNotices } from './views/help';
+import { renderAdminModal } from './views/admin';
+import { renderFeedbackModal } from './views/feedback';
+import { loadRevisionStore, revisionLoad } from './revision';
 import { PAPER_SUBJECTS, firstPaperId } from './data/paperSubjects';
 import { applyTheme, loadActiveAttempt, localDateInput } from './examStore';
 import { pomoTargetText } from './views/pomodoro';
@@ -103,7 +106,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.24';
+  version = '0.1.25';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -126,6 +129,8 @@ export class App {
   private lastRoute: Route | null = null;
   private keyBuffer = '';
   private keyBufferAt = 0;
+  /** Set by ?sync=1 so the accountless sync panel opens after boot. */
+  pendingGuestSync = false;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -153,18 +158,22 @@ export class App {
       }
     }
     app.refreshAnalytics();
-    // The website's “Continue without an account” link opens the app with ?guest=1.
+    // The website links open the app with ?guest=1 (no account) and ?sync=1 (accountless sync panel).
+    let wantGuestSync = false;
     try {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('guest') === '1') {
-        setGuestMode(true);
+      if (params.get('guest') === '1' || params.get('sync') === '1') setGuestMode(true);
+      if (params.get('sync') === '1') wantGuestSync = true;
+      if (params.has('guest') || params.has('sync')) {
         params.delete('guest');
+        params.delete('sync');
         const query = params.toString();
         history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
       }
     } catch {
       /* ignore */
     }
+    app.pendingGuestSync = wantGuestSync;
     // Sign in first by default. A saved session opens the desk straight away; otherwise
     // the first screen asks the student to sign in or continue without an account.
     if (!isGuestMode()) {
@@ -176,6 +185,7 @@ export class App {
       }
       if (!app.ui.account) app.ui.authGate = true;
     }
+    if (wantGuestSync) app.ui.authGate = false;
     if (!app.ui.authGate) {
       if (!app.ws.profile) {
         app.ui.onboarding = profileToDraft(null, false);
@@ -184,8 +194,24 @@ export class App {
         app.ensureNoteDraft();
       }
     }
+    if (wantGuestSync) {
+      // "Sync without an account": open the code panel over the desk (or over onboarding).
+      const savedCode = app.ui.guestSync.code || getCloudMeta().code || '';
+      app.ui.guestSync = { ...app.ui.guestSync, code: savedCode, active: Boolean(savedCode) && getCloudMeta().connected };
+      app.ui.syncTab = 'code';
+      app.ui.modal = 'sync';
+    }
     app.bindEvents();
     app.render();
+    try {
+      const flash = sessionStorage.getItem('keystone.flash');
+      if (flash) {
+        sessionStorage.removeItem('keystone.flash');
+        app.toast(flash, 'success');
+      }
+    } catch {
+      /* ignore */
+    }
     // The first screen is visible now. Server checks, account restore, sync, vault sync and
     // update checks run after the first paint, so they never slow the app down.
     app.startInBackground();
@@ -240,7 +266,7 @@ export class App {
         this.toast(
           serverNewer
             ? `A newer Keystone is on the server (v${serverInfo.version}). This app is v${this.version}. Reload the page to get the update.`
-            : `This app is v${this.version} but the server is v${serverInfo.version}. Run the update script on the server to get the matching version.`,
+            : `This app is v${this.version} but the server is v${serverInfo.version}. Reload the page after the server updates to get the matching version.`,
           'info',
         );
       }
@@ -404,6 +430,27 @@ export class App {
         lastCheckedAt: null,
       },
       serverAdmin: { loading: false, updating: false, status: null, message: '', ok: null },
+      admin: {
+        tab: 'overview',
+        loading: false,
+        busy: '',
+        error: '',
+        message: '',
+        ok: null,
+        overview: null,
+        accounts: [],
+        accountPermissions: [],
+        editingAccountId: null,
+        backups: [],
+        feedback: [],
+        aiDraft: { provider: '', base_url: '', api_key: '', model: '' },
+        ai: null,
+        aiSavedToFile: true,
+        repo: null,
+      },
+      guestSync: { code: '', active: false, message: '', error: '' },
+      deleteAccount: { open: false, error: '', busy: false },
+      feedback: { kind: 'idea', message: '', busy: false, error: '', sent: false },
       importErrorSettings: '',
       noteLinks: null,
       handoffMessage: '',
@@ -446,6 +493,7 @@ export class App {
       importFileError: '',
       coachInput: '',
       matchActive: null,
+      autoMark: null,
     } as UIState['papers'];
   }
 
@@ -642,6 +690,10 @@ export class App {
         return renderSettingsModal(this);
       case 'sync':
         return renderSyncModal(this);
+      case 'admin':
+        return renderAdminModal(this);
+      case 'feedback':
+        return renderFeedbackModal(this);
       case 'vault':
         return renderVaultModal(this);
       case 'card':
@@ -1339,7 +1391,7 @@ export class App {
     }
   }
 
-  startStudy(opts: { deckId?: string; subjectId?: string; limit: number; modeLabel: string }): void {
+  startStudy(opts: { deckId?: string; subjectId?: string; limit: number; modeLabel: string; excludeSubjectIds?: string[] }): void {
     if (this.ui.p2p.active) this.stopP2P();
     try {
       const res = command<{ queue: Card[] }>('study_queue', {
@@ -1347,7 +1399,8 @@ export class App {
         subject_id: opts.subjectId ?? null,
         limit: opts.limit,
       });
-      const queue = res.data.queue;
+      const excluded = new Set(opts.excludeSubjectIds || []);
+      const queue = excluded.size > 0 ? res.data.queue.filter((c) => !c.subject_id || !excluded.has(c.subject_id)) : res.data.queue;
       if (queue.length === 0) {
         this.toast('Nothing is due in that queue right now. Try another deck or come back later.', 'info');
         return;
@@ -1379,7 +1432,22 @@ export class App {
     const goal = this.ws.profile?.daily_goal ?? 20;
     const sprint = this.ws.profile ? examSprint(this.ws.profile) : null;
     const limit = sprint?.active ? Math.max(goal, sprint.sprintGoal) : goal;
-    this.startStudy({ limit: Math.max(5, Math.min(200, limit)), modeLabel: sprint?.active ? 'Smart Mix · exam sprint' : 'Smart Mix' });
+    // Paused subjects (revision load 0) are never quizzed in Smart Mix. Open a deck or subject by hand instead.
+    let excludeSubjectIds: string[] = [];
+    const profile = this.ws.profile;
+    if (profile) {
+      const config = loadRevisionStore().config;
+      const expanded = subjectIds(profile).flatMap((id) => (id === 'combined-science' ? ['biology', 'chemistry', 'physics'] : [id]));
+      const paused = expanded.filter((id) => revisionLoad(config, id) === 0);
+      if (expanded.length > 0 && paused.length >= expanded.length) {
+        this.toast('Every subject is paused. Turn a subject on in Settings → Revision load, or open a deck by hand.', 'info');
+        return;
+      }
+      excludeSubjectIds = [...paused];
+      const sciences = ['biology', 'chemistry', 'physics'];
+      if (sciences.every((id) => paused.includes(id))) excludeSubjectIds.push('combined-science');
+    }
+    this.startStudy({ limit: Math.max(5, Math.min(200, limit)), modeLabel: sprint?.active ? 'Smart Mix · exam sprint' : 'Smart Mix', excludeSubjectIds });
   }
 
   // ----------------------------- focus timer -----------------------------
@@ -1457,7 +1525,14 @@ export class App {
       workspace: data.workspace || '',
       settings: { cloud_sync: cloudSync },
       is_admin: Boolean(data.is_admin),
+      is_owner: Boolean(data.is_owner),
+      role: data.role,
+      tags: data.tags || [],
+      permissions: data.permissions || [],
     };
+    if (data.restored_from_delete) {
+      this.toast('Welcome back! Your account and all your work were restored.', 'success');
+    }
     const meta = getCloudMeta();
     // Keep the server the account signed in to (blank means this website's own server).
     const serverUrl = (meta.serverUrl || '').trim().replace(/\/+$/, '');
@@ -1622,7 +1697,7 @@ export class App {
         throw new Error('You are offline. The AI tutor needs a connection — notes, cards, Smart Mix and tasks still work.');
       }
       if (!isAiConfigured(this.serverInfo)) {
-        throw new Error('AI is not set up on this server yet. Ask the server owner to set it up.');
+        throw new Error('AI is not ready yet. Try again in a moment.');
       }
       const subject = tutor.subjectId ? subjectInfo(this.catalog, tutor.subjectId) : null;
       const history: ChatMsg[] = tutor.messages.filter((m) => !m.error && !m.streaming && m.role !== 'system').slice(-20);

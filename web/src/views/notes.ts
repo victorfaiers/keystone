@@ -1,6 +1,7 @@
 import type { App } from '../app';
 import { activeNotes, subjectIds, subjectInfo } from '../derive';
 import type { Note } from '../types';
+import { noteTopicTrees, parseNoteFolder, slugKey } from '../noteTopics';
 import { esc, fmtRelative, icon, matchesSearch, renderMarkdown, stripMarkdown, truncate } from '../ui';
 
 export const FORMAT_BUTTONS: { tool: string; label: string; title: string }[] = [
@@ -113,11 +114,12 @@ export function noteBelongsToSubject(app: App, note: Note, subjectId: string): b
   if (!subjectId || subjectId === 'all') return true;
   if (note.tags.some((t) => t.toLowerCase() === subjectId.toLowerCase())) return true;
   const folder = (note.folder || '').toLowerCase();
-  if (folder === subjectId.toLowerCase()) return true;
-  if (folder.split('/').some((part) => part === subjectId.toLowerCase())) return true;
+  const folderParts = folder.split('/').map((part) => slugKey(part)).filter(Boolean);
+  const subjectKey = slugKey(subjectId);
+  if (folder === subjectId.toLowerCase() || folderParts.includes(subjectKey)) return true;
   const subject = subjectInfo(app.catalog, subjectId);
-  const names = [subject.name, subject.short_name].filter(Boolean).map((n) => n.toLowerCase().replace(/[^a-z0-9]+/g, '-'));
-  return names.some((name) => folder.split('/').includes(name) || note.tags.some((t) => t.toLowerCase() === name));
+  const names = [subject.name, subject.short_name].filter(Boolean).map((n) => slugKey(n));
+  return names.some((name) => folderParts.includes(name) || note.tags.some((t) => slugKey(t) === name));
 }
 
 export function notesForSubject(app: App, subjectId: string): Note[] {
@@ -206,6 +208,26 @@ function saveLabel(app: App): string {
   return app.noteSaveLabelHtml();
 }
 
+/** Subject / Topic / Subtopic selects built from the RAG hierarchy; the folder field stays editable. */
+function folderHierarchy(app: App, folder: string): string {
+  const trees = noteTopicTrees(app);
+  const parts = parseNoteFolder(folder);
+  const subjectKey = slugKey(parts.subject);
+  const tree = subjectKey ? trees.find((t) => slugKey(t.label) === subjectKey || slugKey(t.id) === subjectKey) : undefined;
+  const topicList = tree ? tree.topics : [];
+  const topicKey = slugKey(parts.topic);
+  const topic = tree?.topics.find((x) => slugKey(x.title) === topicKey);
+  const subs = topic ? topic.subtopics : [];
+  const withCurrent = (list: string[], current: string) => (current && !list.some((x) => slugKey(x) === slugKey(current)) ? [...list, current] : list);
+  const options = (list: string[], current: string, placeholder: string) => `<option value="">${esc(placeholder)}</option>` + withCurrent(list, current)
+    .map((x) => `<option value="${esc(x)}" ${current && slugKey(x) === slugKey(current) ? 'selected' : ''}>${esc(x)}</option>`).join('');
+  return `<div class="ve-hierarchy">
+      <label class="ve-meta-field">${icon('book-open')}<select id="note-subject-select" class="select" data-change="note-subject" aria-label="Note subject">${options(trees.map((t) => t.label), parts.subject, 'Subject')}</select></label>
+      <label class="ve-meta-field">${icon('folder')}<select id="note-topic-select" class="select" data-change="note-topic" aria-label="Note topic" ${tree ? '' : 'disabled'}>${options(topicList.map((t) => t.title), parts.topic, tree ? 'Topic' : 'Subject first')}</select></label>
+      <label class="ve-meta-field">${icon('list')}<select id="note-subtopic-select" class="select" data-change="note-subtopic" aria-label="Note subtopic" ${topic ? '' : 'disabled'}>${options(subs, parts.subtopic, topic ? 'Subtopic' : 'Topic first')}</select></label>
+    </div>`;
+}
+
 /** Shared editor panel used by the vault and the subject Notes tab. */
 export function renderNoteEditorPanel(app: App, showDraft = true): string {
   const draft = showDraft ? app.ui.notes.draft : null;
@@ -221,11 +243,13 @@ export function renderNoteEditorPanel(app: App, showDraft = true): string {
       <input class="note-title-input" id="note-title-input" data-note-field="title" type="text" maxlength="160" placeholder="Untitled note" value="${esc(draft.title)}" aria-label="Note title" />
       <div class="note-editor-actions">
         <span id="note-save-state">${saveLabel(app)}</span>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="note-ai-cards" title="Make flashcards from this note with AI">${icon('sparkles')} Flashcards</button>
         <button type="button" class="icon-btn subtle danger-hover" data-action="delete-note" data-id="${esc(draft.id)}" aria-label="Delete note" title="Delete note">${icon('trash-2')}</button>
       </div>
     </div>
+    ${folderHierarchy(app, draft.folder)}
     <div class="ve-meta">
-      <label class="ve-meta-field">${icon('folder')}<input id="note-folder-input" data-note-field="folder" type="text" placeholder="Folder" value="${esc(draft.folder)}" aria-label="Note folder" /></label>
+      <label class="ve-meta-field">${icon('folder')}<input id="note-folder-input" data-note-field="folder" type="text" placeholder="Subject / Topic / Subtopic" value="${esc(draft.folder)}" aria-label="Note folder" /></label>
       <label class="ve-meta-field">${icon('tag')}<input id="note-tags-input" data-note-field="tags" type="text" placeholder="tags, comma separated" value="${esc(draft.tags)}" aria-label="Note tags" /></label>
     </div>
     <div class="ve-bar">

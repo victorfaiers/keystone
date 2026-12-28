@@ -1,10 +1,17 @@
 // AI marking, essay coaching and hint prompts. Every call goes through the
-// existing Keystone AI proxy (aiChat); the mark scheme is always supplied.
+// existing Keystone AI proxy (aiChat); the question's mark scheme is always supplied.
+// The exam-board context (spec code, paper structure, level bands and examiner
+// conventions) comes from examSchemes.ts so the default marking prompt is tailored
+// to the board and question type.
 import type { ChatMsg } from './types';
 import type { PaperQuestion } from './data/schema';
 import { aiChat } from './core';
 import type { AiMarkResult, EssayCoachState } from './examStore';
 import { questionTotal } from './examStore';
+import { paperSchemeFor, schemeForQuestion } from './examSchemes';
+
+/** Bump when the default marking prompt changes, so results can be told apart. */
+export const MARKING_PROMPT_VERSION = 'keystone-marking-v2';
 
 export function isMatchingQuestion(q: PaperQuestion): boolean {
   return q.interaction === 'matching' && Array.isArray(q.pairs) && q.pairs.length >= 2;
@@ -17,10 +24,6 @@ export function isEssayQuestion(q: PaperQuestion): boolean {
   const essayCue = /(essay|write (a|an|about)|discuss|evaluate|how far|to what extent|assess|argue|do you agree|analyse|analyze|compare how)/i.test(text);
   if (essayCue && q.marks >= 8) return true;
   return q.marks >= 16 && ['english-language', 'english-literature', 'history'].includes(q.subjectId);
-}
-
-function schemeText(q: PaperQuestion): string {
-  return q.markScheme.map((p, i) => `[${i}] (${p.mark} mark${p.mark === 1 ? '' : 's'}) ${p.text}`).join('\n');
 }
 
 function extractJson<T>(text: string): T {
@@ -40,26 +43,59 @@ function cleanList(value: unknown, max = 5): string[] {
 }
 
 /**
- * Mark one answer against the official-style mark scheme. The prompt is strict:
- * no benefit of the doubt, every point must be evidenced, and grade boundaries
- * are labelled as indicative.
+ * Default marking prompt: strict GCSE examiner instructions built from the question's
+ * mark scheme, its exam board, paper and the board's published marking conventions.
+ * Used by `aiMarkAnswer` and by the whole-paper auto-marker.
  */
-export async function aiMarkAnswer(q: PaperQuestion, answer: string, confidence?: string): Promise<AiMarkResult> {
-  const total = q.marks || questionTotal(q);
-  const system = [
-    'You are a strict GCSE examiner marking one answer against a mark scheme.',
+export function markingSystemPrompt(q: PaperQuestion, board?: string | null): string {
+  const scheme = schemeForQuestion(q, board);
+  const paper = paperSchemeFor(scheme, q.paper);
+  const header = [
+    'You are a strict GCSE examiner marking one answer against the mark scheme below.',
+    `Keystone marking prompt ${MARKING_PROMPT_VERSION}.`,
+    `Board and specification: ${scheme.board} ${scheme.qualification}${scheme.spec ? ` ${scheme.spec}` : ''}${paper ? ` — ${paper.title}` : ''}.`,
+    paper?.minutes || paper?.marks
+      ? `Paper details: ${paper?.minutes ? `${paper.minutes} minutes` : ''}${paper?.minutes && paper?.marks ? ', ' : ''}${paper?.marks ? `${paper.marks} marks in total` : ''}. Mark this question only; do not estimate the rest of the paper.`
+      : '',
+  ].filter(Boolean);
+
+  return [
+    ...header,
     'Be stricter than lenient: award a mark point only when the answer clearly earns it. Do not give benefit of the doubt.',
     'Never award a point for vague, contradictory or unsupported wording. A correct final answer with no working earns method marks only if the mark scheme asks for working.',
-    'Award each mark-scheme point separately. Use the exact point index from the scheme. Awarded marks must be an integer from 0 to that point\'s mark value.',
-    'The total must equal the sum of awarded marks and must not exceed the maximum. The grade is indicative (GCSE 9–1) based on the percentage: 90%+ grade 9, 80%+ grade 8, 70%+ grade 7, 60%+ grade 6, 50%+ grade 5, 40%+ grade 4, 30%+ grade 3, 20%+ grade 2, else grade 1.',
-    'For essays, judge the whole argument against the criteria. Do not reward feature-spotting, narration or unsupported opinions. Do not deduct for minor spelling or vocabulary slips unless they change meaning.',
+    'Award each mark-scheme point separately, using the exact point index from the scheme. Awarded marks must be an integer from 0 to that point\'s mark value.',
+    'Credit correct alternative wording, synonyms, numbers with units and phonetically plausible spellings unless the mark scheme says "do not accept". Follow any allow / ignore / accept / ecf instructions in the scheme or examiner guidance below.',
+    'Where the mark scheme uses levels of response (English, History essays, extended Science answers), pick the best-fit level for the whole answer: the descriptors must be met before any mark in that level can be awarded, then place the mark inside the level\'s band. Do not add up facts to choose a level.',
+    'Do not deduct marks for minor spelling, punctuation or vocabulary slips unless the question or mark scheme awards SPaG marks or the slip changes the meaning.',
+    'The total must equal the sum of awarded marks and must not exceed the maximum. The grade is indicative (GCSE 9–1) from the percentage: 90%+ grade 9, 80%+ grade 8, 70%+ grade 7, 60%+ grade 6, 50%+ grade 5, 40%+ grade 4, 30%+ grade 3, 20%+ grade 2, else grade 1.',
+    '',
+    'EXAMINER GUIDANCE FOR THIS SUBJECT AND BOARD:',
+    scheme.guidance,
+    ...(scheme.levelBands ? ['', 'LEVEL BANDS:', scheme.levelBands] : []),
+    '',
     'Return JSON only, no prose outside JSON, using this shape:',
     '{"points":[{"index":0,"awarded":0,"reason":"why this point is or is not earned"}],"total":0,"max":0,"grade":"Grade 5","summary":"two short sentences","strengths":["..."],"improvements":["..."]}',
+    'Every point in the mark scheme must appear in "points", in order, with the same index. "reason" must cite the evidence in the student\'s answer (or say none was found).',
   ].join('\n');
+}
+
+/** Messages sent to the AI to mark one answer. Exported so the auto-marker and tests can inspect it. */
+export function buildMarkingMessages(q: PaperQuestion, answer: string, confidence?: string, board?: string | null): ChatMsg[] {
+  const scheme = schemeForQuestion(q, board);
+  const paper = paperSchemeFor(scheme, q.paper);
+  const total = q.marks || questionTotal(q);
+  const system = markingSystemPrompt(q, board);
   const user = JSON.stringify({
+    markingPromptVersion: MARKING_PROMPT_VERSION,
     subject: q.subjectId,
+    board: scheme.board,
+    specification: scheme.spec,
+    qualification: scheme.qualification,
+    paper: paper ? { id: paper.id, title: paper.title, minutes: paper.minutes, marks: paper.marks } : q.paper,
     topic: q.topic,
+    subtopic: q.subtopic || '',
     question: q.question,
+    sourceText: q.sourceText || '',
     type: q.type,
     maximumMarks: total,
     markScheme: q.markScheme.map((p, i) => ({ index: i, mark: p.mark, text: p.text })),
@@ -67,10 +103,24 @@ export async function aiMarkAnswer(q: PaperQuestion, answer: string, confidence?
     studentAnswer: answer,
     studentConfidence: confidence || 'not given',
   });
-  const raw = await aiChat([
+  return [
     { role: 'system', content: system },
     { role: 'user', content: user },
-  ]);
+  ];
+}
+
+/**
+ * Mark one answer against the official-style mark scheme. The prompt is strict:
+ * no benefit of the doubt, every point must be evidenced, and grade boundaries
+ * are labelled as indicative. `board` is the student's chosen exam board for the
+ * subject (from their profile), used to pick the right specification guidance.
+ */
+export async function aiMarkAnswer(q: PaperQuestion, answer: string, confidence?: string, board?: string | null): Promise<AiMarkResult> {
+  if (!Array.isArray(q.markScheme) || q.markScheme.length === 0) {
+    throw new Error('This question has no mark scheme, so it cannot be marked. Add a mark scheme in Import paper.');
+  }
+  const total = q.marks || questionTotal(q);
+  const raw = await aiChat(buildMarkingMessages(q, answer, confidence, board));
   const parsed = extractJson<Record<string, unknown>>(raw);
   const rawPoints = Array.isArray(parsed.points) ? parsed.points : [];
   const points = q.markScheme.map((p, i) => {

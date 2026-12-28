@@ -131,8 +131,8 @@ export function renderAiCardsModal(app: App): string {
     return backdrop('Generate flashcards', `${header}
       <div class="modal-body"><div class="empty-state compact">
         <span class="empty-art">${icon('sparkles')}</span>
-        <h3>AI is not set up yet</h3>
-        <p>Card generation uses the AI on your Keystone server. Ask the server owner to set up AI for this server, then try again.</p>
+        <h3>AI is not ready yet</h3>
+        <p>Card generation uses AI. Try again later, or write cards by hand in a deck.</p>
         <div class="empty-actions">
           <button type="button" class="btn btn-primary" data-action="open-ai-settings">${icon('settings')} Open AI settings</button>
           <button type="button" class="btn btn-ghost" data-action="close-modal">Not now</button>

@@ -177,6 +177,8 @@ pub struct AppState {
     app_dir: PathBuf,
     /// When the last admin update started (None when idle; stale after a few minutes).
     updating_since: Arc<StdMutex<Option<Instant>>>,
+    /// When this server process started (for the admin overview uptime).
+    started: Instant,
 }
 
 impl AppState {
@@ -206,6 +208,7 @@ impl AppState {
             admin_account_id: None,
             app_dir: std::env::current_dir().unwrap_or_default(),
             updating_since: Arc::new(StdMutex::new(None)),
+            started: Instant::now(),
         }
     }
 
@@ -231,7 +234,52 @@ impl AppState {
                 self.admin_email
             );
         }
+        // The configured admin account is the server owner: owner role, "Owner" tag, username Victor.
+        if self.admin_account_id.is_some() {
+            if let Err(e) = self.db.ensure_owner(&self.admin_email, "Victor") {
+                eprintln!("Warning: could not set up the owner account: {e:?}");
+            }
+        }
+        // Finish deletions whose 3-day restore window has passed.
+        let _ = self.db.purge_expired_deleted();
         self
+    }
+
+    /// True when the AI settings are saved to an `ai.config.json` file (so they survive a restart).
+    pub fn ai_config_has_file(&self) -> bool {
+        self.ai.lock().map(|rt| rt.file.is_some()).unwrap_or(false)
+    }
+
+    /// Save AI settings: writes `ai.config.json` when there is one and updates the live config at once.
+    pub fn save_ai_config(&self, cfg: &AiConfig) -> Result<bool, String> {
+        let Ok(mut rt) = self.ai.lock() else {
+            return Err("AI settings are busy. Try again.".into());
+        };
+        let Some(file) = rt.file.clone() else {
+            rt.config = cfg.clone();
+            return Ok(false);
+        };
+        if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut doc = serde_json::Map::new();
+        doc.insert("provider".into(), json!(cfg.provider_label()));
+        doc.insert("base_url".into(), json!(cfg.base_url));
+        doc.insert("api_key".into(), json!(cfg.api_key));
+        doc.insert("model".into(), json!(cfg.model));
+        if cfg.timeout_seconds != 60 {
+            doc.insert("timeout_seconds".into(), json!(cfg.timeout_seconds));
+        }
+        let text = serde_json::to_string_pretty(&Value::Object(doc)).map_err(|e| e.to_string())?;
+        let tmp = file.with_extension("json.tmp");
+        std::fs::write(&tmp, format!("{text}\n")).map_err(|e| format!("Could not write {}: {e}", file.display()))?;
+        std::fs::rename(&tmp, &file).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Could not save {}: {e}", file.display())
+        })?;
+        rt.config = cfg.clone();
+        rt.modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        Ok(true)
     }
 
     /// The configured server admin email (empty when the admin account is off).
@@ -414,6 +462,51 @@ fn admin_update_enabled(state: &AppState) -> bool {
 /// True when the signed-in account is the server admin matched at start-up.
 fn is_admin_account(state: &AppState, account: &Account) -> bool {
     state.admin_account_id.as_deref() == Some(account.id.as_str())
+}
+
+/// The configured server admin account is the owner.
+fn is_owner_account(state: &AppState, account: &Account) -> bool {
+    account.role == "owner" || is_admin_account(state, account)
+}
+
+/// Owner, admins created in the admin panel, and the configured admin account can open the panel.
+fn can_admin(state: &AppState, account: &Account) -> bool {
+    is_admin_account(state, account) || account.role == "admin" || account.role == "owner"
+}
+
+fn effective_role(state: &AppState, account: &Account) -> &'static str {
+    if is_owner_account(state, account) {
+        "owner"
+    } else if account.role == "admin" {
+        "admin"
+    } else {
+        "user"
+    }
+}
+
+fn has_permission(state: &AppState, account: &Account, perm: &str) -> bool {
+    if is_owner_account(state, account) {
+        return true;
+    }
+    account.permissions.iter().any(|p| p == "*" || p == perm)
+}
+
+/// Signed-in admin account with the needed permission (None = any admin).
+fn require_panel(state: &AppState, headers: &HeaderMap, perm: Option<&str>) -> Result<Account, Response> {
+    let account = require_account(state, headers)?;
+    if !can_admin(state, &account) {
+        return Err(error_json(StatusCode::FORBIDDEN, "not_admin", "This area is only for admin accounts."));
+    }
+    if let Some(perm) = perm {
+        if !has_permission(state, &account, perm) {
+            return Err(error_json(
+                StatusCode::FORBIDDEN,
+                "missing_permission",
+                format!("This admin account does not have the '{perm}' permission."),
+            ));
+        }
+    }
+    Ok(account)
 }
 
 /// Health, version and AI setup status.
@@ -868,13 +961,28 @@ fn clear_cookie(headers: &HeaderMap) -> String {
 }
 
 fn auth_payload(state: &AppState, account: &Account) -> Value {
+    let role = effective_role(state, account);
+    let permissions: Vec<String> = if role == "owner" { vec!["*".to_string()] } else { account.permissions.clone() };
     json!({
         "authenticated": true,
-        "user": { "id": account.id, "name": account.name, "email": account.email },
+        "user": {
+            "id": account.id,
+            "name": account.name,
+            "email": account.email,
+            "username": account.username,
+            "role": role,
+            "tags": account.tags,
+        },
         "code": account.code,
         "workspace": account.workspace,
         "settings": { "cloud_sync": account.cloud_sync },
-        "is_admin": is_admin_account(state, account),
+        "is_admin": role != "user",
+        "is_owner": role == "owner",
+        "role": role,
+        "tags": account.tags,
+        "permissions": permissions,
+        "restored_from_delete": account.restored_from_delete,
+        "delete_grace_days": crate::db::DELETE_GRACE_DAYS,
     })
 }
 
@@ -1575,7 +1683,7 @@ fn admin_authorized(state: &AppState, headers: &HeaderMap) -> Result<(), Respons
     // Bearer token in the Windows and Android apps.
     if let Some(token) = session_token(headers) {
         if let Ok(Some(account)) = state.db.account_for_session(&token) {
-            if is_admin_account(state, &account) {
+            if can_admin(state, &account) {
                 return Ok(());
             }
         }
@@ -1856,6 +1964,708 @@ pub async fn admin_update_start(State(state): State<AppState>, headers: HeaderMa
         .into_response()
 }
 
+// ----------------------------- admin panel, accounts, backups, feedback -----------------------------
+
+#[derive(Deserialize)]
+pub struct DeleteAccountRequest {
+    password: String,
+}
+
+/// Delete the signed-in account. The account is signed out everywhere and kept for 3 days;
+/// signing in again during those days restores it and all its work.
+pub async fn account_delete(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<DeleteAccountRequest>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match state.db.check_password(&account.id, &req.password) {
+        Ok(true) => {}
+        Ok(false) => {
+            return error_json(
+                StatusCode::UNAUTHORIZED,
+                "bad_password",
+                "That password is not correct. The account was not deleted.",
+            )
+        }
+        Err(e) => return auth_error(e),
+    }
+    if let Err(e) = state.db.delete_account(&account.id) {
+        return auth_error(e);
+    }
+    let mut response = Json(json!({
+        "ok": true,
+        "restore_days": crate::db::DELETE_GRACE_DAYS,
+        "message": "Your account is deleted. Sign in again within 3 days to restore it and all your work.",
+    }))
+    .into_response();
+    if let Ok(value) = clear_cookie(&headers).parse() {
+        response.headers_mut().insert(SET_COOKIE, value);
+    }
+    response
+}
+
+#[derive(Deserialize)]
+pub struct FeedbackRequest {
+    #[serde(default)]
+    kind: String,
+    message: String,
+    #[serde(default)]
+    page: String,
+}
+
+/// Send feedback to the server owner. Works with or without an account.
+pub async fn feedback_submit(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<FeedbackRequest>) -> Response {
+    let account = session_token(&headers).and_then(|t| state.db.account_for_session(&t).ok().flatten());
+    match state.db.add_feedback(account.as_ref(), &req.kind, &req.message, &req.page) {
+        Ok(()) => Json(json!({ "ok": true, "message": "Thank you. Your feedback was sent." })).into_response(),
+        Err(e) => auth_error(e),
+    }
+}
+
+fn ai_public(cfg: &AiConfig) -> Value {
+    json!({
+        "configured": cfg.configured(),
+        "provider": cfg.provider_label(),
+        "base_url": cfg.base_url,
+        "model": cfg.model,
+        "timeout_seconds": cfg.timeout_seconds,
+        "key_set": !cfg.api_key.trim().is_empty(),
+    })
+}
+
+fn format_uptime(secs: u64) -> String {
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3_600;
+    let mins = (secs % 3_600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else {
+        format!("{mins}m {}s", secs % 60)
+    }
+}
+
+fn dir_size(path: &FsPath, depth: u32) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            if depth > 0 {
+                total += dir_size(&entry.path(), depth - 1);
+            }
+        } else {
+            total += meta.len();
+        }
+    }
+    total
+}
+
+fn backup_kind(name: &str) -> &'static str {
+    if name.starts_with("auto-") {
+        "auto"
+    } else if name.starts_with("pre-restore-") {
+        "pre-restore"
+    } else if name.starts_with("pre-update-") {
+        "pre-update"
+    } else if name.starts_with("manual-") {
+        "manual"
+    } else {
+        "other"
+    }
+}
+
+fn list_backup_files(data_dir: &FsPath) -> Vec<Value> {
+    let dir = data_dir.join("backups");
+    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut items: Vec<(u64, u64, String, &'static str)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
+        if !name.ends_with(".db") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        items.push((modified, meta.len(), name.clone(), backup_kind(&name)));
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)));
+    items
+        .into_iter()
+        .map(|(modified, size, name, kind)| {
+            json!({ "name": name, "size_bytes": size, "modified_ms": modified, "kind": kind })
+        })
+        .collect()
+}
+
+fn backup_file_path(data_dir: &FsPath, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 160 || name.contains('/') || name.contains('\\') || name.contains("..") || !name.ends_with(".db") {
+        return Err("Enter a valid backup file name.".into());
+    }
+    let path = data_dir.join("backups").join(name);
+    if !path.is_file() {
+        return Err("That backup file does not exist.".into());
+    }
+    Ok(path)
+}
+
+fn spawn_restart_script(state: &AppState, log_path: &FsPath, restore: Option<&FsPath>) -> Result<std::process::Child, String> {
+    use std::process::{Command, Stdio};
+    let log = std::fs::File::create(log_path).map_err(|e| format!("Could not create the server log: {e}"))?;
+    let log_err = log.try_clone().map_err(|e| format!("Could not create the server log: {e}"))?;
+    let pid = std::process::id().to_string();
+    #[cfg(windows)]
+    let bash = find_bash();
+    #[cfg(not(windows))]
+    let bash = "bash".to_string();
+    let mut cmd = Command::new(bash);
+    cmd.arg("scripts/restart.sh").args(["--from-server", "--old-pid", &pid]);
+    if let Some(file) = restore {
+        let arg = file.to_string_lossy().replace('\\', "/");
+        cmd.arg("--restore").arg(arg);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.current_dir(&state.app_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err))
+        .env("KEYSTONE_SKIP_VERSION_BUMP", "1");
+    cmd.spawn().map_err(|e| format!("Could not start the restart script: {e}"))
+}
+
+fn admin_account_json(state: &AppState, a: &Account) -> Value {
+    let now = chrono::Utc::now().timestamp_millis();
+    let grace_ms = crate::db::DELETE_GRACE_DAYS * 24 * 60 * 60 * 1000;
+    let restore_hours_left = a.deleted_at.map(|at| (((grace_ms - (now - at)).max(0) as f64) / 3_600_000.0).ceil() as i64);
+    let role = effective_role(state, a);
+    let permissions: Vec<String> = if role == "owner" { vec!["*".to_string()] } else { a.permissions.clone() };
+    json!({
+        "id": a.id,
+        "name": a.name,
+        "email": a.email,
+        "username": a.username,
+        "role": role,
+        "tags": if role == "owner" && !a.tags.iter().any(|t| t.eq_ignore_ascii_case("owner")) {
+            let mut tags = vec!["Owner".to_string()];
+            tags.extend(a.tags.iter().cloned());
+            tags
+        } else { a.tags.clone() },
+        "permissions": permissions,
+        "cloud_sync": a.cloud_sync,
+        "created_at": a.created_at,
+        "deleted": a.deleted_at.is_some(),
+        "deleted_at": a.deleted_at,
+        "restore_hours_left": restore_hours_left,
+    })
+}
+
+fn accounts_reply(state: &AppState) -> Result<Json<Value>, Response> {
+    let list = state.db.list_accounts().map_err(auth_error)?;
+    let items: Vec<Value> = list.iter().map(|a| admin_account_json(state, a)).collect();
+    Ok(Json(json!({ "ok": true, "accounts": items, "permissions": crate::db::ADMIN_PERMISSIONS })))
+}
+
+fn backups_reply(state: &AppState) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "backups": list_backup_files(&state.data_dir),
+        "restore_requires_restart": true,
+    }))
+}
+
+fn feedback_reply(state: &AppState) -> Result<Json<Value>, Response> {
+    let list = state.db.list_feedback().map_err(auth_error)?;
+    Ok(Json(json!({ "ok": true, "feedback": list })))
+}
+
+/// Server, database, AI, backup and update status for the admin overview.
+pub async fn admin_overview(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, None) {
+        return r;
+    }
+    let repo = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || admin_repo_status(&state)
+    })
+    .await
+    .unwrap_or(Value::Null);
+    let cfg = state.ai_config();
+    let (active, deleted, workspaces) = state.db.counts().unwrap_or((0, 0, 0));
+    let backups = list_backup_files(&state.data_dir);
+    let ai_ok = cfg.configured();
+    let db_ok = backup::db_path(&state.data_dir).is_file();
+    let web_ok = state.web_dir.join("index.html").is_file();
+    let repo_configured = repo.get("configured").and_then(|v| v.as_bool()).unwrap_or(false);
+    let repo_dirty = repo.get("dirty").and_then(|v| v.as_bool()).unwrap_or(false);
+    let repo_update = repo.get("update_available").and_then(|v| v.as_bool()).unwrap_or(false);
+    let uptime = state.started.elapsed().as_secs();
+    let uptime_text = format_uptime(uptime);
+    let repo_detail = if !repo_configured {
+        "Updates are turned off on this server.".to_string()
+    } else if repo_dirty {
+        "The server folder has local changes. Clean it before updating.".to_string()
+    } else if repo_update {
+        format!(
+            "Update available: v{} (running v{}).",
+            repo.get("latest_version").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("new"),
+            keystone_core::VERSION
+        )
+    } else {
+        format!("Up to date with GitHub (v{}).", keystone_core::VERSION)
+    };
+    let checks = json!([
+        {
+            "id": "server",
+            "name": "Keystone server",
+            "status": "ok",
+            "detail": format!("v{} · running for {uptime_text}", keystone_core::VERSION),
+        },
+        {
+            "id": "database",
+            "name": "Database",
+            "status": if db_ok { "ok" } else { "error" },
+            "detail": if db_ok {
+                format!("SQLite · {active} active account(s) · {workspaces} stored workspace(s) · {deleted} deleted waiting to be restored")
+            } else {
+                "The database file was not found.".to_string()
+            },
+        },
+        {
+            "id": "ai",
+            "name": "AI service",
+            "status": if ai_ok { "ok" } else { "off" },
+            "detail": if ai_ok {
+                format!("{} · {}", cfg.provider_label(), cfg.model)
+            } else {
+                "Not set up yet. Add a provider in the AI config tab.".to_string()
+            },
+        },
+        {
+            "id": "web",
+            "name": "Website and web app",
+            "status": if web_ok { "ok" } else { "warn" },
+            "detail": if web_ok { "The web app build is ready.".to_string() } else { "The web app is not built yet. Run the update or setup script on the server.".to_string() },
+        },
+        {
+            "id": "backups",
+            "name": "Backups",
+            "status": if backups.is_empty() { "warn" } else { "ok" },
+            "detail": format!("{} backup file(s) stored on the server.", backups.len()),
+        },
+        {
+            "id": "updates",
+            "name": "GitHub updates",
+            "status": if !repo_configured { "off" } else if repo_dirty || repo_update { "warn" } else { "ok" },
+            "detail": repo_detail,
+        },
+    ]);
+    Json(json!({
+        "ok": true,
+        "version": keystone_core::VERSION,
+        "uptime_seconds": uptime,
+        "time": chrono::Utc::now().to_rfc3339(),
+        "counts": {
+            "active_accounts": active,
+            "deleted_accounts": deleted,
+            "workspaces": workspaces,
+            "backups": backups.len(),
+        },
+        "data_size_bytes": dir_size(&state.data_dir, 3),
+        "ai": ai_public(&cfg),
+        "repo": repo,
+        "checks": checks,
+        "permissions": crate::db::ADMIN_PERMISSIONS,
+    }))
+    .into_response()
+}
+
+pub async fn admin_accounts_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("accounts")) {
+        return r;
+    }
+    match accounts_reply(&state) {
+        Ok(json) => json.into_response(),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AdminCreateAccountRequest {
+    #[serde(default)]
+    name: String,
+    email: String,
+    password: String,
+    #[serde(default)]
+    permissions: Option<Vec<String>>,
+}
+
+pub async fn admin_accounts_create(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminCreateAccountRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("accounts")) {
+        return r;
+    }
+    if let Err(e) = state.db.create_admin_account(&req.name, &req.email, &req.password, req.permissions.as_deref().unwrap_or(&[])) {
+        return auth_error(e);
+    }
+    match accounts_reply(&state) {
+        Ok(Json(mut value)) => {
+            value["message"] = json!("Admin account created. They can open the admin panel from Settings.");
+            Json(value).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AdminUpdateAccountRequest {
+    id: String,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    permissions: Option<Vec<String>>,
+    #[serde(default)]
+    role: Option<String>,
+}
+
+pub async fn admin_accounts_update(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminUpdateAccountRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("accounts")) {
+        return r;
+    }
+    if let Err(e) = state.db.update_account(&req.id, req.username.as_deref(), req.tags, req.permissions, req.role.as_deref()) {
+        return auth_error(e);
+    }
+    match accounts_reply(&state) {
+        Ok(Json(mut value)) => {
+            value["message"] = json!("Account saved.");
+            Json(value).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AdminAccountIdRequest {
+    id: String,
+}
+
+pub async fn admin_accounts_delete(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminAccountIdRequest>) -> Response {
+    let actor = match require_panel(&state, &headers, Some("accounts")) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let target = match state.db.account_by_id(&req.id) {
+        Ok(Some(a)) => a,
+        Ok(None) => return error_json(StatusCode::BAD_REQUEST, "account_missing", "That account no longer exists."),
+        Err(e) => return auth_error(e),
+    };
+    if effective_role(&state, &target) == "owner" {
+        return error_json(StatusCode::CONFLICT, "owner_protected", "The owner account cannot be deleted.");
+    }
+    if target.id == actor.id {
+        return error_json(StatusCode::CONFLICT, "self_delete", "Use Account → Delete account to delete your own account.");
+    }
+    if let Err(e) = state.db.delete_account_by_admin(&target.id) {
+        return auth_error(e);
+    }
+    match accounts_reply(&state) {
+        Ok(Json(mut value)) => {
+            value["message"] = json!("Account deleted. It is kept for 3 days and can be restored from this panel.");
+            Json(value).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+pub async fn admin_accounts_restore(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminAccountIdRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("accounts")) {
+        return r;
+    }
+    if let Err(e) = state.db.restore_account(&req.id) {
+        return auth_error(e);
+    }
+    match accounts_reply(&state) {
+        Ok(Json(mut value)) => {
+            value["message"] = json!("Account restored.");
+            Json(value).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+pub async fn admin_backups_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("backups")) {
+        return r;
+    }
+    backups_reply(&state).into_response()
+}
+
+pub async fn admin_backups_create(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("backups")) {
+        return r;
+    }
+    match backup::create_backup(&state.data_dir, "manual", None) {
+        Ok(path) => {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("backup").to_string();
+            let mut value = backups_reply(&state).0;
+            value["message"] = json!(format!("Backup created: {name}"));
+            Json(value).into_response()
+        }
+        Err(message) => error_json(StatusCode::INTERNAL_SERVER_ERROR, "backup_failed", message),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BackupNameRequest {
+    name: String,
+}
+
+pub async fn admin_backups_delete(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<BackupNameRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("backups")) {
+        return r;
+    }
+    let path = match backup_file_path(&state.data_dir, &req.name) {
+        Ok(p) => p,
+        Err(m) => return error_json(StatusCode::BAD_REQUEST, "backup_missing", m),
+    };
+    if let Err(e) = std::fs::remove_file(&path) {
+        return error_json(StatusCode::INTERNAL_SERVER_ERROR, "backup_delete_failed", format!("Could not delete the backup: {e}"));
+    }
+    let mut value = backups_reply(&state).0;
+    value["message"] = json!(format!("Backup deleted: {}", req.name.trim()));
+    Json(value).into_response()
+}
+
+pub async fn admin_backups_restore(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<BackupNameRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("backups")) {
+        return r;
+    }
+    if update_in_progress(&state) {
+        return error_json(StatusCode::CONFLICT, "busy", "A server update or restart is already running. Wait for the server to come back.");
+    }
+    let path = match backup_file_path(&state.data_dir, &req.name) {
+        Ok(p) => p,
+        Err(m) => return error_json(StatusCode::BAD_REQUEST, "backup_missing", m),
+    };
+    if let Err(message) = backup::validate_backup(&path) {
+        return error_json(StatusCode::BAD_REQUEST, "backup_invalid", message);
+    }
+    let script = state.app_dir.join("scripts").join("restart.sh");
+    if !script.is_file() {
+        return error_json(StatusCode::CONFLICT, "script_missing", "The server restart script was not found in the server folder. Run `npm run update` on the server instead.");
+    }
+    let log_path = state.data_dir.join("server-restart.log");
+    let _ = std::fs::create_dir_all(&state.data_dir);
+    if let Ok(mut guard) = state.updating_since.lock() {
+        *guard = Some(Instant::now());
+    }
+    let mut child = match spawn_restart_script(&state, &log_path, Some(&path)) {
+        Ok(child) => child,
+        Err(message) => {
+            if let Ok(mut guard) = state.updating_since.lock() {
+                *guard = None;
+            }
+            return error_json(StatusCode::INTERNAL_SERVER_ERROR, "restore_start_failed", message);
+        }
+    };
+    let flag = state.updating_since.clone();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+        if let Ok(mut guard) = flag.lock() {
+            *guard = None;
+        }
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "ok": true,
+            "started": true,
+            "message": format!("Restoring {} now. The server saves the current database first, puts the backup back and restarts. This page reloads when it is ready.", req.name.trim()),
+        })),
+    )
+        .into_response()
+}
+
+pub async fn admin_server_restart(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("server")) {
+        return r;
+    }
+    if update_in_progress(&state) {
+        return error_json(StatusCode::CONFLICT, "busy", "A server update or restart is already running. Wait for the server to come back.");
+    }
+    let script = state.app_dir.join("scripts").join("restart.sh");
+    if !script.is_file() {
+        return error_json(StatusCode::CONFLICT, "script_missing", "The server restart script was not found in the server folder. Run `npm run update` on the server instead.");
+    }
+    let log_path = state.data_dir.join("server-restart.log");
+    let _ = std::fs::create_dir_all(&state.data_dir);
+    if let Ok(mut guard) = state.updating_since.lock() {
+        *guard = Some(Instant::now());
+    }
+    let mut child = match spawn_restart_script(&state, &log_path, None) {
+        Ok(child) => child,
+        Err(message) => {
+            if let Ok(mut guard) = state.updating_since.lock() {
+                *guard = None;
+            }
+            return error_json(StatusCode::INTERNAL_SERVER_ERROR, "restart_start_failed", message);
+        }
+    };
+    let flag = state.updating_since.clone();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+        if let Ok(mut guard) = flag.lock() {
+            *guard = None;
+        }
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "ok": true,
+            "started": true,
+            "message": "The server is restarting. This page reloads when it is ready.",
+        })),
+    )
+        .into_response()
+}
+
+pub async fn admin_ai_config_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("ai")) {
+        return r;
+    }
+    let cfg = state.ai_config();
+    Json(json!({
+        "ok": true,
+        "ai": ai_public(&cfg),
+        "saved_to_file": state.ai_config_has_file(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct AdminAiConfigRequest {
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    timeout_seconds: Option<u64>,
+}
+
+pub async fn admin_ai_config_set(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminAiConfigRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("ai")) {
+        return r;
+    }
+    let current = state.ai_config();
+    let api_key = if req.api_key.trim().is_empty() { current.api_key.clone() } else { req.api_key.trim().to_string() };
+    if api_key.trim().is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "api_key_required", "Enter the API key for the AI provider.");
+    }
+    let mut doc = json!({
+        "provider": req.provider.trim(),
+        "base_url": req.base_url.trim(),
+        "api_key": api_key,
+        "model": req.model.trim(),
+    });
+    if let Some(t) = req.timeout_seconds {
+        doc["timeout_seconds"] = json!(t);
+    }
+    let cfg = match AiConfig::from_json_str(&doc.to_string()) {
+        Ok(c) => c,
+        Err(message) => return error_json(StatusCode::BAD_REQUEST, "invalid_ai_config", message),
+    };
+    match state.save_ai_config(&cfg) {
+        Ok(saved_to_file) => {
+            let live = state.ai_config();
+            Json(json!({
+                "ok": true,
+                "saved_to_file": saved_to_file,
+                "ai": ai_public(&live),
+                "message": if saved_to_file {
+                    "AI settings saved. Every signed-in user gets AI straight away, with no restart."
+                } else {
+                    "AI settings saved for this run."
+                },
+            }))
+            .into_response()
+        }
+        Err(message) => error_json(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", message),
+    }
+}
+
+pub async fn admin_feedback_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("feedback")) {
+        return r;
+    }
+    match feedback_reply(&state) {
+        Ok(json) => json.into_response(),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AdminFeedbackStatusRequest {
+    id: String,
+    status: String,
+}
+
+pub async fn admin_feedback_status(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminFeedbackStatusRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("feedback")) {
+        return r;
+    }
+    match state.db.set_feedback_status(&req.id, &req.status) {
+        Ok(true) => match feedback_reply(&state) {
+            Ok(Json(mut value)) => {
+                value["message"] = json!("Feedback updated.");
+                Json(value).into_response()
+            }
+            Err(r) => r,
+        },
+        Ok(false) => error_json(StatusCode::NOT_FOUND, "feedback_missing", "That feedback no longer exists."),
+        Err(e) => auth_error(e),
+    }
+}
+
+pub async fn admin_feedback_delete(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminAccountIdRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("feedback")) {
+        return r;
+    }
+    match state.db.delete_feedback(&req.id) {
+        Ok(true) => match feedback_reply(&state) {
+            Ok(Json(mut value)) => {
+                value["message"] = json!("Feedback deleted.");
+                Json(value).into_response()
+            }
+            Err(r) => r,
+        },
+        Ok(false) => error_json(StatusCode::NOT_FOUND, "feedback_missing", "That feedback no longer exists."),
+        Err(e) => auth_error(e),
+    }
+}
+
 // ----------------------------- website + web app -----------------------------
 
 async fn serve_file_html(path: PathBuf) -> Response {
@@ -1898,6 +2708,22 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/auth/me", get(me))
         .route("/api/account/sync-settings", post(account_sync_settings))
         .route("/api/account/restore", post(account_restore))
+        .route("/api/account/delete", post(account_delete))
+        .route("/api/feedback", post(feedback_submit))
+        .route("/api/admin/overview", get(admin_overview))
+        .route("/api/admin/accounts", get(admin_accounts_list))
+        .route("/api/admin/accounts/create-admin", post(admin_accounts_create))
+        .route("/api/admin/accounts/update", post(admin_accounts_update))
+        .route("/api/admin/accounts/delete", post(admin_accounts_delete))
+        .route("/api/admin/accounts/restore", post(admin_accounts_restore))
+        .route("/api/admin/backups", get(admin_backups_list).post(admin_backups_create))
+        .route("/api/admin/backups/delete", post(admin_backups_delete))
+        .route("/api/admin/backups/restore", post(admin_backups_restore))
+        .route("/api/admin/ai-config", get(admin_ai_config_get).post(admin_ai_config_set))
+        .route("/api/admin/server/restart", post(admin_server_restart))
+        .route("/api/admin/feedback", get(admin_feedback_list))
+        .route("/api/admin/feedback/status", post(admin_feedback_status))
+        .route("/api/admin/feedback/delete", post(admin_feedback_delete))
         .route("/api/downloads", get(downloads))
         .route("/api/app/update", get(app_update))
         .route("/api/admin/update", get(admin_update_status).post(admin_update_start))

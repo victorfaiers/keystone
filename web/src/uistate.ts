@@ -1,6 +1,7 @@
 import type {
-  AccountState, Card, CardType, ChatMsg, GeneratedCard, NoteLinks, OnboardingInput, P2PStatus, Priority,
-  Profile, Route, ScienceRoute, ServerUpdateStatus, Tier, VaultPlan,
+  AccountState, AdminAccount, AdminAiConfig, AdminBackup, AdminOverview, Card, CardType, ChatMsg, FeedbackItem,
+  GeneratedCard, NoteLinks, OnboardingInput, P2PStatus, Priority, Profile, Route, ScienceRoute, ServerUpdateStatus,
+  Tier, VaultPlan,
 } from './types';
 import type { MistakeReason, PaperAttempt } from './examStore';
 import type { ImportDraft } from './paperImport';
@@ -168,6 +169,8 @@ export interface PapersUi {
   coachInput: string;
   /** Left item selected for a connect-lines matching answer. */
   matchActive: number | null;
+  /** Whole-paper auto-mark progress. */
+  autoMark: { running: boolean; done: number; total: number; message: string } | null;
 }
 
 export interface ProgressUi {
@@ -185,7 +188,53 @@ export interface PapersUiSeed extends Partial<PapersUi> {
   results?: Record<string, SelfMark>;
 }
 
-export type SyncTab = 'account' | 'offline' | 'p2p';
+export type SyncTab = 'account' | 'code' | 'offline' | 'p2p';
+
+/** Sync with a code and no account (unowned workspace). */
+export interface GuestSyncUi {
+  code: string;
+  active: boolean;
+  message: string;
+  error: string;
+}
+
+/** Settings -> Account -> Delete account confirmation. */
+export interface DeleteAccountUi {
+  open: boolean;
+  error: string;
+  busy: boolean;
+}
+
+/** Feedback form (Help / Settings / More menu). */
+export interface FeedbackDraft {
+  kind: 'idea' | 'bug' | 'content' | 'other';
+  message: string;
+  busy: boolean;
+  error: string;
+  sent: boolean;
+}
+
+export type AdminTab = 'overview' | 'accounts' | 'backups' | 'ai' | 'feedback' | 'server';
+
+/** Admin panel state (only used by owner and admin accounts). */
+export interface AdminUi {
+  tab: AdminTab;
+  loading: boolean;
+  busy: string;
+  error: string;
+  message: string;
+  ok: boolean | null;
+  overview: AdminOverview | null;
+  accounts: AdminAccount[];
+  accountPermissions: string[];
+  editingAccountId: string | null;
+  backups: AdminBackup[];
+  feedback: FeedbackItem[];
+  aiDraft: { provider: string; base_url: string; api_key: string; model: string };
+  ai: AdminAiConfig | null;
+  aiSavedToFile: boolean;
+  repo: ServerUpdateStatus | null;
+}
 
 export interface VaultResult {
   mode: 'folder' | 'native' | 'import' | 'export';
@@ -233,7 +282,9 @@ export type ModalKind =
   | 'paper-import'
   | 'help'
   | 'app-update'
-  | 'confirm-reset';
+  | 'confirm-reset'
+  | 'admin'
+  | 'feedback';
 
 export interface UIState {
   route: Route;
@@ -313,6 +364,14 @@ export interface UIState {
   appUpdate: AppUpdateUi;
   /** Admin server update card in Settings -> Data & updates. */
   serverAdmin: ServerAdminUi;
+  /** Admin panel (owner and admin accounts). */
+  admin: AdminUi;
+  /** Sync with a code and no account. */
+  guestSync: GuestSyncUi;
+  /** Delete-account confirmation inside the Account tab. */
+  deleteAccount: DeleteAccountUi;
+  /** Feedback form. */
+  feedback: FeedbackDraft;
   importErrorSettings: string;
   noteLinks: NoteLinks | null;
   handoffMessage: string;

@@ -9,6 +9,8 @@ import {
 import { buildFullBackup, clearPendingRestore, parseBackup, restoreDeviceExtras, savePendingRestore } from './backup';
 import { cardsToCsv, csvToTsv, hasUnquotedTab } from './csv';
 import { activeCards, activeDecks, activeNotes, subjectIds, subjectInfo } from './derive';
+import { handleCustomAction, handleCustomChange, handleCustomForm } from './actions-admin';
+import { composeNoteFolder, parseNoteFolder, subjectLabelForId, treeForFolder } from './noteTopics';
 import { mountIcons } from './icons';
 import type {
   Analytics, Card, ChatMsg, Deck, GeneratedCard, MergeSummary, Note, OnboardingInput, Priority, Route,
@@ -89,6 +91,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
   const ds = target.dataset;
   const id = ds.id || '';
   try {
+    if (await handleCustomAction(app, action, target)) return;
     switch (action) {
       // ---------- shell & modals ----------
       case 'go': {
@@ -134,10 +137,11 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         }
         break;
       case 'sync-tab': {
-        const tab = ds.tab === 'p2p' || ds.tab === 'offline' ? ds.tab : 'account';
+        const tab = ds.tab === 'p2p' || ds.tab === 'offline' || ds.tab === 'code' ? ds.tab : 'account';
         if (tab !== 'p2p' && app.ui.p2p.active) app.stopP2P();
         app.ui.syncTab = tab;
         app.ui.authError = '';
+        if (tab === 'code') app.ui.guestSync.error = '';
         app.render();
         break;
       }
@@ -442,6 +446,25 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       case 'delete-note':
         deleteNote(app, id);
         break;
+      case 'note-ai-cards': {
+        app.flushNoteSave();
+        const draft = app.ui.notes.draft;
+        if (!draft) break;
+        const note = activeNotes(app.ws).find((n) => n.id === draft.id);
+        const tree = treeForFolder(app, draft.folder);
+        const ids = subjectIds(app.ws.profile!);
+        const subjectId = tree?.id && ids.includes(tree.id)
+          ? tree.id
+          : (note?.tags.find((t) => ids.includes(t)) || (app.ui.subjectPage.id && app.ui.route === 'subject' ? app.ui.subjectPage.id : '') || ids[0] || '');
+        const body = (draft.body || '').trim();
+        if (!body) {
+          app.toast('Write some notes first, then make flashcards.', 'info');
+          break;
+        }
+        const deck = activeDecks(app.ws).find((x) => x.subject_id === subjectId);
+        openAiCards(app, { subjectId, deckId: deck?.id || '', topic: (draft.title || '').trim() || 'Note', notes: body.slice(0, 8000) });
+        break;
+      }
       case 'note-mode': {
         app.ui.notes.mode = ds.mode === 'source' ? 'source' : ds.mode === 'split' ? 'split' : 'live';
         app.ui.notes.editingBlock = null;
@@ -1187,7 +1210,7 @@ async function submitAiCards(app: App, form: HTMLFormElement): Promise<void> {
     return;
   }
   if (!isAiConfigured(app.serverInfo)) {
-    d.error = 'AI is not set up on this server yet. Ask the server owner to set it up.';
+    d.error = 'AI is not ready yet. Try again in a moment, or use the mark scheme to self-mark.';
     app.render();
     return;
   }
@@ -1330,7 +1353,7 @@ async function explainStudy(app: App): Promise<void> {
   const card = s.queue[s.index];
   if (!card) return;
   if (!isAiConfigured(app.serverInfo)) {
-    s.ai = { loading: false, text: '', error: 'AI is not set up on this server yet. Ask the server owner to set it up, then try again.' };
+    s.ai = { loading: false, text: '', error: 'AI is not ready yet. Try again in a moment, or use the mark scheme to self-mark.' };
     app.render();
     return;
   }
@@ -1404,7 +1427,7 @@ function newNote(app: App): void {
     : app.ui.route === 'notes' && app.ui.notes.subjectFilter !== 'all'
       ? app.ui.notes.subjectFilter
       : '';
-  const folder = subjectId || app.ui.notes.draft?.folder || '';
+  const folder = subjectId ? subjectLabelForId(app, subjectId) : app.ui.notes.draft?.folder || '';
   const tags = subjectId ? [subjectId] : [];
   try {
     const res = command<{ note: Note }>('upsert_note', { input: { title: 'Untitled note', body: '', folder, tags } });
@@ -2275,7 +2298,7 @@ async function checkUpdates(app: App): Promise<void> {
       ok: true,
       message: aligned
         ? `You are running Keystone v${app.version} and the server is healthy. You are up to date.`
-                  : `The app is running v${app.version} but the server reports v${info.version}. Ask the server owner to update the server, then reload this page.`,
+                  : `The app is running v${app.version} but the server reports v${info.version}. Reload this page to get the newest app version.`,
     };
   } else {
     app.ui.updateCheck = {
@@ -2526,6 +2549,7 @@ async function performReset(app: App): Promise<void> {
 export async function handleForm(app: App, form: HTMLFormElement): Promise<void> {
   const name = form.dataset.form || '';
   try {
+    if (await handleCustomForm(app, form)) return;
     switch (name) {
       case 'onboarding': await submitOnboarding(app, form); break;
       case 'quick-task': await submitQuickTask(app, form); break;
@@ -2645,6 +2669,26 @@ export function handleInput(app: App, el: HTMLInputElement | HTMLTextAreaElement
 export async function handleChange(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): Promise<void> {
   const target = el as HTMLInputElement;
   try {
+    if (handleCustomChange(app, target)) return;
+    const noteLevel = target.dataset.change || '';
+    if (noteLevel === 'note-subject' || noteLevel === 'note-topic' || noteLevel === 'note-subtopic') {
+      const d = app.ui.notes.draft;
+      if (!d) return;
+      const parts = parseNoteFolder(d.folder);
+      if (noteLevel === 'note-subject') {
+        parts.subject = target.value;
+        parts.topic = '';
+        parts.subtopic = '';
+      } else if (noteLevel === 'note-topic') {
+        parts.topic = target.value;
+        parts.subtopic = '';
+      } else {
+        parts.subtopic = target.value;
+      }
+      onNoteFieldInput(app, 'folder', composeNoteFolder(parts));
+      app.render();
+      return;
+    }
     // File pickers first (hidden inputs).
     if (target.id === 'handoff-file-input') {
       const file = target.files?.[0];

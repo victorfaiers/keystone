@@ -26,11 +26,18 @@ import and revision timetable live inside the app.
   (`[KO: title]`).
 - **Exam practice** — 433 original exam-style questions with mark schemes across all
   48 subjects: full papers or quick practice, one question per page, connect-lines
-  matching, hints, knowledge organiser access, strict AI marking and a Grade 9 essay
-  coach for English and History. Import your own past papers and mark schemes from
-  PDF, text or JSON. Missed points feed the mistake bank. Official AQA, Edexcel, OCR
-  and Eduqas papers, plus Physics & Maths Tutor resources and English context notes,
-  are linked in each subject's practice view and in Knowledge → Revision resources.
+  matching, hints, knowledge organiser access, strict marking and a Grade 9 essay
+  coach for English and History. Marking checks your answer against the local mark
+  scheme first (typo-tolerant key-point matching for short answers and connect-lines)
+  and only asks AI for ambiguous wording, extended answers and essays. Mark one
+  question or **Auto-mark whole paper**, which marks every question, saves the
+  attempt to history and the mistake bank, and shows the full breakdown. English
+  Language, the sciences and maths have built-in mark schemes with board-aware
+  guidance; the practice view shows the detected exam board, specification and paper.
+  Import your own past papers and mark schemes from PDF, text or JSON. Missed points
+  feed the mistake bank. Official AQA, Edexcel, OCR and Eduqas papers, plus Physics &
+  Maths Tutor resources and English context notes, are linked in each subject's
+  practice view and in Knowledge → Revision resources.
 - **Progress** — readiness by subject, a spaced mistake bank, mock analysis and an
   exam countdown planner. Exam practice data syncs to your account as documents:
   mistakes, history, mocks, custom papers, exam dates and Cover & Check records are
@@ -89,16 +96,53 @@ timetable comes from your own imported school calendar.
   a topic or your notes. Uses any OpenAI-compatible endpoint at `/chat/completions`;
   defaults to a local Omniroute.
 - **Obsidian vault** — plain Markdown with YAML frontmatter, tags, folders, wikilinks,
-  backlinks and checklists. Pick a subject in the vault rail to see and create its
-  notes. The live editor renders formatted Markdown as you click away from a block,
-  with a Markdown source toggle and a formatting toolbar. Two-way folder sync in
-  Chrome/Edge and the desktop app, plus zip export and `.md` import.
+  backlinks and checklists. Every subject has a Subject → Topic → Subtopic folder
+  structure built from its RAG sheet (for example History / Medieval Medicine,
+  1200–1500 / The Black Death, 1348–49), with Subject, Topic and Subtopic pickers in
+  the editor beside the editable folder path. Press **Flashcards** in a note to
+  generate cards from it with AI. Pick a subject in the vault rail to see and create
+  its notes. The live editor renders formatted Markdown as you click away from a
+  block, with a Markdown source toggle and a formatting toolbar. Two-way folder sync
+  in Chrome/Edge and the desktop app, plus zip export and `.md` import.
 - **Tasks** — quick add, due dates, priorities, subject links, estimates, filters and
   today/upcoming views. A revision task can point at one RAG subtopic. Start it and
   the Pomodoro timer opens that subtopic page for notes, flashcards and practice.
-- **Sync three ways** — your own Keystone server, encrypted peer-to-peer through a
-  relay (ChaCha20-Poly1305, the relay never stores data), or fully offline `.keystone`
-  handoff files moved by Bluetooth, USB cable, AirDrop or anything else.
+- **Sync your way** — your own Keystone server with an account, **Sync with a code**
+  with no account at all (one `XXXX-XXXX-XXXX-XXXX` code shares a workspace across
+  your devices; the landing page has a **Sync without an account** button), encrypted
+  peer-to-peer through a relay (ChaCha20-Poly1305, the relay never stores data), or
+  fully offline `.keystone` handoff files moved by Bluetooth, USB cable, AirDrop or
+  anything else. The landing page and onboarding say **Already have an account? Log
+  in** clearly, and you can sign out inside the web app.
+- **Admin panel, accounts and feedback** — Settings has an **Admin panel** button that
+  only appears for the owner account (username Victor, email
+  `faiersvictor@gmail.com` by default; set `KEYSTONE_ADMIN_EMAIL` to change it, or
+  promote accounts from the panel). The panel has tabs for **Overview & health**,
+  **Accounts**, **Backups**, **AI config**, **Feedback** and **Server**. Create admin
+  accounts with a chosen set of permissions (backups, accounts, health, AI, server,
+  feedback), edit usernames, tags and roles, delete and restore accounts, list, create,
+  delete and restore whole-server backups (restore saves the current database first,
+  swaps the file and restarts the server), view service health, pull GitHub updates,
+  restart the server, and edit the AI provider, URL, key and model (saved to
+  `ai.config.json` and reloaded live; the key is never sent back to the browser).
+  Admins cannot be made owner; the owner account cannot be deleted or demoted. Any
+  user can send feedback from Help, Settings or the More menu; it works with or
+  without an account and lands in the admin Feedback tab.
+- **Account deletion with restore window** — Account → **Delete account** explains
+  what is removed (sign-out everywhere and removal of synced work) and asks for the
+  password and the word DELETE. The account is kept for **3 days**: sign in again with
+  the same email and password inside that window to restore the account and all its
+  work. After 3 days it is permanently deleted. Accounts deleted from the admin panel
+  only come back through the panel's Restore button.
+- **Themes, personalisation and revision load** — Settings → Profile has Light, Dark
+  and High contrast themes, six accent colours (Pine, Cobalt, Plum, Amber, Rose,
+  Slate), text size, layout density, font choice and a reduce-motion switch.
+  Settings → Timetable has **Revision load and session lengths**: for each subject
+  choose Paused, Light, Normal or High, and a session length from 10 to 90 minutes.
+  Smart Mix weights quizzes by load; paused subjects (Graphics is paused by default
+  because it is coursework-led) are left out of Smart Mix and the timetable, but
+  their flashcards still open by hand. Timetable blocks use each subject's own length,
+  and rebuilding the plan keeps the saved loads and lengths.
 - **Works offline everywhere** — installable offline PWA for the web, fully bundled
   Windows and Android apps, on-device backups, exam-date sprint goals and an offline
   mode that syncs by itself when you reconnect.
@@ -146,11 +190,14 @@ public host, use HTTPS plus a firewall or reverse-proxy rules.
 **Development mode** (hot reload): `npm run dev` runs the API on `:3000` and Vite on
 <http://localhost:5173>.
 
-## 2. Set up AI once with `ai.config.json`
+## 2. Set up AI once with `ai.config.json` (or the admin panel)
 
 AI is configured on the Keystone server, not in each browser. Every account and every
-device then gets the AI Tutor, flashcard generator and answer explanations
-automatically — users never enter a key or URL.
+device then gets the AI Tutor, flashcard generator, marking and answer explanations
+automatically — users never enter a key or URL, and the app never shows server setup
+instructions to students. The owner can also set the provider, URL, key and model in
+**Settings → Profile → Admin panel → AI config**; saving writes `ai.config.json` and
+reloads it live, and blank key fields keep the saved key.
 
 Copy the example and edit it in the folder you start Keystone from:
 
@@ -190,10 +237,17 @@ there is no `ai.config.json`.
 Open **Account** from the sidebar (or the sync pill).
 
 When Keystone opens on a new browser or app, the first screen asks you to sign in or
-create an account. Press **Continue without an account** to keep your work on that
-device only; you can sign in later from **Account**. The **Server admin** card in
-Settings and the server `.env` details appear only when the signed-in account is the
-server admin (`KEYSTONE_ADMIN_EMAIL`).
+create an account. Press **Sync without an account** to use a sync code, or
+**Continue without an account** to keep your work on that device only; you can sign in
+later from **Account**. The **Admin panel** button in Settings appears only for the
+owner and admin accounts (`KEYSTONE_ADMIN_EMAIL` is promoted to owner, tag “Owner”,
+username “Victor” and every permission at startup).
+
+| Feature | How it works |
+| --- | --- |
+| **Accountless sync** | **Sync → Sync with a code** (or `/app/?guest=1&sync=1`) generates or accepts a code shaped `XXXX-XXXX-XXXX-XXXX`. Devices with the same code share one workspace with no account. Keep the code safe: there is no account recovery. |
+| **Admin panel** | **Overview & health** (versions, uptime, disk use, database, AI, backup and update status), **Accounts** (create admins, tags, usernames, roles, permissions, delete, restore), **Backups** (create, list, delete, restore), **AI config**, **Feedback** (mark open/done, delete), **Server** (check GitHub, pull and rebuild, restart). Restore and restart use `scripts/restart.sh` to stop the server, save a pre-restore backup when needed, swap the database and start the server again; the page reloads when it answers. |
+| **Delete account** | Sign out everywhere and remove synced work after typing DELETE; the account and work can be restored by signing in again within **3 days**. After 3 days they are purged. Admin-deleted accounts only return via the panel's Restore button. |
 
 | Feature | How it works |
 | --- | --- |
