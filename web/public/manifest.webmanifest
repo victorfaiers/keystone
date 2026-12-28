@@ -1,7 +1,7 @@
 {
-  "name": "Keystone — GCSE study desk",
+  "name": "Keystone — the ultimate GCSE revision tool",
   "short_name": "Keystone",
-  "description": "The offline-first GCSE study desk: RAG subtopic tracker, knowledge organisers, flashcards, past-paper practice, Pomodoro, AI tutor and sync.",
+  "description": "The ultimate GCSE revision tool: RAG subtopic tracker, knowledge organisers, flashcards, past-paper practice, Pomodoro, AI tutor and sync.",
   "id": "/",
   "start_url": "/app/",
   "scope": "/",

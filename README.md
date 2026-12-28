@@ -1,6 +1,6 @@
 # Keystone
 
-A calm, offline-first GCSE and Cambridge National study desk. One Rust core powers
+A calm, offline-first GCSE revision tool. One Rust core powers
 the web app, the Windows/Android shell, the sync server and the command line.
 
 - **A public website with accounts** — a welcome page at `/` with Android and Windows
@@ -11,8 +11,7 @@ import and revision timetable live inside the app.
 - **RAG (Red / Amber / Green) tracking** — 48 subjects and 1,610 subtopics across 283
   topics: the 11 core subjects (Chemistry, Biology and Physics Papers 1
   and 2, History Papers 1–3, Maths, English Language, English Literature, Spanish, IT
-  (Cambridge National), Graphics GCSE and Religious Studies) plus 37 GCSE and Cambridge
-  National option subjects. Rate a subtopic with one tap or the R / A / G keys; Red
+  (Cambridge National), Graphics GCSE and Religious Studies) plus 37 more GCSE option subjects. Rate a subtopic with one tap or the R / A / G keys; Red
   rows lead the revision queue. Each subject has its own page with tabs for RAG,
   organisers, flashcards, exam practice and notes; Combined Science shows the
   Chemistry, Biology and Physics sheets together. The RAG tracker, knowledge library

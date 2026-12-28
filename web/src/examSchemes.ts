@@ -95,6 +95,37 @@ export function normaliseBoard(raw: string | null | undefined): string {
   return String(raw).trim();
 }
 
+/** Default exam boards from Broadwater School's curriculum subject pages (checked December 2026). */
+export const SCHOOL_DEFAULT_BOARDS: Record<string, string> = {
+  'english-language': 'AQA',
+  'english-literature': 'AQA',
+  'mathematics': 'Edexcel',
+  'combined-science': 'AQA',
+  'biology': 'AQA',
+  'chemistry': 'AQA',
+  'physics': 'AQA',
+  'history': 'Edexcel',
+  'geography': 'Edexcel',
+  'sociology': 'AQA',
+  'french': 'Edexcel',
+  'spanish': 'Edexcel',
+  'business': 'AQA',
+  'music': 'Edexcel',
+  'drama': 'AQA',
+  'physical-education': 'AQA',
+  'food-prep-nutrition': 'AQA',
+  'art-fine-art': 'WJEC Eduqas',
+  'art-graphic-communication': 'WJEC Eduqas',
+  'art-3d-design': 'WJEC Eduqas',
+  'cambridge-national-it': 'OCR',
+  'cambridge-national-sport-science': 'OCR',
+};
+
+/** The school's default exam board for a subject, or '' when there is no default. */
+export function defaultBoardFor(subjectId: string): string {
+  return SCHOOL_DEFAULT_BOARDS[subjectId] || '';
+}
+
 /** Official past papers and mark schemes page for a board. */
 export function boardPastPaperUrl(board: string): string {
   const key = normaliseBoard(board);
@@ -606,7 +637,7 @@ function boardUrlFor(boards: Record<string, BoardInfo>, board: string): string {
  */
 export function schemeForSubject(subjectId: string, board?: string | null): ExamScheme {
   const base = SCHEMES[subjectId];
-  const wanted = normaliseBoard(board);
+  const wanted = normaliseBoard(board) || normaliseBoard(defaultBoardFor(subjectId));
   const meta = PAPER_SUBJECTS.find((s) => s.id === subjectId);
   if (base) {
     if (!wanted || wanted === base.board) return base;

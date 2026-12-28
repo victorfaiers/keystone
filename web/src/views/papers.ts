@@ -9,7 +9,7 @@ import {
   scoreQuestion, summarizeAttempt, type AttemptSummary, type PaperAttempt,
 } from '../examStore';
 import { isEssayQuestion, isMatchingQuestion } from '../marking';
-import { describeScheme, schemeForQuestion } from '../examSchemes';
+import { defaultBoardFor, describeScheme, normaliseBoard, schemeForQuestion } from '../examSchemes';
 import { questionsForPaper } from '../paperBank';
 import { esc, fmtDuration, icon, plural, renderMarkdown, tint } from '../ui';
 
@@ -476,7 +476,7 @@ function attemptHtml(app: App, subjectId?: string): string {
 }
 
 function boardLinksHtml(app: App, subjectId: string): string {
-  const board = app.ws.profile?.exam_boards?.[subjectId] || '';
+  const board = normaliseBoard(app.ws.profile?.exam_boards?.[subjectId] || defaultBoardFor(subjectId) || '');
   const links = PAPER_LINKS.filter((l) => l.subjectId === subjectId || l.subjectId === 'all').sort((a, b) => Number(b.board === board) - Number(a.board === board));
   if (links.length === 0) return '';
   return `<section class="pq-links">
@@ -532,7 +532,7 @@ function listHtml(app: App): string {
   if (p.setFilter === 'weak') shown = shown.filter((q) => weakIds.has(q.id));
   const tiered = ['mathematics', 'combined-science', 'biology', 'chemistry', 'physics'].includes(subject.id);
   const custom = loadCustomPapers().find((paper) => customPaperKey(paper.id) === p.paper);
-  const board = app.ws.profile?.exam_boards?.[subject.id] || '';
+  const board = normaliseBoard(app.ws.profile?.exam_boards?.[subject.id] || defaultBoardFor(subject.id) || '');
   const filters: { key: typeof p.setFilter; label: string }[] = [
     { key: 'all', label: 'All' },
     { key: 'full', label: 'Longer questions' },

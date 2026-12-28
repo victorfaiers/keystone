@@ -25,6 +25,7 @@ import {
 } from './examStore';
 import { aiHintForQuestion, aiMarkAnswer, aiPointsToAwards, aiPointsToChecks, continueEssayCoach, finalEssayAudit, isEssayQuestion, isMatchingQuestion, startEssayCoach } from './marking';
 import { autoMarkPaper, autoMarkQuestion, summarizeAutoMark, type AutoMarkOutcome } from './autoMark';
+import { defaultBoardFor } from './examSchemes';
 import { allQuestions, customQuestions, findQuestion, questionsForPaper } from './paperBank';
 import { blankDraftQuestion, blankImportDraft, draftsToQuestions, extractPdfText, parsePaperJson, parsePaperText, type ImportDraft } from './paperImport';
 import {
@@ -607,7 +608,7 @@ function setAttemptError(app: App, message: string): void {
 
 /** Student's exam board for a subject, used to pick the right mark-scheme guidance. */
 function boardFor(app: App, subjectId: string): string | undefined {
-  return app.ws.profile?.exam_boards?.[subjectId] || undefined;
+  return app.ws.profile?.exam_boards?.[subjectId] || defaultBoardFor(subjectId) || undefined;
 }
 
 /** Write one auto-mark outcome onto the attempt (shared by single-question and whole-paper marking). */

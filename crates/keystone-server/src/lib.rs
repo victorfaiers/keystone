@@ -1194,6 +1194,12 @@ fn github_release_items(release: &Value) -> Vec<Value> {
         .and_then(|v| v.as_str())
         .map(parse_time_ms)
         .unwrap_or(0);
+    let version = release
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(|v| v.trim_start_matches('v').to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| keystone_core::VERSION.to_string());
     let mut items: Vec<Value> = Vec::new();
     if let Some(assets) = release.get("assets").and_then(|v| v.as_array()) {
         for asset in assets {
@@ -1203,12 +1209,19 @@ fn github_release_items(release: &Value) -> Vec<Value> {
                 continue;
             }
             let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) else { continue };
+            let built = asset
+                .get("updated_at")
+                .and_then(|v| v.as_str())
+                .map(parse_time_ms)
+                .unwrap_or(updated);
             items.push(json!({
                 "kind": kind,
                 "name": name,
                 "url": url,
                 "size": asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
                 "updated": updated,
+                "built": built,
+                "version": version.clone(),
                 "source": "github",
             }));
         }
@@ -1308,12 +1321,15 @@ pub async fn downloads(State(state): State<AppState>) -> Json<Value> {
             if !meta.is_file() {
                 continue;
             }
+            let updated = file_updated_ms(&meta);
             local.push(json!({
                 "kind": download_kind(&name),
                 "name": name,
                 "url": format!("/downloads/{}", name.replace(' ', "%20")),
                 "size": meta.len(),
-                "updated": file_updated_ms(&meta),
+                "updated": updated,
+                "built": updated,
+                "version": filename_version(&name).unwrap_or_else(|| keystone_core::VERSION.to_string()),
             }));
         }
     }
@@ -1346,6 +1362,12 @@ fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
     let minor = parts.next()?.parse().ok()?;
     let patch: String = parts.next()?.chars().take_while(|c| c.is_ascii_digit()).collect();
     Some((major, minor, patch.parse().ok()?))
+}
+
+/// Version written in a download file name, for example `Keystone-0.1.26-android.apk`.
+fn filename_version(name: &str) -> Option<String> {
+    name.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .find_map(|part| parse_version(part).map(|_| part.trim_start_matches('v').to_string()))
 }
 
 fn version_is_newer(latest: &str, current: &str) -> bool {

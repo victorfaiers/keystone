@@ -45,7 +45,7 @@ fn tutor_system_prompt(profile_summary: &str, subject_name: &str, subject_spec: 
         format!("Current subject: {subject_name} ({subject_spec}).")
     };
     format!(
-        "You are Keystone, a patient and rigorous GCSE and Cambridge National study tutor for a UK student.\n\
+        "You are Keystone, a patient and rigorous GCSE study tutor for a UK student.\n\
          Student profile: {profile}\n{subject}\n\n\
          How to answer:\n\
          - Use British English and the student's tier (Foundation or Higher) to set the difficulty.\n\
@@ -62,7 +62,7 @@ fn tutor_system_prompt(profile_summary: &str, subject_name: &str, subject_spec: 
 
 fn cards_system_prompt(count: u32) -> String {
     format!(
-        "You create high-quality GCSE and Cambridge National flashcards for a UK student.\n\
+        "You create high-quality GCSE flashcards for a UK student.\n\
          Return ONLY a JSON array of exactly {count} objects. No markdown fences, no commentary.\n\
          Each object must have these keys: \"front\", \"back\", \"explanation\", \"card_type\".\n\
          - \"card_type\": \"basic\" or \"cloze\".\n\

@@ -2,9 +2,9 @@ name: Release Keystone
 
 # Builds Keystone for the web + server, Windows and Android.
 # Push a version tag such as v0.2.0 to publish a GitHub Release with:
-#   - Keystone-windows-setup.exe (Windows installer)
-#   - Keystone-android.apk (signed Android app)
-#   - Keystone-web-server.tar.gz (website + web app + server binary)
+#   - Keystone-<version>-windows-setup.exe (Windows installer)
+#   - Keystone-<version>-android.apk (signed Android app)
+#   - Keystone-<version>-web-server.tar.gz (website + web app + server binary)
 # You can also run it by hand from the Actions tab (artifacts only, no release).
 
 on:
@@ -34,6 +34,12 @@ jobs:
           node-version: 20
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Read release version
+        shell: bash
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_NAME" != v* ]]; then V="$(node scripts/version.mjs --show)"; fi
+          echo "KEYSTONE_VERSION=$V" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -64,10 +70,10 @@ jobs:
       - name: Package website and server
         run: |
           mkdir -p release
-          tar -czf release/Keystone-web-server.tar.gz -C web dist
+          tar -czf "release/Keystone-${KEYSTONE_VERSION}-web-server.tar.gz" -C web dist
           mkdir -p "$RUNNER_TEMP/server-pkg"
           cp target/release/keystone-server "$RUNNER_TEMP/server-pkg/keystone"
-          tar -czf release/Keystone-server-linux-x64.tar.gz -C "$RUNNER_TEMP/server-pkg" keystone
+          tar -czf "release/Keystone-${KEYSTONE_VERSION}-server-linux-x64.tar.gz" -C "$RUNNER_TEMP/server-pkg" keystone
       - uses: actions/upload-artifact@v4
         with:
           name: web-server
@@ -86,6 +92,12 @@ jobs:
           node-version: 20
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Read release version
+        shell: bash
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_NAME" != v* ]]; then V="$(node scripts/version.mjs --show)"; fi
+          echo "KEYSTONE_VERSION=$V" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       - name: Build engine, web app and server
         shell: bash
@@ -102,13 +114,13 @@ jobs:
           mkdir -p release
           EXE=$(find apps/keystone-app/src-tauri/target/release/bundle/nsis -name '*.exe' | head -n 1)
           if [ -n "$EXE" ]; then
-            cp "$EXE" release/Keystone-windows-setup.exe
+            cp "$EXE" "release/Keystone-${KEYSTONE_VERSION}-windows-setup.exe"
           else
             echo "No NSIS installer was produced by tauri build." >&2
             exit 1
           fi
           PORTABLE=apps/keystone-app/src-tauri/target/release/keystone-app.exe
-          if [ -f "$PORTABLE" ]; then cp "$PORTABLE" release/Keystone-windows-portable.exe; fi
+          if [ -f "$PORTABLE" ]; then cp "$PORTABLE" "release/Keystone-${KEYSTONE_VERSION}-windows-portable.exe"; fi
           ls -lh release
       - uses: actions/upload-artifact@v4
         with:
@@ -128,6 +140,12 @@ jobs:
           node-version: 20
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Read release version
+        shell: bash
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_NAME" != v* ]]; then V="$(node scripts/version.mjs --show)"; fi
+          echo "KEYSTONE_VERSION=$V" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -162,12 +180,13 @@ jobs:
       - name: Collect the signed APK
         run: |
           mkdir -p release
-          if [ ! -f downloads/Keystone-android.apk ]; then echo "No signed APK was built." >&2; exit 1; fi
+          APK="downloads/Keystone-${KEYSTONE_VERSION}-android.apk"
+          if [ ! -f "$APK" ]; then echo "No signed APK was built." >&2; exit 1; fi
           BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
           APKSIGNER="$ANDROID_HOME/build-tools/$BT/apksigner"
-          "$APKSIGNER" verify downloads/Keystone-android.apk
-          cp downloads/Keystone-android.apk release/Keystone-android.apk
-          cp downloads/.android-release.json release/Keystone-android-release.json
+          "$APKSIGNER" verify "$APK"
+          cp "$APK" "release/Keystone-${KEYSTONE_VERSION}-android.apk"
+          cp downloads/.android-release.json "release/Keystone-${KEYSTONE_VERSION}-android-release.json"
           ls -lh release
       - uses: actions/upload-artifact@v4
         with:

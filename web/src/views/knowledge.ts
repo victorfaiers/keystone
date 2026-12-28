@@ -4,6 +4,7 @@ import { KNOWLEDGE } from '../data/ko';
 import { STUDY_TECHNIQUES } from '../data/school';
 import { RESOURCE_PROVIDER, resourcesForSubjects } from '../data/resources';
 import type { KnowledgeEntry } from '../data/schema';
+import { defaultBoardFor } from '../examSchemes';
 import { esc, icon, plural, tint } from '../ui';
 import { visibleRagSubjects } from './rag';
 
@@ -171,7 +172,7 @@ function koTab(app: App): string {
         ${subjects.map((s) => `<button type="button" class="chip ${state.subjectId === s.id ? 'is-active' : ''}" data-action="ko-subject" data-id="${s.id}" aria-pressed="${state.subjectId === s.id}">${esc(s.label)} <b>${totalFor(s.id)}</b></button>`).join('')}
       </div>
     </div>
-    <p class="ko-result-count" aria-live="polite">${searching ? `${plural(list.length, 'organiser')} match “${esc(state.query.trim())}”` : `${plural(list.length, 'knowledge organiser')} · AQA, Edexcel, OCR and Eduqas GCSE and Cambridge National topics`}</p>
+    <p class="ko-result-count" aria-live="polite">${searching ? `${plural(list.length, 'organiser')} match “${esc(state.query.trim())}”` : `${plural(list.length, 'knowledge organiser')} · AQA, Edexcel, OCR and Eduqas GCSE topics`}</p>
     ${grouped.length === 0 ? `<div class="empty-state compact">${icon('search')}<h3>No organiser matches “${esc(state.query.trim())}”</h3><p>Try a key word from your class notes, or ask the AI tutor — it can search your notes too.</p><div class="empty-actions"><button type="button" class="btn btn-secondary btn-sm" data-action="ko-clear-query">Clear search</button><button type="button" class="btn btn-primary btn-sm" data-action="ko-ask-query">${icon('sparkles')} Ask the tutor anyway</button></div></div>` : ''}
     ${grouped.map((g) => `<section class="ko-group" style="--subj:${g.color};--subj-tint:${tint(g.color, 0.09)}">
       <header class="ko-group-head"><h2>${esc(g.label)}</h2><span>${plural(g.entries.length, 'organiser')}</span></header>
@@ -247,11 +248,12 @@ function boardsTab(app: App): string {
   const sheets = visibleRagSubjects(app);
   const rows = sheets.map((sheet) => {
     const info = app.catalog.find((x) => x.id === sheet.subjectId);
-    const preferred = app.ws.profile?.exam_boards?.[sheet.subjectId];
+    const chosen = app.ws.profile?.exam_boards?.[sheet.subjectId] || '';
+    const preferred = chosen || defaultBoardFor(sheet.subjectId);
     const board = preferred || sheet.examBoard || 'GCSE';
     return `<tr>
       <td><span class="school-subj">${icon(info?.icon || 'book-open')} ${esc(sheet.label)}</span></td>
-      <td><strong>${esc(board)}</strong>${preferred ? '' : ' <small>(default)</small>'}</td>
+      <td><strong>${esc(board)}</strong>${chosen ? '' : ' <small>(default)</small>'}</td>
       <td>${esc(sheet.spec || 'Check your specification')}</td>
       <td><span class="badge badge-soft">Check your exam entry</span></td>
     </tr>`;

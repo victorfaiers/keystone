@@ -3,6 +3,7 @@ import { isOnline, listLocalBackups } from '../core';
 import { subjectIds, subjectInfo } from '../derive';
 import { esc, examCountdown, fmtDateKeyLong, fmtRelative, icon, initials, plural, tint } from '../ui';
 import { REVISION_LOAD_OPTIONS, SESSION_MINUTE_OPTIONS, defaultRevisionSubjects, loadCalendar, loadRevisionStore, normalizeRevisionConfig, revisionLoad, revisionMinutes } from '../revision';
+import { defaultBoardFor } from '../examSchemes';
 import { ACCENTS, loadPrefs } from '../examStore';
 import { isMobileShell, isTauri, isTouchUI } from '../vault';
 import { modalHeader } from './sync';
@@ -105,15 +106,15 @@ function profilePanel(app: App): string {
     </form>
     <form class="settings-block prefs-form" data-form="profile-prefs">
       <div class="settings-block-head"><h3>Exam boards &amp; set texts</h3><span>Used to sort resources and organisers</span></div>
-      <p class="field-help">Choose the board you sit for each subject. Official past-paper links and organiser boards then put your course first.</p>
+      <p class="field-help">Defaults follow Broadwater School's subject pages (for example AQA Biology, Edexcel Maths Higher, Edexcel Spanish Higher and WJEC Eduqas GCSE Art and Design). Change any board to match the one you sit.</p>
       <div class="prefs-board-grid">
         ${Array.from(new Set(ids.flatMap((id) => (id === 'combined-science' ? ['chemistry', 'biology', 'physics'] : [id])))).map((id) => {
           const s = subjectInfo(app.catalog, id);
-          const current = p.exam_boards?.[id] || '';
+          const current = p.exam_boards?.[id] || defaultBoardFor(id);
           return `<label class="field prefs-board-field"><span class="field-label">${esc(s.short_name || s.name)}</span>
             <select class="select" name="board-${esc(id)}">
               <option value="">Not set</option>
-              ${['AQA', 'Edexcel', 'OCR', 'Eduqas', 'WJEC', 'Cambridge National'].map((b) => `<option value="${b}" ${current === b ? 'selected' : ''}>${b}</option>`).join('')}
+              ${['AQA', 'Edexcel', 'OCR', 'WJEC Eduqas', 'Eduqas', 'WJEC', 'Cambridge National'].map((b) => `<option value="${b}" ${current === b ? 'selected' : ''}>${b}</option>`).join('')}
             </select>
           </label>`;
         }).join('')}
@@ -279,19 +280,19 @@ function dataPanel(app: App): string {
     </div>
     <div class="version-grid">
       <div class="version-card"><span class="version-label">Keystone app</span><strong>v${esc(app.version)}</strong><small>Rust core + WebAssembly · ${online ? 'offline mode ready' : 'offline mode active'}</small></div>
-      <div class="version-card"><span class="version-label">Keystone server</span><strong>${server ? `v${esc(server.version)}` : 'Not reachable'}</strong><small>${server ? `Healthy · ${server.ai_configured ? `AI ready (${esc(server.ai_provider || 'AI')})` : 'AI not set up'} · ${esc(server.sync)}` : online ? 'Served as static files, or the server is offline.' : 'Offline — syncing resumes when you reconnect.'}</small></div>
+      ${accountIsAdmin ? `<div class="version-card"><span class="version-label">Keystone server</span><strong>${server ? `v${esc(server.version)}` : 'Not reachable'}</strong><small>${server ? `Healthy · ${server.ai_configured ? `AI ready (${esc(server.ai_provider || 'AI')})` : 'AI not set up'} · ${esc(server.sync)}` : online ? 'Served as static files, or the server is offline.' : 'Offline — syncing resumes when you reconnect.'}</small></div>` : ''}
       <div class="version-card"><span class="version-label">Your workspace</span><strong>${plural(app.ws.cards.filter((c) => !c.deleted).length, 'card')}</strong><small>${plural(app.ws.notes.filter((n) => !n.deleted).length, 'note')} · ${plural(app.ws.tasks.filter((t) => !t.deleted).length, 'task')}</small></div>
     </div>
-    <div class="update-row">
+    ${accountIsAdmin || mobile ? `<div class="update-row">
       <div><strong>${icon('refresh-cw')} Updates</strong><span>${updatesText}</span></div>
       <div class="head-actions" style="width:auto">
         ${mobile && upd.available ? `<button type="button" class="btn btn-primary btn-sm" data-action="app-update-install" ${upd.installing ? 'disabled' : ''}>${icon(upd.installing ? 'loader-circle' : 'download', upd.installing ? 'spin' : '')} ${upd.installing ? 'Downloading…' : 'Update app'}</button>` : ''}
         <button type="button" class="btn btn-secondary btn-sm" data-action="check-updates" ${busy ? 'disabled' : ''}>${icon(busy ? 'loader-circle' : 'refresh-cw', busy ? 'spin' : '')} ${busy ? 'Checking…' : 'Check now'}</button>
       </div>
-    </div>
+    </div>` : ''}
     ${mobile && updatesError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(updatesError)}</span></div>` : ''}
     ${mobile && updatesOk ? `<div class="ai-test-result is-ok">${icon('circle-check')} <span>${esc(updatesOk)}</span></div>` : ''}
-    ${check.message && !mobile ? `<div class="ai-test-result ${check.ok === true ? 'is-ok' : check.ok === false ? 'is-error' : ''}">${icon(check.ok === true ? 'circle-check' : check.ok === false ? 'circle-alert' : 'info')} <span>${esc(check.message)}</span></div>` : ''}
+    ${accountIsAdmin && check.message && !mobile ? `<div class="ai-test-result ${check.ok === true ? 'is-ok' : check.ok === false ? 'is-error' : ''}">${icon(check.ok === true ? 'circle-check' : check.ok === false ? 'circle-alert' : 'info')} <span>${esc(check.message)}</span></div>` : ''}
     <div class="data-grid">
       <div class="data-card">
         <span class="data-icon">${icon('download')}</span>
@@ -344,7 +345,7 @@ function dataPanel(app: App): string {
 function aboutPanel(app: App): string {
   const features = [
     { icon: 'brain-circuit', title: 'FSRS-inspired recall', text: 'Stability, difficulty and retrievability drive every interval, with learning steps, undo and interleaved Smart Mix.' },
-    { icon: 'graduation-cap', title: 'GCSE + Cambridge Nationals', text: 'Every core tier and 40+ option subjects, including Cambridge National IT, Creative iMedia, Enterprise & Marketing, Health & Social Care, Sport Science and Engineering.' },
+    { icon: 'graduation-cap', title: 'Every GCSE subject', text: 'Every core tier and 40+ option subjects, from Sciences and History to IT, Food Prep, Graphics, PE and Health & Social Care.' },
     { icon: 'notebook-tabs', title: 'Obsidian-ready notes', text: 'Markdown, frontmatter, wikilinks, backlinks, tags, outlines and two-way vault sync.' },
     { icon: 'sparkles', title: 'AI tutor, ready for everyone', text: 'Tutor chat, answer explanations and flashcard generation through the AI provider set up on your Keystone server.' },
     { icon: 'cloud', title: 'One account, every device', text: 'Sign in to sync automatically, opt out of server storage, keep a full backup, or move work offline by USB, Bluetooth or peer relay.' },
@@ -365,7 +366,7 @@ function aboutPanel(app: App): string {
       <span class="about-logo">${icon('layers')}</span>
       <div>
         <h3>Keystone <small>v${esc(app.version)}</small></h3>
-        <p>A calm, offline-first GCSE study desk. Built in Rust: one core for the web (WebAssembly), the Windows and Android app (Tauri), and the sync server (Axum).</p>
+        <p>A calm, offline-first GCSE revision tool. Built in Rust: one core for the web (WebAssembly), the Windows and Android app (Tauri), and the sync server (Axum).</p>
       </div>
     </div>
     <div class="about-features">
@@ -379,7 +380,7 @@ function aboutPanel(app: App): string {
         ${shortcuts.map(([keys, desc]) => `<div class="shortcut-row"><span>${esc(desc)}</span><span class="shortcut-keys">${keys.split(' / ').map((k) => `<kbd>${esc(k)}</kbd>`).join('')}</span></div>`).join('')}
       </div>
     </div>`}
-    <p class="modal-note">${icon('heart')} <span>Made for students revising for GCSEs and Cambridge Nationals. Exam board specifications and codes are indicative — always check your school's options booklet and the awarding body's specification. AI answers can be wrong: verify them.</span></p>
+    <p class="modal-note">${icon('heart')} <span>Made for students revising for GCSEs. Exam board specifications and codes are indicative — always check your school's options booklet and the awarding body's specification. AI answers can be wrong: verify them.</span></p>
   </div>`;
 }
 

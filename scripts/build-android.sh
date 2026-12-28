@@ -114,8 +114,9 @@ if [ ! -f "$KEYSTORE" ]; then
 fi
 
 mkdir -p "$ROOT/downloads"
-SIGNED="$ROOT/downloads/Keystone-android.apk"
-rm -f "$SIGNED"
+APK_NAME="Keystone-${VERSION}-android.apk"
+SIGNED="$ROOT/downloads/$APK_NAME"
+rm -f "$ROOT"/downloads/Keystone-*-android.apk "$ROOT/downloads/Keystone-android.apk"
 "$APKSIGNER" sign --ks "$KEYSTORE" --ks-key-alias "$KEY_ALIAS" \
   --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
   --out "$SIGNED" "$APK"
@@ -124,9 +125,8 @@ if [ ! -f "$SIGNED" ]; then
   echo "Signing failed: $SIGNED was not created." >&2
   exit 1
 fi
-rm -f "$ROOT"/downloads/Keystone-*-android.apk
-node -e "const fs=require('fs'),crypto=require('crypto');const p=process.argv[1];const data=fs.readFileSync(p);fs.writeFileSync(process.argv[2],JSON.stringify({version:process.argv[3],file:'Keystone-android.apk',size:data.length,sha256:crypto.createHash('sha256').update(data).digest('hex'),built_at:Date.now()},null,2)+'\n');" "$SIGNED" "$ROOT/downloads/.android-release.json" "$VERSION"
-echo "Signed APK copied to downloads/Keystone-android.apk (v$VERSION)"
+node -e "const fs=require('fs'),crypto=require('crypto');const p=process.argv[1];const data=fs.readFileSync(p);fs.writeFileSync(process.argv[2],JSON.stringify({version:process.argv[3],file:process.argv[4],size:data.length,sha256:crypto.createHash('sha256').update(data).digest('hex'),built_at:Date.now()},null,2)+'\n');" "$SIGNED" "$ROOT/downloads/.android-release.json" "$VERSION" "$APK_NAME"
+echo "Signed APK copied to downloads/$APK_NAME (v$VERSION)"
 echo
 echo "APK files are in apps/keystone-app/src-tauri/gen/android/app/build/outputs/apk/"
 echo "Note: on Android the app works offline out of the box with every page and study file bundled."

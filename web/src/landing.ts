@@ -12,6 +12,8 @@ interface DownloadItem {
   url: string;
   size: number;
   updated: number;
+  version?: string;
+  built?: number;
 }
 
 interface DownloadsPayload {
@@ -52,6 +54,15 @@ function formatDate(ms: number): string {
   }
 }
 
+function formatDateTime(ms: number): string {
+  if (!ms) return '';
+  try {
+    return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(ms));
+  } catch {
+    return formatDate(ms);
+  }
+}
+
 function detectPlatform(): 'android' | 'windows' | 'web' {
   const ua = navigator.userAgent || '';
   if (/android/i.test(ua)) return 'android';
@@ -68,7 +79,12 @@ function downloadCard(kind: 'android' | 'windows', item: DownloadItem | undefine
   const badge = kind === 'android' ? 'APK · Android 7+' : 'Windows 10 / 11';
   const rec = recommended ? '<span class="dl-rec">Recommended for this device</span>' : '';
   if (item) {
-    const meta = [formatBytes(item.size), item.updated ? `Updated ${formatDate(item.updated)}` : ''].filter(Boolean).join(' · ');
+    const built = item.built || item.updated;
+    const meta = [
+      item.version ? `Version ${item.version}` : '',
+      formatBytes(item.size),
+      built ? `Made ${formatDateTime(built)}` : '',
+    ].filter(Boolean).join(' · ');
     return `<article class="dl-card dl-card-live${recommended ? ' is-rec' : ''}">
       <div class="dl-icon" aria-hidden="true">${icon}</div>
       <div class="dl-head"><h3>${title}</h3><span class="dl-badge">${badge}</span></div>
@@ -97,14 +113,14 @@ function downloadCard(kind: 'android' | 'windows', item: DownloadItem | undefine
   </article>`;
 }
 
-function webCard(recommended: boolean): string {
+function webCard(recommended: boolean, version = ''): string {
   const rec = recommended ? '<span class="dl-rec">Recommended for this device</span>' : '';
   return `<article class="dl-card dl-card-live${recommended ? ' is-rec' : ''}">
     <div class="dl-icon" aria-hidden="true">${ICON.globe}</div>
     <div class="dl-head"><h3>Web app</h3><span class="dl-badge">No install</span></div>
     ${rec}
     <p class="dl-file">keystone · on this website</p>
-    <p class="dl-meta">Works on school PCs, Windows, Mac, iPad and Android browsers</p>
+    <p class="dl-meta">${version ? `Version ${escapeHtml(version)} · ` : ''}Works on school PCs, Windows, Mac, iPad and Android browsers</p>
     <a class="dl-btn" href="/app/">Already have an account? Log in ${ICON.arrow}</a>
     <p class="dl-help">No account? <a class="auth-link" href="/app/?guest=1&sync=1">Sync without an account</a> with one code on all your devices, or work on this device only. You can install it from the browser menu too.</p>
   </article>`;
@@ -121,7 +137,7 @@ function renderDownloads(items: DownloadItem[], releasesUrl: string, version = '
   grid.innerHTML = [
     downloadCard('android', android, platform === 'android', releasesUrl),
     downloadCard('windows', windows, platform === 'windows', releasesUrl),
-    webCard(platform === 'web'),
+    webCard(platform === 'web', version),
   ].join('');
 
   const wrap = document.getElementById('releases-wrap');
