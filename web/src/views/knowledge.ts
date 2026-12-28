@@ -7,6 +7,7 @@ import type { KnowledgeEntry } from '../data/schema';
 import { defaultBoardFor } from '../examSchemes';
 import { esc, icon, plural, tint } from '../ui';
 import { visibleRagSubjects } from './rag';
+import { sectionTabs } from './sectionTabs';
 
 interface KoSubjectMeta {
   id: string;
@@ -311,6 +312,7 @@ export function renderKnowledge(app: App): string {
         <button type="button" class="btn btn-primary" data-action="go" data-route="tutor">${icon('sparkles')} Ask the tutor</button>
       </div>
     </header>
+    ${sectionTabs(app, 'subjects')}
     <div class="seg-tabs" role="tablist" aria-label="Knowledge sections">
       ${tabs.map((t) => `<button type="button" class="seg-tab ${state.tab === t.key ? 'is-active' : ''}" role="tab" aria-selected="${state.tab === t.key}" data-action="ko-tab" data-tab="${t.key}">${icon(t.icon)} ${esc(t.label)}</button>`).join('')}
     </div>

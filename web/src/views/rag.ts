@@ -6,6 +6,7 @@ import { subjectIds } from '../derive';
 import { allRagSubjects, isStarterSheet, TIMETABLE_SUBJECT_IDS } from '../ragSheets';
 import { PAPER_QUESTIONS } from '../data/papers';
 import { questionInRagTopic } from '../data/topicAliases';
+import { sectionTabs } from './sectionTabs';
 
 export const RAG_LEVELS: { key: RagLevel; label: string; short: string; hint: string }[] = [
   { key: 'red', label: 'Red', short: 'R', hint: 'Not confident yet — revise this first' },
@@ -231,6 +232,7 @@ export function renderRag(app: App): string {
         <button type="button" class="btn btn-primary" data-action="rag-smart-pick" data-subject="${esc(current.subjectId)}">${icon('zap')} Revise weakest ${current.shortLabel || current.label}</button>
       </div>
     </header>
+    ${sectionTabs(app, 'subjects')}
 
     <div class="rag-overview">
       ${ragiRing(counts, current.label)}

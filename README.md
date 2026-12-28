@@ -103,9 +103,12 @@ timetable comes from your own imported school calendar.
   its notes. The live editor renders formatted Markdown as you click away from a
   block, with a Markdown source toggle and a formatting toolbar. Two-way folder sync
   in Chrome/Edge and the desktop app, plus zip export and `.md` import.
-- **Tasks** — quick add, due dates, priorities, subject links, estimates, filters and
-  today/upcoming views. A revision task can point at one RAG subtopic. Start it and
-  the Pomodoro timer opens that subtopic page for notes, flashcards and practice.
+- **Tasks** — its own section with task lists. **Brain dump** takes many tasks at
+  once (one per line), **Homework** carries a booklet week number and an optional
+  **Repeats every week** switch so Week 1 becomes Week 2 next Monday, and **Study
+  plan** holds revision jobs. Make your own lists too. Tasks link to subjects and RAG
+  subtopics, open the focus timer on Start, and show up on Home, Calendar, subject
+  pages and the subject cards.
 - **Sync your way** — your own Keystone server with an account, **Sync with a code**
   with no account at all (one `XXXX-XXXX-XXXX-XXXX` code shares a workspace across
   your devices; the landing page has a **Sync without an account** button), encrypted
@@ -412,9 +415,10 @@ local backups, handoff files and progress tracking.
   hints are hidden on touch screens and in the Android app; tap targets are larger;
   inputs use a 16 px font so Android does not zoom on focus; the safe-area fix keeps
   the top bar clear of the status bar, camera cutout and keyboard.
-- **Home screen widgets** — three native widgets: **Tasks** (open tasks by due date),
-  **Timetable** (today's lessons from the imported school calendar) and **Calendar**
-  (week strip with dots plus today's lessons, revision blocks and tasks due). Add them
+- **Home screen widgets** — three native widgets: **Tasks** (open tasks by due date,
+  with week chips, list names and an open/today count), **Timetable** (today's lessons
+  from the imported school calendar) and **Calendar** (week strip with dots plus
+  today's lessons, revision blocks, tasks due and homework weeks). Add them
   from Android's widget picker or from **Settings → Data & updates → Home screen
   widgets**. Tap a widget to open its page in the app. The web client sends a compact
   snapshot to the native shell; the widgets redraw when Keystone saves changes, at

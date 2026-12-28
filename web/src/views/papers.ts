@@ -3,6 +3,7 @@ import { subjectIds } from '../derive';
 import { KNOWLEDGE } from '../data/ko';
 import { PAPER_LINKS } from '../data/papers';
 import { PAPER_SUBJECTS } from '../data/paperSubjects';
+import { sectionTabs } from './sectionTabs';
 import type { PaperQuestion } from '../data/schema';
 import {
   checkedPoints, customPaperKey, gradeLabel, isCustomPaperKey, loadActiveAttempt, loadCustomPapers, loadHistory, loadMistakes,
@@ -670,6 +671,7 @@ export function renderPapers(app: App): string {
           <button type="button" class="btn btn-secondary" data-action="open-help" data-topic="practice">${icon('circle-help')} How it works</button>
         </div>
       </header>
+      ${sectionTabs(app, 'practice')}
       <div class="pq-subjects" role="tablist" aria-label="Practice subject">${tabs}</div>
       ${listHtml(app)}
     `}

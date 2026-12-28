@@ -124,6 +124,19 @@ export interface Note {
   deleted: boolean;
 }
 
+export type TaskKind = 'task' | 'homework';
+export type TaskListKind = 'brain' | 'homework' | 'study' | 'custom';
+
+/** A user-made task list (Brain dump, Homework, Study plan or a custom list). Synced as a document. */
+export interface TaskList {
+  id: string;
+  name: string;
+  kind: TaskListKind;
+  color: string;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface Task {
   id: string;
   title: string;
@@ -135,6 +148,16 @@ export interface Task {
   paper_id?: string | null;
   topic_id?: string | null;
   subtopic_id?: string | null;
+  /** Id of the task list this task lives in. */
+  list_id?: string | null;
+  /** Homework tasks can show a booklet week and repeat every week. */
+  kind?: TaskKind;
+  /** Booklet week shown beside a homework task (1-based). */
+  week?: number | null;
+  /** Monday key (YYYY-MM-DD) of the week when `week` was set. */
+  week_start?: string | null;
+  /** When true, the week number and due date move forward one week every Monday. */
+  repeat_weekly?: boolean;
   done: boolean;
   completed_at: number | null;
   created_at: number;

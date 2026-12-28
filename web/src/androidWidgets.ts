@@ -5,7 +5,7 @@
 import type { App } from './app';
 import { nativeInvoke } from './core';
 import { subjectIds, subjectInfo, taskBuckets } from './derive';
-import type { Task } from './types';
+import type { TaskView } from './taskSystem';
 import {
   addDaysKey, buildWeekPlan, dateKeyFromLocal, defaultRevisionSubjects, keyFromUtcMs, loadCalendar,
   loadRevisionStore, mondayOf, normalizeRevisionConfig, weekdayIndex,
@@ -19,6 +19,12 @@ export interface WidgetTaskItem {
   /** Local date key YYYY-MM-DD, or empty for no due date. */
   due: string;
   priority: string;
+  /** List name, for example Homework or Brain dump. */
+  list: string;
+  /** "Week 2" for homework, or empty. */
+  week: string;
+  /** True when the homework repeats weekly. */
+  recurring: boolean;
 }
 
 export interface WidgetLessonItem {
@@ -79,7 +85,7 @@ function cleanColor(subjectIdValue: string | null | undefined, catalog: App['cat
 export function buildWidgetSnapshot(app: App, now = new Date()): WidgetSnapshot {
   const today = dateKeyFromLocal(now);
   const buckets = taskBuckets(app.ws, today);
-  const ordered: Task[] = [...buckets.overdue, ...buckets.today, ...buckets.upcoming, ...buckets.noDate];
+  const ordered: TaskView[] = [...buckets.overdue, ...buckets.today, ...buckets.upcoming, ...buckets.noDate];
 
   const tasks: WidgetTaskItem[] = ordered.slice(0, 40).map((task) => {
     const subject = task.subject_id ? subjectInfo(app.catalog, task.subject_id) : null;
@@ -89,6 +95,9 @@ export function buildWidgetSnapshot(app: App, now = new Date()): WidgetSnapshot 
       color: cleanColor(task.subject_id, app.catalog),
       due: task.due_date || '',
       priority: task.priority,
+      list: task.listName,
+      week: task.weekLabel,
+      recurring: task.repeats,
     };
   });
 
@@ -129,7 +138,7 @@ export function buildWidgetSnapshot(app: App, now = new Date()): WidgetSnapshot 
     for (const day of plan.days) dayMap.set(day.date, day);
   }
 
-  const tasksByDue = new Map<string, Task[]>();
+  const tasksByDue = new Map<string, TaskView[]>();
   for (const task of ordered) {
     if (!task.due_date) continue;
     const list = tasksByDue.get(task.due_date) || [];
@@ -195,12 +204,16 @@ export function buildWidgetSnapshot(app: App, now = new Date()): WidgetSnapshot 
     }
     for (const task of tasksByDue.get(date) || []) {
       const subject = task.subject_id ? subjectInfo(app.catalog, task.subject_id) : null;
+      const details: string[] = [];
+      if (task.weekLabel) details.push(task.weekLabel);
+      if (subject) details.push(subject.short_name || subject.name);
+      if (task.listName && task.listName !== 'Brain dump') details.push(task.listName);
       items.push({
         date,
         start: '',
         end: '',
         title: task.title,
-        subtitle: subject ? subject.short_name || subject.name : 'Task',
+        subtitle: details.join(' · ') || 'Task',
         kind: 'task',
         color: cleanColor(task.subject_id, app.catalog),
       });

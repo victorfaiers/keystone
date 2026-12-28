@@ -5,7 +5,7 @@ import {
 } from './core';
 import { clearPendingRestore, loadPendingRestore } from './backup';
 import { invalidateDocs, setDocListener } from './syncDocs';
-import { emptyAnalytics, activeDecks, activeNotes, examSprint, subjectIds, subjectInfo } from './derive';
+import { emptyAnalytics, activeDecks, activeNotes, examSprint, subjectIds, subjectInfo, taskBuckets } from './derive';
 import { mountIcons } from './icons';
 import type {
   AccountPayload, AccountState, Analytics, Card, ChatMsg, MergeSummary, Note, NoteLinks, Profile, Route, ServerInfo, Subject,
@@ -38,8 +38,9 @@ import { renderAuthGate, renderSyncModal, renderVaultModal } from './views/sync'
 import { renderSettingsModal } from './views/settings';
 import {
   renderAiCardsModal, renderCardModal, renderConfirmReset, renderDeckModal, renderImportModal,
-  renderSubjectModal, renderTaskModal,
+  renderSubjectModal, renderTaskListModal, renderTaskModal,
 } from './views/editors';
+import { renderTasks } from './views/tasks';
 import { activeRagMarks, ragSubjects, renderRag } from './views/rag';
 import { renderKnowledge } from './views/knowledge';
 import { mountMatchLines, renderPapers } from './views/papers';
@@ -69,26 +70,19 @@ const ROUTES: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'r
 
 const NAV_GROUPS: { label: string; items: { route: Route; label: string; icon: string }[] }[] = [
   {
-    label: 'Study',
+    label: 'Plan',
     items: [
       { route: 'home', label: 'Home', icon: 'house' },
-      { route: 'subjects', label: 'Subjects', icon: 'library' },
-      { route: 'study', label: 'Study', icon: 'timer' },
+      { route: 'tasks', label: 'Tasks', icon: 'list-checks' },
       { route: 'timetable', label: 'Calendar', icon: 'calendar-days' },
+      { route: 'study', label: 'Study', icon: 'timer' },
     ],
   },
   {
-    label: 'Practise',
+    label: 'Learn',
     items: [
-      { route: 'papers', label: 'Exam practice', icon: 'clipboard-check' },
-      { route: 'progress', label: 'Progress', icon: 'chart-column' },
-      { route: 'knowledge', label: 'Organisers', icon: 'book-open' },
-      { route: 'recall', label: 'Flashcards', icon: 'layers' },
-    ],
-  },
-  {
-    label: 'Library',
-    items: [
+      { route: 'subjects', label: 'Subjects', icon: 'library' },
+      { route: 'papers', label: 'Practice', icon: 'clipboard-check' },
       { route: 'notes', label: 'Vault', icon: 'notebook-pen' },
       { route: 'tutor', label: 'Tutor', icon: 'sparkles' },
     ],
@@ -97,9 +91,9 @@ const NAV_GROUPS: { label: string; items: { route: Route; label: string; icon: s
 
 const MOBILE_NAV: { route: Route | 'menu'; label: string; icon: string }[] = [
   { route: 'home', label: 'Home', icon: 'house' },
+  { route: 'tasks', label: 'Tasks', icon: 'list-checks' },
+  { route: 'timetable', label: 'Calendar', icon: 'calendar-days' },
   { route: 'subjects', label: 'Subjects', icon: 'library' },
-  { route: 'study', label: 'Study', icon: 'timer' },
-  { route: 'papers', label: 'Practice', icon: 'clipboard-check' },
   { route: 'menu', label: 'More', icon: 'menu' },
 ];
 
@@ -107,7 +101,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.29';
+  version = '0.1.30';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -380,6 +374,7 @@ export class App {
       cardDraft: null,
       deckDraft: null,
       taskDraft: null,
+      taskListDraft: null,
       importDeckId: '',
       importText: '',
       importError: '',
@@ -391,7 +386,7 @@ export class App {
       notes: { selectedId: null, search: '', mode: 'live', draft: null, tagFilter: '', subjectFilter: 'all', editingBlock: null, showMarkdownHelp: false },
       subjectPage: { id: null, tab: 'rag', openTopicId: null, focusTopicId: null, focusSubtopicId: null },
       studyHub: { picker: 'tasks', quickTitle: '', quickSubject: '', quickSubtopic: '' },
-      tasks: { filter: 'today', subject: 'all' },
+      tasks: { filter: 'open', subject: 'all', list: 'all' },
       tutor: { subjectId: '', messages: [], loading: false, error: '', input: '', useKnowledge: true },
       paletteQuery: '',
       study: null,
@@ -681,6 +676,7 @@ export class App {
         this.ensureNoteDraft();
         return renderNotes(this);
       case 'tasks':
+        return renderTasks(this);
       case 'focus':
         return renderStudyHub(this);
       case 'timetable':
@@ -712,6 +708,8 @@ export class App {
         return renderImportModal(this);
       case 'task':
         return renderTaskModal(this);
+      case 'task-list':
+        return renderTaskListModal(this);
       case 'subject':
         return renderSubjectModal(this);
       case 'revision-block':
@@ -813,12 +811,17 @@ export class App {
     const profile = this.ws.profile!;
     const due = this.analytics.due_now;
     const meta = getCloudMeta();
-    const navActive = (route: Route) => this.ui.route === route || (route === 'subjects' && this.ui.route === 'subject') || (route === 'study' && (this.ui.route === 'focus' || this.ui.route === 'tasks'));
+    const navActive = (route: Route) => this.ui.route === route
+      || (route === 'subjects' && ['subject', 'rag', 'knowledge', 'recall'].includes(this.ui.route))
+      || (route === 'papers' && this.ui.route === 'progress')
+      || (route === 'study' && this.ui.route === 'focus');
+    const taskBadge = taskBuckets(this.ws, todayKey()).todayCount;
     const sideNav = NAV_GROUPS.map((group) => `<div class="nav-group">
         <p class="nav-group-label">${esc(group.label)}</p>
         ${group.items.map((item) => {
           const active = navActive(item.route);
-          return `<button type="button" class="nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}<span>${esc(item.label)}</span></button>`;
+          const badge = item.route === 'tasks' && taskBadge > 0 ? `<span class="nav-badge">${taskBadge}</span>` : '';
+          return `<button type="button" class="nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}<span>${esc(item.label)}</span>${badge}</button>`;
         }).join('')}
       </div>`).join('');
     const mobileNav = MOBILE_NAV.map((item) => {
@@ -854,7 +857,7 @@ export class App {
           <div class="topbar-actions">
             ${this.ui.appUpdate.available ? `<button type="button" class="topbar-update-btn" data-action="open-app-update" aria-label="Update Keystone to version ${esc(this.ui.appUpdate.latestVersion)}" title="Update Keystone">${icon('download')}<span>Update</span></button>` : ''}
             ${this.timerChipHtml()}
-            <button type="button" class="topbar-date">${icon('calendar-days')} <span>${esc(dateKey(Date.now()) === todayKey() ? new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date()) : '')}</span></button>
+            <button type="button" class="topbar-date" data-action="go" data-route="timetable" aria-label="Open calendar" title="Open calendar">${icon('calendar-days')} <span>${esc(dateKey(Date.now()) === todayKey() ? new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date()) : '')}</span></button>
             <button type="button" class="icon-btn bordered mobile-sync-btn" data-action="open-sync" data-sync-pill-icon aria-label="Sync status">${icon(this.syncPillIconName())}</button>
             <button type="button" class="icon-btn bordered desktop-menu-btn" data-action="open-menu" aria-label="Menu and account" title="Menu and account">${icon('menu')}</button>
             <button type="button" class="topbar-avatar" data-action="open-settings" aria-label="Open settings">${esc(initials(profile.name))}</button>
@@ -1030,6 +1033,7 @@ export class App {
     this.ui.cardDraft = null;
     this.ui.deckDraft = null;
     this.ui.taskDraft = null;
+    this.ui.taskListDraft = null;
     this.ui.revBlockId = null;
     this.ui.revBlockSubject = '';
     this.ui.aiCards = null;

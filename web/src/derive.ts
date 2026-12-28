@@ -1,4 +1,5 @@
 import type { Analytics, Card, Deck, Note, Profile, Subject, Task, Workspace } from './types';
+import { taskViewsFor, type TaskView } from './taskSystem';
 import { examCountdown, todayKey } from './ui';
 
 /** Exam-date-aware goal boost: nearer exams mean a bigger Smart Mix session. */
@@ -113,12 +114,12 @@ export function emptyAnalytics(): Analytics {
 }
 
 export interface TaskBuckets {
-  overdue: Task[];
-  today: Task[];
-  upcoming: Task[];
-  noDate: Task[];
-  open: Task[];
-  done: Task[];
+  overdue: TaskView[];
+  today: TaskView[];
+  upcoming: TaskView[];
+  noDate: TaskView[];
+  open: TaskView[];
+  done: TaskView[];
   todayCount: number;
   upcomingCount: number;
   openCount: number;
@@ -126,19 +127,18 @@ export interface TaskBuckets {
 }
 
 export function taskBuckets(ws: Workspace, today = todayKey()): TaskBuckets {
-  const tasks = activeTasks(ws);
+  // Views roll repeating homework forward: week numbers, due dates and weekly done state.
+  const tasks = taskViewsFor(ws, today);
+  const priorityRank = { high: 0, medium: 1, low: 2 } as const;
   const open = tasks.filter((t) => !t.done);
   const done = tasks
     .filter((t) => t.done)
     .sort((a, b) => (b.completed_at || 0) - (a.completed_at || 0) || b.updated_at - a.updated_at);
-  const overdue = open.filter((t) => t.due_date && t.due_date < today).sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''));
-  const dueToday = open.filter((t) => t.due_date === today);
-  const upcoming = open
-    .filter((t) => t.due_date && t.due_date > today)
-    .sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''));
-  const noDate = open.filter((t) => !t.due_date);
-  const priorityRank = { high: 0, medium: 1, low: 2 } as const;
+  const overdue = open.filter((t) => t.due_date && t.due_date < today);
   overdue.sort((a, b) => (a.due_date || '').localeCompare(b.due_date || '') || priorityRank[a.priority] - priorityRank[b.priority]);
+  const dueToday = open.filter((t) => t.due_date === today);
+  const upcoming = open.filter((t) => t.due_date && t.due_date > today);
+  const noDate = open.filter((t) => !t.due_date);
   dueToday.sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority] || a.created_at - b.created_at);
   upcoming.sort((a, b) => (a.due_date || '').localeCompare(b.due_date || '') || priorityRank[a.priority] - priorityRank[b.priority]);
   return {

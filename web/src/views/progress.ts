@@ -8,6 +8,7 @@ import {
   type ExamEntry, type MistakeItem, type MistakeReason, type MockRecord,
 } from '../examStore';
 import { activeRagMarks, markFor, ragSubjects } from './rag';
+import { sectionTabs } from './sectionTabs';
 import { esc, fmtDuration, icon, plural } from '../ui';
 
 interface Readiness {
@@ -546,6 +547,7 @@ export function renderProgress(app: App): string {
         <button type="button" class="btn btn-secondary" data-action="open-help" data-topic="progress">${icon('circle-help')} How it works</button>
       </div>
     </header>
+    ${sectionTabs(app, 'practice')}
     <div class="progress-tabs" role="tablist" aria-label="Progress sections">
       ${tabs.map((t) => `<button type="button" role="tab" aria-selected="${p.tab === t.id}" class="progress-tab ${p.tab === t.id ? 'is-active' : ''}" data-action="progress-tab" data-tab="${t.id}">${icon(t.icon)}<span>${esc(t.label)}</span>${t.badge ? `<b>${t.badge}</b>` : ''}</button>`).join('')}
     </div>

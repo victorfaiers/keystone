@@ -14,7 +14,7 @@ import { composeNoteFolder, parseNoteFolder, subjectLabelForId, treeForFolder } 
 import { mountIcons } from './icons';
 import type {
   Analytics, Card, ChatMsg, Deck, GeneratedCard, MergeSummary, Note, OnboardingInput, Priority, Route,
-  SyncRecord, Task, Workspace,
+  SyncRecord, Task, TaskList, Workspace,
 } from './types';
 import { applyTheme } from './examStore';
 import { invalidateDocs } from './syncDocs';
@@ -22,7 +22,7 @@ import { setAuthDraft } from './views/sync';
 import type { AiCardsDraft, OnboardingDraft, SyncDraft } from './uistate';
 import { profileToDraft } from './uistate';
 import {
-  clozePreview, copyText, downloadFile, esc, generateSyncCode, hasCloze, icon, parseTags, plural, todayKey,
+  clozePreview, copyText, downloadFile, esc, generateSyncCode, hasCloze, icon, parseTags, plural, todayKey, uid,
 } from './ui';
 import {
   connectBrowserVault, connectNativeVault, exportVaultZip, forgetVault, importVaultFiles, isMobileShell, isTauri,
@@ -30,6 +30,10 @@ import {
 } from './vault';
 import type { VaultSyncResult } from './vault';
 import { readTaskLinksFromForm, subtopicSelectHtml } from './taskLinks';
+import {
+  BRAIN_DUMP_LIST, TASK_LIST_COLORS, deleteTaskListDoc, isBuiltInTaskList, loadTaskLists, mondayKey, saveTaskList,
+  taskListInfo, taskToInput, taskViewFor, taskViewsFor,
+} from './taskSystem';
 import {
   clearLiveCache, noteBelongsToSubject, renderNoteBlockHtml, splitMarkdownBlocks, startLiveBlock, updateLiveBlock,
 } from './views/notes';
@@ -255,32 +259,55 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         toggleTask(app, id);
         break;
       case 'open-task-modal':
-        app.ui.taskDraft = {
-          title: '', subject_id: app.ui.tasks.subject !== 'all' ? app.ui.tasks.subject : '',
-          due_date: todayKey(), priority: 'medium', estimate_minutes: 25,
-          paper_id: '', topic_id: '', subtopic_id: '',
-        };
-        app.ui.modal = 'task';
-        app.render();
+        openTaskComposer(app, ds.list || '');
         break;
       case 'edit-task': {
-        const task = app.ws.tasks.find((t) => t.id === id && !t.deleted);
-        if (!task) break;
+        const view = taskViewFor(app.ws, id);
+        if (!view) break;
+        const lists = loadTaskLists();
         app.ui.taskDraft = {
-          id: task.id, title: task.title, subject_id: task.subject_id || '', due_date: task.due_date || '',
-          priority: task.priority, estimate_minutes: task.estimate_minutes,
-          paper_id: task.paper_id || '', topic_id: task.topic_id || '', subtopic_id: task.subtopic_id || '',
+          id: view.id, title: view.title, subject_id: view.subject_id || '', due_date: view.due_date || '',
+          priority: view.priority, estimate_minutes: view.estimate_minutes,
+          paper_id: view.paper_id || '', topic_id: view.topic_id || '', subtopic_id: view.subtopic_id || '',
+          list_id: taskListInfo(lists, view.listId).id, kind: view.homework ? 'homework' : 'task',
+          week: view.weekNumber != null ? String(view.weekNumber) : '', repeat_weekly: view.repeats,
         };
         app.ui.modal = 'task';
         app.render();
         break;
       }
       case 'delete-task':
-        deleteTask(app, id);
+        await deleteTask(app, id);
         break;
       case 'task-filter':
-        app.ui.tasks.filter = (ds.filter as 'today' | 'upcoming' | 'open' | 'done') || 'today';
+        app.ui.tasks.filter = (ds.filter as 'today' | 'upcoming' | 'open' | 'done') || 'open';
         app.render();
+        break;
+      case 'task-list-select':
+        app.ui.tasks.list = ds.id || 'all';
+        app.render();
+        break;
+      case 'new-task-list':
+        app.ui.taskListDraft = { name: '', kind: 'custom', color: TASK_LIST_COLORS[3] };
+        app.ui.modal = 'task-list';
+        app.render();
+        break;
+      case 'edit-task-list': {
+        const list = loadTaskLists().find((l) => l.id === id);
+        if (!list) break;
+        app.ui.taskListDraft = { id: list.id, name: list.name, kind: list.kind, color: list.color };
+        app.ui.modal = 'task-list';
+        app.render();
+        break;
+      }
+      case 'delete-task-list':
+        await deleteTaskList(app, id);
+        break;
+      case 'open-tasks-subject':
+        app.ui.tasks.subject = id || 'all';
+        app.ui.tasks.list = 'all';
+        app.ui.tasks.filter = 'open';
+        app.go('tasks');
         break;
 
       // ---------- recall ----------
@@ -734,11 +761,7 @@ async function runNamedAction(app: App, name: string): Promise<void> {
     case 'start-smart-mix': app.startSmartMix(); break;
     case 'new-note': newNote(app); break;
     case 'new-card': openNewCard(app, null); app.render(); break;
-    case 'open-task-modal':
-      app.ui.taskDraft = { title: '', subject_id: '', due_date: todayKey(), priority: 'medium', estimate_minutes: 25, paper_id: '', topic_id: '', subtopic_id: '' };
-      app.ui.modal = 'task';
-      app.render();
-      break;
+    case 'open-task-modal': openTaskComposer(app, ''); break;
     case 'open-ai-cards': openAiCards(app); break;
     case 'open-sync': openSync(app); break;
     case 'open-vault': app.ui.modal = 'vault'; app.render(); break;
@@ -877,14 +900,35 @@ function openSubjectNotes(app: App, id: string): void {
 // Tasks
 // ============================================================================
 
+/** Open the task form, starting in the current list or a requested list. */
+function openTaskComposer(app: App, listIdRaw = ''): void {
+  const lists = loadTaskLists();
+  const preferred = listIdRaw && listIdRaw !== 'all'
+    ? listIdRaw
+    : (app.ui.tasks.list !== 'all' ? app.ui.tasks.list : BRAIN_DUMP_LIST);
+  const list = taskListInfo(lists, preferred);
+  app.ui.taskDraft = {
+    title: '', subject_id: app.ui.tasks.subject !== 'all' ? app.ui.tasks.subject : '',
+    due_date: todayKey(), priority: 'medium', estimate_minutes: 25,
+    paper_id: '', topic_id: '', subtopic_id: '',
+    list_id: list.id,
+    kind: list.kind === 'homework' ? 'homework' : 'task',
+    week: '', repeat_weekly: false,
+  };
+  app.ui.modal = 'task';
+  app.render();
+}
+
 async function toggleTask(app: App, id: string): Promise<void> {
-  const task = app.ws.tasks.find((t) => t.id === id && !t.deleted);
-  if (!task) return;
-  const res = command('set_task_done', { task_id: id, done: !task.done });
+  const view = taskViewFor(app.ws, id);
+  if (!view) return;
+  const res = command('set_task_done', { task_id: id, done: !view.done });
   app.applyState(res.state);
   app.refreshAnalytics();
   app.scheduleCloudSync();
-  if (!task.done) app.toast('Task ticked off.', 'success');
+  if (!view.done) {
+    app.toast(view.repeats ? 'Homework ticked off for this week. It returns next week with the next week number.' : 'Task ticked off.', 'success');
+  }
   app.render();
 }
 
@@ -909,7 +953,7 @@ function priorityValue(raw: string): Priority {
 async function submitQuickTask(app: App, form: HTMLFormElement): Promise<void> {
   const title = field(form, '[name="title"]').trim();
   if (!title) return;
-  const res = command('upsert_task', { input: { title, due_date: todayKey(), priority: 'medium', estimate_minutes: 25 } });
+  const res = command('upsert_task', { input: { title, due_date: todayKey(), priority: 'medium', estimate_minutes: 25, list_id: BRAIN_DUMP_LIST, kind: 'task' } });
   app.applyState(res.state);
   app.refreshAnalytics();
   app.scheduleCloudSync();
@@ -917,11 +961,17 @@ async function submitQuickTask(app: App, form: HTMLFormElement): Promise<void> {
   app.render();
 }
 
-function taskFormInput(form: HTMLFormElement, quick: boolean): Record<string, unknown> {
+function taskFormInput(form: HTMLFormElement): Record<string, unknown> {
   const subjectId = field(form, '[name="subject_id"]') || null;
   const hasDue = Boolean(form.querySelector('[name="due_date"]'));
   const due = hasDue ? field(form, '[name="due_date"]') || null : todayKey();
   const links = readTaskLinksFromForm(form);
+  const kind = checkedValue(form, 'kind') === 'homework' ? 'homework' : 'task';
+  const weekRaw = field(form, '[name="week"]').trim();
+  const weekNum = Number(weekRaw);
+  const week = kind === 'homework' && weekRaw && Number.isFinite(weekNum) && weekNum >= 1 ? Math.min(99, Math.round(weekNum)) : null;
+  const repeatBox = form.querySelector('[name="repeat_weekly"]') as HTMLInputElement | null;
+  const repeat = kind === 'homework' && week !== null && Boolean(repeatBox?.checked);
   return {
     title: field(form, '[name="title"]').trim(),
     subject_id: subjectId,
@@ -931,27 +981,72 @@ function taskFormInput(form: HTMLFormElement, quick: boolean): Record<string, un
     paper_id: subjectId ? links.paper_id : null,
     topic_id: subjectId ? links.topic_id : null,
     subtopic_id: subjectId ? links.subtopic_id : null,
+    list_id: field(form, '[name="list_id"]') || BRAIN_DUMP_LIST,
+    kind,
+    week,
+    // The week number applies to the current week; repeating homework counts on from there.
+    week_start: kind === 'homework' && week !== null ? mondayKey(todayKey()) : null,
+    repeat_weekly: repeat,
   };
 }
 
-async function submitQuickTaskFull(app: App, form: HTMLFormElement): Promise<void> {
-  const input = taskFormInput(form, true);
-  if (!input.title) return;
-  const res = command('upsert_task', { input });
+/** Quick add from the Tasks section. Homework lists add homework tasks automatically. */
+async function submitTaskQuick(app: App, form: HTMLFormElement): Promise<void> {
+  const title = field(form, '[name="title"]').trim();
+  if (!title) return;
+  const lists = loadTaskLists();
+  const wanted = field(form, '[name="list_id"]') || (app.ui.tasks.list !== 'all' ? app.ui.tasks.list : BRAIN_DUMP_LIST);
+  const list = taskListInfo(lists, wanted);
+  const subjectId = field(form, '[name="subject_id"]') || null;
+  const res = command('upsert_task', {
+    input: {
+      title: title.slice(0, 180),
+      subject_id: subjectId,
+      due_date: null,
+      priority: 'medium',
+      estimate_minutes: 25,
+      list_id: list.id,
+      kind: list.kind === 'homework' ? 'homework' : 'task',
+    },
+  });
   app.applyState(res.state);
-  app.ui.studyHub.quickTitle = '';
-  app.ui.studyHub.quickSubject = '';
-  app.ui.studyHub.quickSubtopic = '';
   app.refreshAnalytics();
   app.scheduleCloudSync();
-  app.toast(input.subtopic_id ? 'Revision task added.' : 'Task added.', 'success');
+  app.toast(`Added to ${list.name}.`, 'success');
+  app.render();
+}
+
+/** Brain dump: every non-empty line becomes a task in the Brain dump list. */
+async function submitBrainDump(app: App, form: HTMLFormElement): Promise<void> {
+  const raw = field(form, '[name="lines"]');
+  const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length === 0) return;
+  const subjectId = field(form, '[name="subject_id"]') || null;
+  let last: ReturnType<typeof command> | null = null;
+  for (const line of lines.slice(0, 100)) {
+    last = command('upsert_task', {
+      input: {
+        title: line.slice(0, 180),
+        subject_id: subjectId,
+        due_date: null,
+        priority: 'medium',
+        estimate_minutes: 25,
+        list_id: BRAIN_DUMP_LIST,
+        kind: 'task',
+      },
+    });
+  }
+  if (last?.state) app.applyState(last.state);
+  app.refreshAnalytics();
+  app.scheduleCloudSync();
+  app.toast(lines.length === 1 ? 'Added to Brain dump.' : `${lines.length} tasks added to Brain dump.`, 'success');
   app.render();
 }
 
 async function submitTaskEditor(app: App, form: HTMLFormElement): Promise<void> {
   const d = app.ui.taskDraft;
   if (!d) return;
-  const input = taskFormInput(form, false);
+  const input = taskFormInput(form);
   if (!input.title) {
     app.toast('Give the task a title first.', 'error');
     return;
@@ -962,8 +1057,81 @@ async function submitTaskEditor(app: App, form: HTMLFormElement): Promise<void> 
   app.ui.taskDraft = null;
   app.refreshAnalytics();
   app.scheduleCloudSync();
-  app.toast(d.id ? 'Task saved.' : 'Task added.', 'success');
+  const week = input.kind === 'homework' && typeof input.week === 'number' ? ` (Week ${input.week}${input.repeat_weekly ? ', repeats weekly' : ''})` : '';
+  app.toast(d.id ? 'Task saved.' : input.kind === 'homework' ? `Homework added${week}.` : 'Task added.', 'success');
   app.render();
+}
+
+// ----------------------------- Task lists -----------------------------
+
+async function submitTaskListEditor(app: App, form: HTMLFormElement): Promise<void> {
+  const d = app.ui.taskListDraft;
+  if (!d) return;
+  const name = field(form, '[name="name"]').trim();
+  if (!name) {
+    app.toast('Give the list a name first.', 'error');
+    return;
+  }
+  const color = checkedValue(form, 'color') || d.color || TASK_LIST_COLORS[0];
+  const existing = d.id ? loadTaskLists().find((l) => l.id === d.id) : undefined;
+  const builtin = isBuiltInTaskList(d.id);
+  const now = Date.now();
+  const list: TaskList = {
+    id: d.id || uid('list'),
+    name: name.slice(0, 40),
+    kind: builtin ? d.kind : existing?.kind || 'custom',
+    color: TASK_LIST_COLORS.includes(color) ? color : TASK_LIST_COLORS[0],
+    created_at: builtin ? 0 : existing?.created_at || now,
+    updated_at: now,
+  };
+  saveTaskList(list);
+  app.ui.modal = null;
+  app.ui.taskListDraft = null;
+  app.ui.tasks.list = list.id;
+  app.scheduleCloudSync();
+  app.toast(d.id ? 'List saved.' : 'List created.', 'success');
+  app.render();
+}
+
+async function deleteTaskList(app: App, id: string): Promise<void> {
+  const list = loadTaskLists().find((l) => l.id === id);
+  if (!list) return;
+  if (isBuiltInTaskList(id)) {
+    app.toast('Built-in lists can be renamed but not deleted.', 'info');
+    return;
+  }
+  if (!window.confirm(`Delete the list "${list.name}"? Its tasks move to Brain dump.`)) return;
+  const views = taskViewsFor(app.ws).filter((t) => t.listId === id);
+  let lastState: Workspace | undefined;
+  for (const view of views) {
+    const raw = app.ws.tasks.find((t) => t.id === view.id && !t.deleted);
+    if (!raw) continue;
+    const res = command('upsert_task', { input: taskToInput(raw, { list_id: BRAIN_DUMP_LIST }) });
+    lastState = res.state;
+  }
+  if (lastState) app.applyState(lastState);
+  deleteTaskListDoc(id);
+  if (app.ui.tasks.list === id) app.ui.tasks.list = 'all';
+  if (app.ui.taskListDraft?.id === id) app.ui.taskListDraft = null;
+  if (app.ui.modal === 'task-list') app.ui.modal = null;
+  app.refreshAnalytics();
+  app.scheduleCloudSync();
+  app.toast(views.length ? `List deleted. ${plural(views.length, 'task')} moved to Brain dump.` : 'List deleted.', 'info');
+  app.render();
+}
+
+/** Refresh the live week preview in the task form. */
+function updateTaskWeekPreview(form: HTMLFormElement | null): void {
+  const el = document.getElementById('task-week-preview');
+  if (!el || !form) return;
+  const weekRaw = field(form, '[name="week"]').trim();
+  const repeat = Boolean((form.querySelector('[name="repeat_weekly"]') as HTMLInputElement | null)?.checked);
+  const week = Math.round(Number(weekRaw));
+  if (!weekRaw || !Number.isFinite(week) || week < 1) {
+    el.textContent = 'Set a week to show it beside the task.';
+    return;
+  }
+  el.innerHTML = `Shows as <strong>Week ${week}</strong>${repeat ? ` · next week <strong>Week ${week + 1}</strong>` : ''}`;
 }
 
 // ============================================================================
@@ -2562,8 +2730,10 @@ export async function handleForm(app: App, form: HTMLFormElement): Promise<void>
     switch (name) {
       case 'onboarding': await submitOnboarding(app, form); break;
       case 'quick-task': await submitQuickTask(app, form); break;
-      case 'quick-task-full': await submitQuickTaskFull(app, form); break;
+      case 'task-quick': await submitTaskQuick(app, form); break;
+      case 'brain-dump': await submitBrainDump(app, form); break;
       case 'task-editor': await submitTaskEditor(app, form); break;
+      case 'task-list-editor': await submitTaskListEditor(app, form); break;
       case 'card-editor': await submitCardEditor(app, form); break;
       case 'deck-editor': await submitDeckEditor(app, form); break;
       case 'import-tsv': await submitImportTsv(app, form); break;
@@ -2640,8 +2810,9 @@ export function handleInput(app: App, el: HTMLInputElement | HTMLTextAreaElement
         app.refreshNoteListDom();
         updateNoteListCount(app);
         break;
-      case 'study-quick-title':
-        app.ui.studyHub.quickTitle = target.value;
+      case 'task-week':
+        if (app.ui.taskDraft) app.ui.taskDraft.week = target.value;
+        updateTaskWeekPreview(target.closest('form') as HTMLFormElement | null);
         break;
       case 'tutor-input': {
         app.ui.tutor.input = target.value;
@@ -2792,6 +2963,41 @@ export async function handleChange(app: App, el: HTMLInputElement | HTMLTextArea
       return;
     }
 
+    if (target.dataset.taskKind !== undefined) {
+      const d = app.ui.taskDraft;
+      if (!d) return;
+      const kind = target.value === 'homework' ? 'homework' : 'task';
+      d.kind = kind;
+      document.querySelectorAll('input[name="kind"]').forEach((radio) => {
+        const input = radio as HTMLInputElement;
+        input.closest('.type-option')?.classList.toggle('is-selected', input.checked);
+      });
+      const box = document.getElementById('task-homework-fields');
+      if (box) box.hidden = kind !== 'homework';
+      const listSel = document.getElementById('task-list') as HTMLSelectElement | null;
+      if (kind === 'homework' && listSel) {
+        const hw = loadTaskLists().find((l) => l.kind === 'homework');
+        if (hw && (listSel.value === BRAIN_DUMP_LIST || !listSel.value)) {
+          listSel.value = hw.id;
+          d.list_id = hw.id;
+        }
+      }
+      const form = target.closest('form') as HTMLFormElement | null;
+      updateTaskWeekPreview(form);
+      return;
+    }
+
+    if (target.dataset.listColor !== undefined) {
+      const d = app.ui.taskListDraft;
+      if (!d) return;
+      d.color = target.value || TASK_LIST_COLORS[0];
+      document.querySelectorAll('input[name="color"]').forEach((radio) => {
+        const input = radio as HTMLInputElement;
+        input.closest('.list-color-option')?.classList.toggle('is-selected', input.checked);
+      });
+      return;
+    }
+
     const changeKind = target.dataset.change;
     switch (changeKind) {
       case 'sync-autosync':
@@ -2813,21 +3019,18 @@ export async function handleChange(app: App, el: HTMLInputElement | HTMLTextArea
         break;
       case 'task-form-subject': {
         const form = target.closest('form[data-task-form]') as HTMLFormElement | null;
-        const isQuick = form?.dataset.form === 'quick-task-full';
         const subSelect = form?.querySelector('select[name="subtopic_id"]') as HTMLSelectElement | null;
         if (subSelect) subSelect.innerHTML = subtopicSelectHtml(app, target.value, '');
-        if (isQuick) {
-          app.ui.studyHub.quickSubject = target.value;
-          app.ui.studyHub.quickSubtopic = '';
-        }
         if (app.ui.taskDraft) app.ui.taskDraft.subject_id = target.value;
         break;
       }
-      case 'task-form-subtopic': {
-        const form = target.closest('form[data-task-form]') as HTMLFormElement | null;
-        if (form?.dataset.form === 'quick-task-full') app.ui.studyHub.quickSubtopic = target.value;
+      case 'task-form-list':
+        if (app.ui.taskDraft) app.ui.taskDraft.list_id = target.value;
         break;
-      }
+      case 'task-repeat':
+        if (app.ui.taskDraft) app.ui.taskDraft.repeat_weekly = target.checked;
+        updateTaskWeekPreview(target.closest('form') as HTMLFormElement | null);
+        break;
       case 'task-subject-filter':
         app.ui.tasks.subject = target.value;
         app.render();

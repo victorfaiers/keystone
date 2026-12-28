@@ -8,12 +8,22 @@ const TOPICS: { id: string; label: string; title: string; body: string }[] = [
     label: 'Start here',
     title: 'Your study desk',
     body: [
-      '**Home** shows what is due today. **Subjects** opens the RAG tracker, knowledge organisers, flashcards and exam practice for each subject.',
-      '**Study** runs focus sessions and holds tasks. **Exam practice** has original exam-style questions with mark schemes, plus space for your own imported past papers.',
-      '**Progress** turns finished practice into a mistake bank, readiness scores, mock analysis and an exam countdown planner.',
+      '**Home** shows what is due today. **Tasks** holds every list: brain dump, homework and study tasks. **Calendar** has your school timetable and revision blocks. **Study** runs focus sessions with your next tasks and subjects.',
+      '**Subjects** groups everything for your subjects: subject pages, the RAG tracker, knowledge organisers and flashcards.',
+      '**Practice** groups exam practice and progress. **Vault** holds notes and **Tutor** answers questions from your organisers.',
       '- Press **Ctrl K** (or **⌘ K**) to jump anywhere.',
       '- Press **?** to open this help page.',
       '- Switch theme and add your exam boards in **Settings**.',
+    ].join('\n\n'),
+  },
+  {
+    id: 'tasks',
+    label: 'Tasks',
+    title: 'Tasks, lists and homework weeks',
+    body: [
+      '**Tasks** has its own section. Use **Brain dump** to type several tasks at once, one per line. Use **Homework** for class homework and **Study plan** for revision jobs. Press **New list** to make your own lists.',
+      'Open a task and switch its type to **Homework** to set a booklet **week**, for example Week 1. Turn on **Repeats every week** and the week number and due date move on by one every Monday: Week 1 this week becomes Week 2 next week. Tick it off and it comes back next week with the new week number.',
+      'Link a task to a subject and a RAG subtopic. Press **Start** to run the focus timer on it. On the Calendar you can link a revision block to a task, and the Tasks widget on Android shows your open tasks with their week numbers.',
     ].join('\n\n'),
   },
   {

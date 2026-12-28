@@ -4,6 +4,7 @@ import { KNOWLEDGE } from '../data/ko';
 import { PAPER_QUESTIONS } from '../data/papers';
 import { PAPER_SUBJECTS } from '../data/paperSubjects';
 import { findSubtopic, subjectRagCounts } from '../taskLinks';
+import { taskViewsFor } from '../taskSystem';
 import type { Card } from '../types';
 import { clozePreview, esc, icon, plural, tint, truncate } from '../ui';
 import { activeRagMarks, emptyCounts, ragStackBar, sheetsForSubject, statusOf, RAG_LEVELS } from './rag';
@@ -194,6 +195,8 @@ export function renderSubjectPage(app: App): string {
   const stats = subjectStats(app.ws, id);
   const paperCount = PAPER_QUESTIONS.filter((q) => paperSubjectIds(id).includes(q.subjectId)).length;
   const noteCount = notesForSubject(app, id).length;
+  const subjectTasks = taskViewsFor(app.ws).filter((t) => !t.done && t.subject_id === id);
+  const openTaskCount = subjectTasks.length;
   const focus = sp.focusSubtopicId ? findSubtopic(app, id, sp.focusSubtopicId, sp.focusTopicId, null) : null;
   const marks = activeRagMarks(app);
   const focusStatus = focus ? statusOf(marks, focus.subjectId, focus.subtopicId) : 'untested';
@@ -235,7 +238,10 @@ export function renderSubjectPage(app: App): string {
 
   return `<div class="view subject-page" style="--subj:${s.color};--subj-tint:${tint(s.color, 0.1)}">
     <header class="sp-head">
-      <button type="button" class="sp-back" data-action="go" data-route="subjects">${icon('arrow-left')} Subjects</button>
+      <div class="sp-head-row">
+        <button type="button" class="sp-back" data-action="go" data-route="subjects">${icon('arrow-left')} Subjects</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="open-tasks-subject" data-id="${esc(id)}">${icon('list-checks')} Tasks${openTaskCount ? ` <span class="seg-count">${openTaskCount}</span>` : ''}</button>
+      </div>
       <div class="sp-title-row">
         <span class="sp-icon">${icon(s.icon)}</span>
         <div class="sp-title">

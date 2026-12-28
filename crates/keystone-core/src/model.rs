@@ -445,6 +445,19 @@ impl Entity for Note {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskKind {
+    Task,
+    Homework,
+}
+
+impl Default for TaskKind {
+    fn default() -> Self {
+        TaskKind::Task
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Task {
     pub id: String,
@@ -466,6 +479,21 @@ pub struct Task {
     pub topic_id: Option<String>,
     #[serde(default)]
     pub subtopic_id: Option<String>,
+    /// Task list id: `brain-dump`, `homework`, `study-plan` or a custom list id.
+    #[serde(default)]
+    pub list_id: Option<String>,
+    /// `homework` tasks can show a booklet week and repeat every week.
+    #[serde(default)]
+    pub kind: TaskKind,
+    /// Booklet week shown beside the task (1-based).
+    #[serde(default)]
+    pub week: Option<u32>,
+    /// Monday date (`YYYY-MM-DD`) of the week when `week` was set.
+    #[serde(default)]
+    pub week_start: Option<String>,
+    /// When true, the week number and due date move forward one week every Monday.
+    #[serde(default)]
+    pub repeat_weekly: bool,
     #[serde(default)]
     pub done: bool,
     #[serde(default)]
@@ -663,6 +691,11 @@ pub struct TaskInput {
     pub paper_id: Option<String>,
     pub topic_id: Option<String>,
     pub subtopic_id: Option<String>,
+    pub list_id: Option<String>,
+    pub kind: Option<TaskKind>,
+    pub week: Option<u32>,
+    pub week_start: Option<String>,
+    pub repeat_weekly: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1065,6 +1098,11 @@ impl Workspace {
                     paper_id: None,
                     topic_id: None,
                     subtopic_id: None,
+                    list_id: None,
+                    kind: TaskKind::Task,
+                    week: None,
+                    week_start: None,
+                    repeat_weekly: false,
                     done: false,
                     completed_at: None,
                     created_at: now_ms,
@@ -1517,6 +1555,32 @@ impl Workspace {
         } else {
             (None, None, None)
         };
+        // Task lists are stored as synced documents; keep only a safe id on the task.
+        let list_id: Option<String> = {
+            let value: String = input
+                .list_id
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .take(60)
+                .collect();
+            if value.is_empty() { None } else { Some(value) }
+        };
+        let kind = input.kind.unwrap_or(TaskKind::Task);
+        // Week and repeat only belong to homework tasks with a valid week number.
+        let week = if kind == TaskKind::Homework {
+            input.week.filter(|w| (1..=99).contains(w))
+        } else {
+            None
+        };
+        let week_start = if kind == TaskKind::Homework && week.is_some() {
+            Self::valid_optional_date(&input.week_start)?
+        } else {
+            None
+        };
+        let repeat_weekly = kind == TaskKind::Homework && week.is_some() && input.repeat_weekly.unwrap_or(false);
         let rev = self.tick(now_ms);
 
         if let Some(id) = input.id.as_deref() {
@@ -1529,6 +1593,11 @@ impl Workspace {
             task.paper_id = paper_id;
             task.topic_id = topic_id;
             task.subtopic_id = subtopic_id;
+            task.list_id = list_id;
+            task.kind = kind;
+            task.week = week;
+            task.week_start = week_start;
+            task.repeat_weekly = repeat_weekly;
             task.updated_at = now_ms;
             task.rev = rev;
             return Ok(task.clone());
@@ -1543,6 +1612,11 @@ impl Workspace {
             paper_id,
             topic_id,
             subtopic_id,
+            list_id,
+            kind,
+            week,
+            week_start,
+            repeat_weekly,
             done: false,
             completed_at: None,
             created_at: now_ms,
@@ -2007,6 +2081,29 @@ mod tests {
             ..Default::default()
         }, 11000).unwrap();
         assert!(cleared.subtopic_id.is_none());
+
+        // Homework tasks keep a booklet week and can repeat weekly; plain tasks drop week fields.
+        let homework = ws.upsert_task(&TaskInput {
+            title: "Maths booklet".into(),
+            list_id: Some("homework".into()),
+            kind: Some(TaskKind::Homework),
+            week: Some(1),
+            week_start: Some("2026-12-21".into()),
+            repeat_weekly: Some(true),
+            ..Default::default()
+        }, 12000).unwrap();
+        assert_eq!(homework.list_id.as_deref(), Some("homework"));
+        assert_eq!(homework.kind, TaskKind::Homework);
+        assert_eq!(homework.week, Some(1));
+        assert!(homework.repeat_weekly);
+        let plain = ws.upsert_task(&TaskInput {
+            title: "Plain task".into(),
+            kind: Some(TaskKind::Task),
+            week: Some(4),
+            repeat_weekly: Some(true),
+            ..Default::default()
+        }, 13000).unwrap();
+        assert!(plain.week.is_none() && !plain.repeat_weekly);
     }
 
     #[test]

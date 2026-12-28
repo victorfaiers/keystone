@@ -16,22 +16,24 @@ function items(app: App): PaletteItem[] {
   const out: PaletteItem[] = [];
   const nav: { route: Route; title: string; sub: string; icon: string }[] = [
     { route: 'home', title: 'Home', sub: 'Today’s focus and plan', icon: 'house' },
-    { route: 'subjects', title: 'Subjects', sub: 'Subject pages and curriculum', icon: 'graduation-cap' },
-    { route: 'study', title: 'Study', sub: 'Pomodoro timer, tasks and subjects', icon: 'timer' },
-    { route: 'timetable', title: 'Calendar', sub: 'School calendar, revision blocks and sessions', icon: 'calendar-days' },
+    { route: 'tasks', title: 'Tasks', sub: 'Brain dump, homework weeks, lists and study tasks', icon: 'list-checks' },
+    { route: 'timetable', title: 'Calendar', sub: 'School lessons, revision blocks and sessions', icon: 'calendar-days' },
+    { route: 'study', title: 'Study', sub: 'Focus timer with next tasks and subjects', icon: 'timer' },
+    { route: 'subjects', title: 'Subjects', sub: 'Subject pages, RAG tracker, organisers and flashcards', icon: 'library' },
+    { route: 'papers', title: 'Exam practice', sub: 'Practice questions, mark schemes and past papers', icon: 'clipboard-check' },
+    { route: 'progress', title: 'Progress', sub: 'Readiness, mistakes, mocks and exam planner', icon: 'chart-column' },
     { route: 'notes', title: 'Vault', sub: 'Markdown notes and Obsidian sync', icon: 'notebook-pen' },
     { route: 'tutor', title: 'AI Tutor', sub: 'Ask a question from your organisers', icon: 'sparkles' },
     { route: 'rag', title: 'RAG tracker', sub: 'All subjects', icon: 'chart-column' },
-    { route: 'knowledge', title: 'Organisers', sub: 'All knowledge organisers', icon: 'book-open' },
+    { route: 'knowledge', title: 'Knowledge organisers', sub: 'All knowledge organisers', icon: 'book-open' },
     { route: 'recall', title: 'Flashcards', sub: 'All decks and cards', icon: 'layers' },
-    { route: 'papers', title: 'Past papers', sub: 'All exam-style questions', icon: 'clipboard-check' },
   ];
   for (const n of nav) out.push({ kind: 'route', id: n.route, title: n.title, sub: n.sub, icon: n.icon, group: 'Navigate' });
   const actions: { action: string; title: string; sub: string; icon: string }[] = [
     { action: 'start-smart-mix', title: 'Start Smart Mix', sub: 'Study what is due across all subjects', icon: 'zap' },
     { action: 'new-note', title: 'New note', sub: 'Create a Markdown note', icon: 'square-pen' },
     { action: 'new-card', title: 'New flashcard', sub: 'Add a basic or cloze card', icon: 'plus' },
-    { action: 'open-task-modal', title: 'New task', sub: 'Add something to your plan', icon: 'list-checks' },
+    { action: 'open-task-modal', title: 'New task', sub: 'Add a task, homework or study job', icon: 'list-checks' },
     { action: 'open-ai-cards', title: 'Generate flashcards with AI', sub: 'Turn a topic or notes into cards', icon: 'sparkles' },
     { action: 'open-sync', title: 'Account', sub: 'Sign in, create an account, backup and offline transfer', icon: 'user-round' },
     { action: 'open-vault', title: 'Obsidian vault', sub: 'Connect, import or export Markdown', icon: 'folder-sync' },

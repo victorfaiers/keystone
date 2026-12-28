@@ -1,7 +1,7 @@
 import type {
   AccountState, AdminAccount, AdminAiConfig, AdminBackup, AdminOverview, Card, CardType, ChatMsg, FeedbackItem,
   GeneratedCard, NoteLinks, OnboardingInput, P2PStatus, Priority, Profile, Route, ScienceRoute, ServerUpdateStatus,
-  Tier, VaultPlan,
+  TaskKind, TaskListKind, Tier, VaultPlan,
 } from './types';
 import type { MistakeReason, PaperAttempt } from './examStore';
 import type { ImportDraft } from './paperImport';
@@ -81,6 +81,18 @@ export interface TaskDraft {
   paper_id: string;
   topic_id: string;
   subtopic_id: string;
+  list_id: string;
+  kind: TaskKind;
+  /** Week number as typed in the form, or an empty string. */
+  week: string;
+  repeat_weekly: boolean;
+}
+
+export interface TaskListDraft {
+  id?: string;
+  name: string;
+  kind: TaskListKind;
+  color: string;
 }
 
 export interface CardDraft {
@@ -275,6 +287,7 @@ export type ModalKind =
   | 'ai-cards'
   | 'import-tsv'
   | 'task'
+  | 'task-list'
   | 'subject'
   | 'revision-block'
   | 'palette'
@@ -307,6 +320,7 @@ export interface UIState {
   cardDraft: CardDraft | null;
   deckDraft: DeckDraft | null;
   taskDraft: TaskDraft | null;
+  taskListDraft: TaskListDraft | null;
   importDeckId: string;
   importText: string;
   importError: string;
@@ -335,7 +349,7 @@ export interface UIState {
     focusTopicId: string | null;
     focusSubtopicId: string | null;
   };
-  tasks: { filter: 'today' | 'upcoming' | 'open' | 'done'; subject: string };
+  tasks: { filter: 'today' | 'upcoming' | 'open' | 'done'; subject: string; list: string };
   tutor: { subjectId: string; messages: ChatMsg[]; loading: boolean; error: string; input: string; useKnowledge: boolean };
   paletteQuery: string;
   study: StudyState | null;

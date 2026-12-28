@@ -1,6 +1,7 @@
 import type { App } from '../app';
 import { activeDecks, activeNotes, subjectIds, subjectInfo, tierFor } from '../derive';
 import { isAiConfigured } from '../core';
+import { BRAIN_DUMP_LIST, HOMEWORK_LIST, TASK_LIST_COLORS, isBuiltInTaskList, listIconName, loadTaskLists } from '../taskSystem';
 import { esc, icon, plural, tint } from '../ui';
 import { modalHeader } from './sync';
 import { subtopicSelectHtml } from '../taskLinks';
@@ -249,18 +250,46 @@ export function renderImportModal(app: App): string {
 
 // ----------------------------- Task editor -----------------------------
 
+function taskWeekPreview(weekRaw: string, repeats: boolean): string {
+  const week = Math.round(Number(weekRaw));
+  if (!weekRaw.trim() || !Number.isFinite(week) || week < 1) return 'Set a week to show it beside the task.';
+  return `Shows as <strong>Week ${week}</strong>${repeats ? ` · next week <strong>Week ${week + 1}</strong>` : ''}`;
+}
+
 export function renderTaskModal(app: App): string {
   const d = app.ui.taskDraft;
   if (!d) return '';
   const editing = Boolean(d.id);
   const subjects = subjectIds(app.ws.profile).map((id) => subjectInfo(app.catalog, id));
+  const lists = loadTaskLists();
+  const homework = d.kind === 'homework';
   const body = `<div class="modal-body">
     <form class="modal-form" data-form="task-editor" data-task-form>
       <div class="field">
         <label class="field-label" for="task-title">Task</label>
         <input class="input input-lg" id="task-title" name="title" type="text" maxlength="180" placeholder="e.g. Finish Maths paper 2, questions 8–14" value="${esc(d.title)}" required autofocus />
       </div>
+      <div class="field">
+        <span class="field-label">Type</span>
+        <div class="type-toggle" role="radiogroup" aria-label="Task type">
+          <label class="type-option ${!homework ? 'is-selected' : ''}">
+            <input type="radio" name="kind" value="task" data-task-kind ${!homework ? 'checked' : ''} />
+            <span>${icon('list-checks')} Task</span>
+          </label>
+          <label class="type-option ${homework ? 'is-selected' : ''}">
+            <input type="radio" name="kind" value="homework" data-task-kind ${homework ? 'checked' : ''} />
+            <span>${icon('graduation-cap')} Homework</span>
+          </label>
+        </div>
+        <p class="field-help">Homework can show a booklet week and repeat every week.</p>
+      </div>
       <div class="form-grid-2">
+        <div class="field">
+          <label class="field-label" for="task-list">List</label>
+          <select class="select" id="task-list" name="list_id" data-change="task-form-list">
+            ${lists.map((l) => `<option value="${esc(l.id)}" ${d.list_id === l.id ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}
+          </select>
+        </div>
         <div class="field">
           <label class="field-label" for="task-subject">Subject</label>
           <select class="select" id="task-subject" name="subject_id" data-change="task-form-subject">
@@ -268,13 +297,31 @@ export function renderTaskModal(app: App): string {
             ${subjects.map((s) => `<option value="${esc(s.id)}" ${d.subject_id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
           </select>
         </div>
-        <div class="field">
-          <label class="field-label" for="task-subtopic">Revise subtopic <span class="field-hint">optional</span></label>
-          <select class="select" id="task-subtopic" name="subtopic_id" data-task-subtopic>
-            ${subtopicSelectHtml(app, d.subject_id, d.subtopic_id)}
-          </select>
-        </div>
       </div>
+      <div class="field">
+        <label class="field-label" for="task-subtopic">Revise subtopic <span class="field-hint">optional</span></label>
+        <select class="select" id="task-subtopic" name="subtopic_id" data-task-subtopic>
+          ${subtopicSelectHtml(app, d.subject_id, d.subtopic_id)}
+        </select>
+      </div>
+      <section class="task-homework-box" id="task-homework-fields" ${homework ? '' : 'hidden'} aria-label="Homework options">
+        <div class="form-grid-2">
+          <div class="field">
+            <label class="field-label" for="task-week">Homework week</label>
+            <input class="input" id="task-week" name="week" type="number" min="1" max="99" step="1" value="${esc(d.week)}" placeholder="e.g. 1" data-input="task-week" />
+            <p class="field-help">The booklet week, for example Week 1.</p>
+          </div>
+          <div class="field">
+            <span class="field-label">Every week</span>
+            <label class="cal-done-toggle" for="task-repeat">
+              <input type="checkbox" id="task-repeat" name="repeat_weekly" ${d.repeat_weekly ? 'checked' : ''} data-change="task-repeat" />
+              <span>${icon('repeat')} Repeats every week</span>
+            </label>
+            <p class="field-help">Adds 1 to the week each Monday. Week 1 this week becomes Week 2 next week.</p>
+          </div>
+        </div>
+        <p class="task-week-preview" id="task-week-preview">${taskWeekPreview(d.week, d.repeat_weekly)}</p>
+      </section>
       <div class="form-grid-2">
         <div class="field">
           <label class="field-label" for="task-due">Due date</label>
@@ -291,7 +338,7 @@ export function renderTaskModal(app: App): string {
           ${(['low', 'medium', 'high'] as const).map((p) => `<label class="priority-option priority-${p} ${d.priority === p ? 'is-selected' : ''}"><input type="radio" name="priority" value="${p}" ${d.priority === p ? 'checked' : ''} data-priority-radio /><span>${p === 'low' ? 'Low' : p === 'medium' ? 'Medium' : 'High'}</span></label>`).join('')}
         </div>
       </div>
-      <p class="field-help">${icon('target')} <span>Linked subtopics open straight on that row when you press Start.</span></p>
+      <p class="field-help">${icon('target')} <span>Linked subtopics open straight on that row when you press Start. A repeating homework moves its week and due date on every Monday.</span></p>
       <div class="modal-actions">
         ${editing ? `<button type="button" class="btn btn-ghost danger-text" data-action="delete-task" data-id="${esc(d.id || '')}">${icon('trash-2')} Delete task</button>` : ''}
         <span class="actions-spacer"></span>
@@ -301,6 +348,45 @@ export function renderTaskModal(app: App): string {
     </form>
   </div>`;
   return backdrop(editing ? 'Edit task' : 'New task', `${modalHeader('Tasks', `${editing ? 'Edit' : 'New'} <em>task.</em>`)}${body}`);
+}
+
+// ----------------------------- Task list editor -----------------------------
+
+export function renderTaskListModal(app: App): string {
+  const d = app.ui.taskListDraft;
+  if (!d) return '';
+  const editing = Boolean(d.id);
+  const builtin = isBuiltInTaskList(d.id);
+  const color = TASK_LIST_COLORS.includes(d.color) ? d.color : TASK_LIST_COLORS[0];
+  const kinds: Record<string, string> = {
+    brain: 'Brain dump list', homework: 'Homework list', study: 'Study plan list', custom: 'Custom list',
+  };
+  const body = `<div class="modal-body">
+    <form class="modal-form" data-form="task-list-editor">
+      <div class="field">
+        <label class="field-label" for="task-list-name">List name</label>
+        <input class="input input-lg" id="task-list-name" name="name" type="text" maxlength="40" placeholder="e.g. Science coursework" value="${esc(d.name)}" required autofocus />
+        <p class="field-help">${icon(listIconName(d.kind))} ${esc(kinds[d.kind] || 'Task list')}${builtin ? ' · built in. You can rename it and change its colour.' : ''}</p>
+      </div>
+      <div class="field">
+        <span class="field-label">Colour</span>
+        <div class="list-color-row" role="radiogroup" aria-label="List colour">
+          ${TASK_LIST_COLORS.map((c) => `<label class="list-color-option ${color === c ? 'is-selected' : ''}" style="--swatch:${c}" title="${c}">
+            <input type="radio" name="color" value="${c}" ${color === c ? 'checked' : ''} data-list-color />
+            <span></span>
+          </label>`).join('')}
+        </div>
+      </div>
+      ${builtin && d.kind === 'brain' ? `<p class="modal-note">${icon('info')} <span>The Brain dump is the quick capture list. Open it to type several tasks at once, one per line.</span></p>` : ''}
+      <div class="modal-actions">
+        ${editing && !builtin ? `<button type="button" class="btn btn-ghost danger-text" data-action="delete-task-list" data-id="${esc(d.id || '')}">${icon('trash-2')} Delete list</button>` : ''}
+        <span class="actions-spacer"></span>
+        <button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
+        <button type="submit" class="btn btn-primary">${icon('check')} ${editing ? 'Save list' : 'Create list'}</button>
+      </div>
+    </form>
+  </div>`;
+  return backdrop(editing ? 'Edit list' : 'New list', `${modalHeader('Tasks', `${editing ? 'Edit' : 'New'} <em>list.</em>`)}${body}`);
 }
 
 // ----------------------------- Subject details -----------------------------

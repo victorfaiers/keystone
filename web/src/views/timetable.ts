@@ -2,6 +2,7 @@ import type { App } from '../app';
 import { subjectIds, subjectInfo } from '../derive';
 import { esc, icon, plural, tint } from '../ui';
 import { subtopicSelectHtml } from '../taskLinks';
+import { taskViewsFor } from '../taskSystem';
 import {
   BLOCK_MINUTES, MAX_BLOCKS_PER_DAY, buildWeekPlan, dateFromKey, defaultRevisionSubjects, loadCalendar,
   loadRevisionStore, minutesOf, mondayOf, normalizeRevisionConfig, revisionLoad, weekdayIndex,
@@ -53,10 +54,10 @@ function durationText(blocks: number): string {
 }
 
 function blockLink(app: App, b: RevisionBlock): { text: string; linked: boolean } {
-  const task = b.taskId ? app.ws.tasks.find((t) => t.id === b.taskId && !t.deleted) : null;
+  const task = b.taskId ? taskViewsFor(app.ws).find((t) => t.id === b.taskId) : null;
   const bits: string[] = [];
   if (b.label) bits.push(b.label);
-  if (task) bits.push(task.title);
+  if (task) bits.push(`${task.weekLabel ? `${task.weekLabel} · ` : ''}${task.title}`);
   if (b.subtopicLabel) bits.push(b.subtopicLabel);
   const linked = Boolean(task || b.subtopicId);
   return { linked, text: bits.join(' · ') };
@@ -426,8 +427,8 @@ export function renderRevisionBlockModal(app: App): string {
   const subjectId = app.ui.revBlockSubject || block.subjectId;
   const subject = subjectInfo(app.catalog, subjectId);
   const pool = profilePool(app, [subjectId, ...Object.keys(store.overrides)]);
-  const tasks = app.ws.tasks
-    .filter((t) => !t.deleted && !t.done)
+  const tasks = taskViewsFor(app.ws)
+    .filter((t) => !t.done)
     .sort((a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999') || a.created_at - b.created_at);
   const d = dateFromKey(block.date);
   const dateLabel = `${DAY_LONG[weekdayIndex(block.date)]} ${d.getDate()} ${d.toLocaleDateString('en-GB', { month: 'long' })}`;
@@ -466,10 +467,10 @@ export function renderRevisionBlockModal(app: App): string {
               <option value="">No task</option>
               ${tasks.map((t) => {
                 const ts = t.subject_id ? subjectInfo(app.catalog, t.subject_id) : null;
-                return `<option value="${esc(t.id)}" ${ov.taskId === t.id ? 'selected' : ''}>${esc(t.title)}${ts ? ` · ${esc(ts.name)}` : ''}${t.due_date ? ` · due ${esc(t.due_date)}` : ''}</option>`;
+                return `<option value="${esc(t.id)}" ${ov.taskId === t.id ? 'selected' : ''}>${t.weekLabel ? `[${esc(t.weekLabel)}] ` : ''}${esc(t.title)}${ts ? ` · ${esc(ts.name)}` : ''}${t.due_date ? ` · due ${esc(t.due_date)}` : ''}</option>`;
               }).join('')}
             </select>
-            <p class="field-help">Open tasks from Study → Tasks. Linking a task ties this 20-minute block to your plan.</p>
+            <p class="field-help">Open tasks from Tasks. Linking a task ties this 20-minute block to your plan.</p>
           </div>
           <div class="field">
             <label class="field-label" for="rev-block-subtopic">Link a subtopic <span class="field-hint">from the RAG tracker</span></label>

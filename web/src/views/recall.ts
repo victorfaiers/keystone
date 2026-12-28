@@ -2,6 +2,7 @@ import type { App } from '../app';
 import { activeCards, activeDecks, deckStats, subjectIds, subjectInfo, subjectStats, tierFor } from '../derive';
 import type { Card, Deck } from '../types';
 import { clozePreview, esc, fmtDateShort, fmtRelative, icon, matchesSearch, plural, tint, truncate } from '../ui';
+import { sectionTabs } from './sectionTabs';
 
 function stateChip(card: Card, now: number): string {
   if (card.suspended) return '<span class="state-chip state-suspended">Suspended</span>';
@@ -104,6 +105,7 @@ export function renderRecall(app: App): string {
         <button type="button" class="btn btn-primary" data-action="open-ai-cards">${icon('sparkles')} Generate with AI</button>
       </div>
     </header>
+    ${sectionTabs(app, 'subjects')}
 
     <div class="recall-hero">
       <section class="mix-card">

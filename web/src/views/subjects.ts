@@ -2,11 +2,13 @@ import type { App } from '../app';
 import { subjectIds, subjectInfo, subjectStats, tierFor } from '../derive';
 import { subjectRagCounts } from '../taskLinks';
 import type { Subject } from '../types';
+import { taskViewsFor } from '../taskSystem';
 import { esc, icon, matchesSearch, plural, tint } from '../ui';
 import { OPTION_CATEGORIES } from './onboarding';
 import { notesForSubject } from './notes';
+import { sectionTabs } from './sectionTabs';
 
-function subjectCard(app: App, id: string): string {
+function subjectCard(app: App, id: string, openTasks: number): string {
   const s = subjectInfo(app.catalog, id);
   const st = subjectStats(app.ws, id);
   const rag = subjectRagCounts(app, id);
@@ -26,6 +28,7 @@ function subjectCard(app: App, id: string): string {
       <span><b>${st.total}</b> cards</span>
       <span><b class="${rag.red ? 'c-red' : ''}">${rag.red}</b> red</span>
       <span><b>${notes}</b> note${notes === 1 ? '' : 's'}</span>
+      <span><b>${openTasks}</b> task${openTasks === 1 ? '' : 's'}</span>
     </div>
     <div class="sdc-actions">
       <button type="button" class="btn btn-primary btn-sm" data-action="open-subject-page" data-id="${esc(s.id)}">${icon('arrow-right')} Open subject</button>
@@ -70,6 +73,10 @@ export function renderSubjects(app: App): string {
   });
   const cats: { id: string; label: string }[] = [{ id: 'all', label: 'All' }, { id: 'core', label: 'Core' }, ...OPTION_CATEGORIES.map((c) => ({ id: c, label: c }))];
   const exploreOpen = Boolean(query) || category !== 'all';
+  const openTaskCounts = new Map<string, number>();
+  for (const t of taskViewsFor(app.ws)) {
+    if (!t.done && t.subject_id) openTaskCounts.set(t.subject_id, (openTaskCounts.get(t.subject_id) || 0) + 1);
+  }
 
   return `<div class="view subjects-view">
     <header class="view-head">
@@ -83,8 +90,10 @@ export function renderSubjects(app: App): string {
       </div>
     </header>
 
+    ${sectionTabs(app, 'subjects')}
+
     <div class="subject-detail-grid">
-      ${ids.map((id) => subjectCard(app, id)).join('')}
+      ${ids.map((id) => subjectCard(app, id, openTaskCounts.get(id) || 0)).join('')}
     </div>
 
     <details class="curriculum-details" ${exploreOpen ? 'open' : ''}>

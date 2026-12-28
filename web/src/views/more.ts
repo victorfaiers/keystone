@@ -1,5 +1,6 @@
 import type { App } from '../app';
-import { esc, icon } from '../ui';
+import { taskBuckets } from '../derive';
+import { esc, icon, todayKey } from '../ui';
 
 interface MenuItem {
   route: string;
@@ -10,17 +11,14 @@ interface MenuItem {
 }
 
 const ITEMS: MenuItem[] = [
-  { route: 'home', label: 'Home', text: 'Today’s plan', icon: 'house', group: 'Study' },
-  { route: 'subjects', label: 'Subjects', text: 'RAG, organisers, flashcards and practice by subject', icon: 'library', group: 'Study' },
-  { route: 'study', label: 'Study', text: 'Focus timer and tasks', icon: 'timer', group: 'Study' },
-  { route: 'timetable', label: 'Calendar', text: 'School calendar and revision blocks', icon: 'calendar-days', group: 'Study' },
-  { route: 'papers', label: 'Exam practice', text: 'Questions, mark schemes and past papers', icon: 'clipboard-check', group: 'Practise' },
-  { route: 'progress', label: 'Progress', text: 'Readiness, mistakes, mocks and exam planner', icon: 'chart-column', group: 'Practise' },
-  { route: 'knowledge', label: 'Knowledge organisers', text: 'Key facts, Cover & Check and resources', icon: 'book-open', group: 'Practise' },
-  { route: 'recall', label: 'Flashcards', text: 'Decks and spaced repetition', icon: 'layers', group: 'Practise' },
-  { route: 'rag', label: 'RAG tracker', text: 'Rate every subtopic Red, Amber or Green', icon: 'chart-column', group: 'Practise' },
-  { route: 'notes', label: 'Vault', text: 'Markdown notes and Obsidian sync', icon: 'notebook-pen', group: 'Library' },
-  { route: 'tutor', label: 'AI tutor', text: 'Ask about your subjects', icon: 'sparkles', group: 'Library' },
+  { route: 'home', label: 'Home', text: 'Today’s focus and plan', icon: 'house', group: 'Plan' },
+  { route: 'tasks', label: 'Tasks', text: 'Brain dump, homework weeks, lists and study tasks', icon: 'list-checks', group: 'Plan' },
+  { route: 'timetable', label: 'Calendar', text: 'School lessons and revision blocks', icon: 'calendar-days', group: 'Plan' },
+  { route: 'study', label: 'Study', text: 'Focus timer with your next tasks and subjects', icon: 'timer', group: 'Plan' },
+  { route: 'subjects', label: 'Subjects', text: 'Subject pages, RAG tracker, organisers and flashcards', icon: 'library', group: 'Learn' },
+  { route: 'papers', label: 'Practice', text: 'Exam practice and your progress', icon: 'clipboard-check', group: 'Learn' },
+  { route: 'notes', label: 'Vault', text: 'Markdown notes and Obsidian sync', icon: 'notebook-pen', group: 'Learn' },
+  { route: 'tutor', label: 'Tutor', text: 'Ask about your subjects', icon: 'sparkles', group: 'Learn' },
 ];
 
 /** Slide-up "More" menu used on phones and small tablets. */
@@ -28,6 +26,11 @@ export function renderMoreMenu(app: App): string {
   const groups = Array.from(new Set(ITEMS.map((i) => i.group)));
   const account = app.ui.account;
   const current = app.ui.route;
+  const taskBadge = taskBuckets(app.ws, todayKey()).todayCount;
+  const activeRoute = (route: string) => current === route
+    || (route === 'subjects' && ['subject', 'rag', 'knowledge', 'recall'].includes(current))
+    || (route === 'papers' && current === 'progress')
+    || (route === 'study' && current === 'focus');
   return `<div class="modal-backdrop sheet-backdrop" data-action="modal-backdrop">
     <div class="modal more-sheet" role="dialog" aria-modal="true" aria-label="All sections">
       <header class="sheet-head">
@@ -46,10 +49,10 @@ export function renderMoreMenu(app: App): string {
         ${groups.map((g) => `<section class="sheet-group">
           <h3>${esc(g)}</h3>
           <div class="sheet-list">
-            ${ITEMS.filter((i) => i.group === g).map((i) => `<button type="button" class="sheet-item ${current === i.route ? 'is-active' : ''}" data-action="go" data-route="${i.route}">
+            ${ITEMS.filter((i) => i.group === g).map((i) => `<button type="button" class="sheet-item ${activeRoute(i.route) ? 'is-active' : ''}" data-action="go" data-route="${i.route}">
               <span class="sheet-item-icon">${icon(i.icon)}</span>
               <span class="sheet-item-text"><strong>${esc(i.label)}</strong><small>${esc(i.text)}</small></span>
-              ${icon('chevron-right')}
+              ${i.route === 'tasks' && taskBadge > 0 ? `<span class="nav-badge">${taskBadge}</span>` : icon('chevron-right')}
             </button>`).join('')}
           </div>
         </section>`).join('')}

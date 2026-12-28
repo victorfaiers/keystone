@@ -417,8 +417,8 @@ const widgetStrings = `<?xml version="1.0" encoding="utf-8"?>
     <string name="keystone_widget_tasks_label">Tasks</string>
     <string name="keystone_widget_calendar_label">Calendar</string>
     <string name="keystone_widget_timetable_label">Timetable</string>
-    <string name="keystone_widget_tasks_description">Your open Keystone tasks, sorted by due date.</string>
-    <string name="keystone_widget_calendar_description">School events, revision blocks and tasks for today, with a week strip.</string>
+    <string name="keystone_widget_tasks_description">Your open tasks, homework weeks and lists.</string>
+    <string name="keystone_widget_calendar_description">School events, revision blocks, tasks and homework weeks for today, with a week strip.</string>
     <string name="keystone_widget_timetable_description">School lessons for today from your timetable.</string>
 </resources>
 `;
@@ -454,6 +454,15 @@ const widgetDayToday = `<?xml version="1.0" encoding="utf-8"?>
 `;
 writeIfChanged(join(resDir, 'drawable/widget_day_today.xml'), widgetDayToday);
 
+const widgetChipBg = `<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/keystone_widget_chip" />
+    <corners android:radius="6dp" />
+</shape>
+`;
+writeIfChanged(join(resDir, 'drawable/widget_chip_bg.xml'), widgetChipBg);
+
 function widgetListLayout(title) {
   return `<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -462,7 +471,7 @@ function widgetListLayout(title) {
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="14dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -471,23 +480,23 @@ function widgetListLayout(title) {
         android:orientation="horizontal">
 
         <TextView
-            android:layout_width="20dp"
-            android:layout_height="20dp"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
             android:background="@drawable/widget_mark_bg"
             android:gravity="center"
             android:text="K"
             android:textColor="@color/keystone_widget_on_accent"
-            android:textSize="11sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="7dp"
             android:text="${title}"
             android:textColor="@color/keystone_widget_text"
-            android:textSize="13sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
@@ -507,14 +516,14 @@ function widgetListLayout(title) {
         android:id="@+id/widget_rows"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:orientation="vertical" />
 
     <TextView
         android:id="@+id/widget_empty"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:textColor="@color/keystone_widget_muted"
         android:textSize="12sp"
         android:visibility="gone" />
@@ -530,8 +539,8 @@ const widgetTaskRow = `<?xml version="1.0" encoding="utf-8"?>
     android:layout_height="wrap_content"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingTop="3dp"
-    android:paddingBottom="3dp">
+    android:paddingTop="4dp"
+    android:paddingBottom="4dp">
 
     <TextView
         android:id="@+id/row_dot"
@@ -544,24 +553,50 @@ const widgetTaskRow = `<?xml version="1.0" encoding="utf-8"?>
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="6dp"
+        android:layout_marginStart="7dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/row_title"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/keystone_widget_text"
-            android:textSize="12sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/row_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/keystone_widget_text"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/row_week"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/widget_chip_bg"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="5dp"
+                android:paddingEnd="5dp"
+                android:paddingTop="1dp"
+                android:paddingBottom="1dp"
+                android:textColor="@color/keystone_widget_accent"
+                android:textSize="9sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/row_sub"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="@color/keystone_widget_muted"
@@ -679,7 +714,7 @@ const widgetCalendarLayout = `<?xml version="1.0" encoding="utf-8"?>
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="14dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -688,23 +723,23 @@ const widgetCalendarLayout = `<?xml version="1.0" encoding="utf-8"?>
         android:orientation="horizontal">
 
         <TextView
-            android:layout_width="20dp"
-            android:layout_height="20dp"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
             android:background="@drawable/widget_mark_bg"
             android:gravity="center"
             android:text="K"
             android:textColor="@color/keystone_widget_on_accent"
-            android:textSize="11sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="7dp"
             android:text="Calendar"
             android:textColor="@color/keystone_widget_text"
-            android:textSize="13sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
@@ -767,7 +802,7 @@ function widgetInfo(description, layout, minWidth, minHeight, minResizeWidth, mi
 }
 writeIfChanged(
   join(resDir, 'xml/widget_tasks_info.xml'),
-  widgetInfo('keystone_widget_tasks_description', 'widget_tasks', 250, 110, 180, 80, 4, 2),
+  widgetInfo('keystone_widget_tasks_description', 'widget_tasks', 250, 120, 180, 90, 4, 2),
 );
 writeIfChanged(
   join(resDir, 'xml/widget_calendar_info.xml'),
@@ -1088,7 +1123,7 @@ object WidgetRenderer {
     private fun updateTasks(context: Context, manager: AppWidgetManager, id: Int, snapshot: JSONObject?, now: Date) {
         val views = RemoteViews(context.packageName, R.layout.widget_tasks)
         views.setOnClickPendingIntent(R.id.widget_root, openApp(context, "tasks", id * 10 + 1))
-        val rowCount = ((minHeight(manager, id, 110) - 54) / 34).coerceIn(1, 8)
+        val rowCount = ((minHeight(manager, id, 120) - 60) / 36).coerceIn(1, 8)
         views.removeAllViews(R.id.widget_rows)
         if (snapshot == null) {
             views.setTextViewText(R.id.widget_meta, "")
@@ -1097,7 +1132,13 @@ object WidgetRenderer {
             return
         }
         val tasks = snapshot.optJSONArray("tasks") ?: JSONArray()
-        views.setTextViewText(R.id.widget_meta, tasks.length().toString() + " open")
+        val todayKey = formatDay(now, "yyyy-MM-dd")
+        var dueToday = 0
+        for (i in 0 until tasks.length()) {
+            val item = tasks.optJSONObject(i) ?: continue
+            if (item.optString("due", "") == todayKey) dueToday += 1
+        }
+        views.setTextViewText(R.id.widget_meta, if (dueToday > 0) tasks.length().toString() + " open · " + dueToday.toString() + " today" else tasks.length().toString() + " open")
         if (tasks.length() == 0) {
             val hasAny = snapshot.optBoolean("hasAnyTasks", false)
             showEmpty(views, if (hasAny) "All tasks done." else "No tasks yet. Add one in Keystone.")
@@ -1113,10 +1154,19 @@ object WidgetRenderer {
             val task = tasks.optJSONObject(i) ?: continue
             val row = RemoteViews(context.packageName, R.layout.widget_task_row)
             row.setTextViewText(R.id.row_title, task.optString("title", "Task"))
+            val week = task.optString("week", "")
+            if (week.isBlank()) {
+                row.setViewVisibility(R.id.row_week, View.GONE)
+            } else {
+                row.setViewVisibility(R.id.row_week, View.VISIBLE)
+                row.setTextViewText(R.id.row_week, week)
+            }
             val subject = task.optString("subject", "")
+            val listName = task.optString("list", "")
             val priority = task.optString("priority", "")
             val details = ArrayList<String>()
             if (subject.isNotBlank()) details.add(subject)
+            if (listName.isNotBlank() && listName != subject && (subject.isBlank() || listName != "Brain dump")) details.add(listName)
             if (priority == "high") details.add("High priority")
             if (details.isEmpty()) {
                 row.setViewVisibility(R.id.row_sub, View.GONE)
@@ -1176,7 +1226,7 @@ object WidgetRenderer {
         val views = RemoteViews(context.packageName, R.layout.widget_calendar)
         views.setOnClickPendingIntent(R.id.widget_root, openApp(context, "timetable", id * 10 + 2))
         views.setTextViewText(R.id.widget_meta, formatDay(now, "EEE d MMM"))
-        val rowCount = ((minHeight(manager, id, 180) - 96) / 34).coerceIn(1, 6)
+        val rowCount = ((minHeight(manager, id, 180) - 104) / 36).coerceIn(1, 6)
 
         val counts = HashMap<String, Int>()
         val dayArray = snapshot?.optJSONObject("calendar")?.optJSONArray("days")
@@ -1251,8 +1301,9 @@ object WidgetRenderer {
     private fun updateTimetable(context: Context, manager: AppWidgetManager, id: Int, snapshot: JSONObject?, now: Date) {
         val views = RemoteViews(context.packageName, R.layout.widget_timetable)
         views.setOnClickPendingIntent(R.id.widget_root, openApp(context, "timetable", id * 10 + 3))
-        views.setTextViewText(R.id.widget_meta, formatDay(now, "EEE d MMM"))
-        val rowCount = ((minHeight(manager, id, 110) - 54) / 34).coerceIn(1, 8)
+        val metaDate = formatDay(now, "EEE d MMM")
+        views.setTextViewText(R.id.widget_meta, metaDate)
+        val rowCount = ((minHeight(manager, id, 110) - 60) / 36).coerceIn(1, 8)
         views.removeAllViews(R.id.widget_rows)
         if (snapshot == null) {
             showEmpty(views, "Open Keystone to load your timetable.")
@@ -1281,6 +1332,7 @@ object WidgetRenderer {
             return
         }
         views.setViewVisibility(R.id.widget_empty, View.GONE)
+        views.setTextViewText(R.id.widget_meta, metaDate + " · " + lessons.length().toString() + " lessons")
         val accent = ContextCompat.getColor(context, R.color.keystone_widget_accent)
         val limit = minOf(lessons.length(), rowCount)
         for (i in 0 until limit) {

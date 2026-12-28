@@ -80,17 +80,17 @@ export function renderHome(app: App): string {
               <h2 class="panel-title">Today's plan</h2>
               <p class="panel-sub">${buckets.todayCount === 0 ? 'Nothing due' : `${plural(buckets.todayCount, 'task')} today`}</p>
             </div>
-            <button type="button" class="link-btn small" data-action="go" data-route="study">Study ${icon('arrow-right')}</button>
+            <button type="button" class="link-btn small" data-action="go" data-route="tasks">Tasks ${icon('arrow-right')}</button>
           </div>
           <div class="plan-list">
-            ${planTasks.length === 0 ? `<div class="empty-soft">${icon('check-check')}<p>Nothing planned today. Add a task below if you want a focus.</p></div>` : planTasks.map((t) => {
+            ${planTasks.length === 0 ? `<div class="empty-soft">${icon('check-check')}<p>Nothing planned today. Add a task below or use the brain dump in Tasks.</p></div>` : planTasks.map((t) => {
               const due = dueLabel(t.due_date, today);
               const subj = t.subject_id ? subjectInfo(catalog, t.subject_id) : null;
               const link = findTaskSubtopic(app, t);
               return `<div class="plan-row ${due.tone === 'overdue' ? 'is-overdue' : ''}">
                 <button type="button" class="check-btn" data-action="toggle-task" data-id="${esc(t.id)}" aria-label="Complete ${esc(t.title)}">${icon('circle')}</button>
                 <div class="plan-row-body">
-                  <span class="plan-row-title">${esc(t.title)}</span>
+                  <span class="plan-row-title">${esc(t.title)}${t.weekLabel ? ` <span class="task-week-chip plan-week-chip" title="${esc(t.repeats ? `Repeats every week. Next week Week ${(t.weekNumber || 0) + 1}.` : 'Homework booklet week')}">${icon(t.repeats ? 'repeat' : 'book-marked')} ${esc(t.weekLabel)}</span>` : ''}</span>
                   <span class="plan-row-meta">
                     ${subj ? `<span class="meta-dot" style="background:${subj.color}"></span>${esc(subj.short_name)}` : 'General'}
                     ${link ? `<span class="dot-sep">·</span><span class="plan-row-subtopic">${esc(link.subtopicTitle.length > 34 ? `${link.subtopicTitle.slice(0, 33)}…` : link.subtopicTitle)}</span>` : ''}
