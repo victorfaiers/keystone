@@ -182,7 +182,7 @@ export function renderTasks(app: App): string {
       <div>
         <p class="eyebrow">Tasks</p>
         <h1 class="view-title">Tasks &amp; homework</h1>
-        <p class="view-sub">${plural(all.todayCount, 'task')} due today or overdue · ${plural(homeworkOpen, 'homework')} · ${plural(all.done.length, 'completed')}</p>
+        <p class="view-sub">${plural(all.todayCount, 'task')} due today or overdue · ${plural(homeworkOpen, 'homework')} · ${all.done.length} completed</p>
       </div>
       <div class="head-actions">
         <button type="button" class="btn btn-secondary" data-action="new-task-list">${icon('plus')} New list</button>

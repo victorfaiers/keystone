@@ -871,8 +871,11 @@ async function main() {
     await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
     await onboard(page, 'Redesign E2E');
 
-    const navLabels = await page.$$eval('.nav-item', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
-    check('main navigation lists the study and library routes', JSON.stringify(navLabels) === JSON.stringify(['Home', 'Subjects', 'Study', 'Calendar', 'Exam practice', 'Progress', 'Organisers', 'Flashcards', 'Vault', 'Tutor']), navLabels.join(', '));
+    const nav = await page.evaluate(() => ({
+      labels: Array.from(document.querySelectorAll('.nav-item')).map((el) => (el.querySelector('span:not(.nav-badge)')?.textContent || '').trim()),
+      groups: Array.from(document.querySelectorAll('.nav-group-label')).map((el) => el.textContent.trim()),
+    }));
+    check('main navigation groups the plan and learn routes under two headings', JSON.stringify(nav.groups) === JSON.stringify(['Plan', 'Learn']) && JSON.stringify(nav.labels) === JSON.stringify(['Home', 'Tasks', 'Calendar', 'Study', 'Subjects', 'Practice', 'Vault', 'Tutor']), `${nav.groups.join(' / ')}: ${nav.labels.join(', ')}`);
 
     // ---- Vault: subject rail, new note, live Markdown blocks, source toggle ----
     await page.click('.nav-item[data-route="notes"]');
@@ -995,16 +998,20 @@ async function main() {
     }));
     check('subject Notes tab opens the subject notes in the shared editor', notesTab.list.length === 2 && notesTab.list.includes('Cells and transport') && notesTab.editor && Boolean(notesTab.title), `${notesTab.list.join(', ')}; open: ${notesTab.title}`);
 
-    // ---- Study hub: revision task with subtopic -> focus page, note, flashcard ----
-    await page.click('.nav-item[data-route="study"]');
-    await page.waitForSelector('.study-hub');
-    await page.fill('.study-quick input[name="title"]', 'Revise cell transport');
-    await page.selectOption('.study-quick select[name="subject_id"]', 'combined-science');
+    // ---- Tasks: revision task with subtopic -> Study hub -> focus page, note, flashcard ----
+    await page.click('.nav-item[data-route="tasks"]');
+    await page.waitForSelector('.tasks-view');
+    await page.click('[data-action="task-list-select"][data-id="study-plan"]');
     await page.waitForTimeout(140);
-    const subVal = await page.$eval('.study-quick select[name="subtopic_id"] option:nth-of-type(2)', (o) => o.value);
-    const subLabel = await page.$eval('.study-quick select[name="subtopic_id"] option:nth-of-type(2)', (o) => o.textContent.replace(/\s*·\s*(Red|Amber|Green)$/, '').trim());
-    await page.selectOption('.study-quick select[name="subtopic_id"]', subVal);
-    await page.click('.study-quick button[type="submit"]');
+    await page.click('.tasks-head [data-action="open-task-modal"]');
+    await page.waitForSelector('.modal form[data-form="task-editor"]');
+    await page.fill('#task-title', 'Revise cell transport');
+    await page.selectOption('#task-subject', 'combined-science');
+    await page.waitForTimeout(140);
+    const subVal = await page.$eval('#task-subtopic option:nth-of-type(2)', (o) => o.value);
+    const subLabel = await page.$eval('#task-subtopic option:nth-of-type(2)', (o) => o.textContent.replace(/\s*·\s*(Red|Amber|Green)$/, '').trim());
+    await page.selectOption('#task-subtopic', subVal);
+    await page.click('.modal form[data-form="task-editor"] button[type="submit"]');
     await page.waitForFunction(() => {
       try {
         return JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').tasks.some((t) => !t.deleted && t.title === 'Revise cell transport');
@@ -1012,12 +1019,13 @@ async function main() {
         return false;
       }
     });
-    await page.waitForTimeout(160);
+    await page.waitForTimeout(200);
     const savedTask = await page.evaluate(() => JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').tasks.find((t) => !t.deleted && t.title === 'Revise cell transport'));
-    const quickSubjectAfter = await page.inputValue('.study-quick select[name="subject_id"]');
-    check('Study quick-add saves a task linked to its subject and subtopic', savedTask?.subject_id === 'combined-science' && savedTask?.subtopic_id === subVal && Boolean(savedTask?.topic_id) && Boolean(savedTask?.paper_id) && quickSubjectAfter === '', `${savedTask?.subtopic_id} | ${savedTask?.topic_id} | ${savedTask?.paper_id}; form reset=${quickSubjectAfter === ''}`);
+    check('Task editor saves a revision task linked to its subject and subtopic', savedTask?.subject_id === 'combined-science' && savedTask?.subtopic_id === subVal && Boolean(savedTask?.topic_id) && Boolean(savedTask?.paper_id) && savedTask?.list_id === 'study-plan', `${savedTask?.list_id} | ${savedTask?.subtopic_id} | ${savedTask?.topic_id} | ${savedTask?.paper_id}`);
 
-    const startBtn = page.locator('.study-task', { hasText: 'Revise cell transport' }).locator('[data-action="study-start-task"]');
+    await page.click('.nav-item[data-route="study"]');
+    await page.waitForSelector('.study-hub');
+    const startBtn = page.locator('.task-row', { hasText: 'Revise cell transport' }).locator('[data-action="study-start-task"]');
     await startBtn.click();
     await page.waitForSelector('.subject-page .sp-focus');
     await page.waitForTimeout(250);

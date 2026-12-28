@@ -249,6 +249,7 @@
 /* ----------------------------- responsive ----------------------------- */
 
 @media (max-width: 900px) {
+  #main-scroll { scroll-padding-bottom: 96px; }
   .tasks-layout { grid-template-columns: 1fr; }
   .task-rail {
     flex-direction: row;
