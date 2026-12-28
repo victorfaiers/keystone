@@ -486,7 +486,7 @@ function boardLinksHtml(app: App, subjectId: string): string {
     </header>
     <div class="pq-link-grid">
       ${links.map((l) => `<a class="pq-link-card ${board && l.board === board ? 'is-board' : ''}" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">
-        <span class="pq-link-board">${esc(l.board)}${board && l.board === board ? ' · Your board' : ''}${l.spec ? ` · ${esc(l.spec)}` : ''}</span>
+        <span class="pq-link-board">${esc(l.board)}${l.spec ? ` · ${esc(l.spec)}` : ''}${board && l.board === board ? ' · Your board' : ''}</span>
         <strong>${esc(l.note.split('.')[0])} ${icon('external-link')}</strong>
         <span>${esc(l.note)}</span>
       </a>`).join('')}
