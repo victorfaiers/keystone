@@ -1,0 +1,13 @@
+[package]
+name = "keystone-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Offline-first study engine for Keystone: curriculum, FSRS scheduling, notes, vault sync and CRDT sync."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+base64.workspace = true
+chacha20poly1305.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "keystone-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WebAssembly bindings for the Keystone study engine."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+keystone-core.workspace = true
+wasm-bindgen.workspace = true
+serde.workspace = true
+serde_json.workspace = true

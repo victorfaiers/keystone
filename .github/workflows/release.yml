@@ -1,0 +1,212 @@
+name: Release Keystone
+
+# Builds Keystone for the web + server, Windows and Android.
+# Push a version tag such as v0.2.0 to publish a GitHub Release with:
+#   - Keystone-<version>-windows-setup.exe (Windows installer)
+#   - Keystone-<version>-android.apk (signed Android app)
+#   - Keystone-<version>-web-server.tar.gz (website + web app + server binary)
+# You can also run it by hand from the Actions tab (artifacts only, no release).
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# The version comes from the pushed tag (v0.2.0 -> 0.2.0); do not bump it again in CI.
+env:
+  KEYSTONE_SKIP_VERSION_BUMP: "1"
+
+jobs:
+  web:
+    name: Website, web app and server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set version from tag
+        shell: bash
+        run: if [[ "$GITHUB_REF_NAME" == v* ]]; then node scripts/version.mjs --set "${GITHUB_REF_NAME#v}"; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Read release version
+        shell: bash
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_NAME" != v* ]]; then V="$(node scripts/version.mjs --show)"; fi
+          echo "KEYSTONE_VERSION=$V" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build engine, web app and server
+        run: bash scripts/setup.sh
+      - name: Run Rust tests
+        run: cargo test --workspace --quiet
+      - name: Check study content
+        run: npm run check:content
+      - name: Install browser test dependencies
+        run: |
+          npm install --no-save --no-package-lock playwright
+          npx playwright install --with-deps chromium
+      - name: Run browser end-to-end tests
+        run: |
+          DATA_DIR="$RUNNER_TEMP/keystone-e2e-data"
+          mkdir -p "$DATA_DIR"
+          target/release/keystone-server serve --port 3100 --web-dir web/dist --data-dir "$DATA_DIR" > "$RUNNER_TEMP/keystone-e2e.log" 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          READY=0
+          for _ in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:3100/api/health >/dev/null 2>&1; then READY=1; break; fi
+            sleep 0.5
+          done
+          if [ "$READY" != "1" ]; then cat "$RUNNER_TEMP/keystone-e2e.log"; exit 1; fi
+          KEYSTONE_URL=http://127.0.0.1:3100 npm run test:e2e
+      - name: Package website and server
+        run: |
+          mkdir -p release
+          tar -czf "release/Keystone-${KEYSTONE_VERSION}-web-server.tar.gz" -C web dist
+          mkdir -p "$RUNNER_TEMP/server-pkg"
+          cp target/release/keystone-server "$RUNNER_TEMP/server-pkg/keystone"
+          tar -czf "release/Keystone-${KEYSTONE_VERSION}-server-linux-x64.tar.gz" -C "$RUNNER_TEMP/server-pkg" keystone
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-server
+          path: release/*
+
+  windows:
+    name: Windows desktop app
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set version from tag
+        shell: bash
+        run: if [[ "$GITHUB_REF_NAME" == v* ]]; then node scripts/version.mjs --set "${GITHUB_REF_NAME#v}"; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Read release version
+        shell: bash
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_NAME" != v* ]]; then V="$(node scripts/version.mjs --show)"; fi
+          echo "KEYSTONE_VERSION=$V" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build engine, web app and server
+        shell: bash
+        run: bash scripts/setup.sh
+      - name: Build the Windows app (Tauri)
+        shell: bash
+        run: |
+          cd apps/keystone-app
+          npm install --no-audit --no-fund
+          npx tauri build --bundles nsis
+      - name: Collect the installer
+        shell: bash
+        run: |
+          mkdir -p release
+          EXE=$(find apps/keystone-app/src-tauri/target/release/bundle/nsis -name '*.exe' | head -n 1)
+          if [ -n "$EXE" ]; then
+            cp "$EXE" "release/Keystone-${KEYSTONE_VERSION}-windows-setup.exe"
+          else
+            echo "No NSIS installer was produced by tauri build." >&2
+            exit 1
+          fi
+          PORTABLE=apps/keystone-app/src-tauri/target/release/keystone-app.exe
+          if [ -f "$PORTABLE" ]; then cp "$PORTABLE" "release/Keystone-${KEYSTONE_VERSION}-windows-portable.exe"; fi
+          ls -lh release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: release/*
+
+  android:
+    name: Android app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set version from tag
+        shell: bash
+        run: if [[ "$GITHUB_REF_NAME" == v* ]]; then node scripts/version.mjs --set "${GITHUB_REF_NAME#v}"; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Read release version
+        shell: bash
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_NAME" != v* ]]; then V="$(node scripts/version.mjs --show)"; fi
+          echo "KEYSTONE_VERSION=$V" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android NDK and build tools
+        run: |
+          # The ubuntu runner already has the Android SDK. Locate sdkmanager directly:
+          # the android-actions/setup-android action fails while looking for the removed 'tools' package.
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          SDKMANAGER="$(find "$SDK/cmdline-tools" -path '*/bin/sdkmanager' 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then echo "sdkmanager was not found under $SDK/cmdline-tools"; exit 1; fi
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          # Tauri CLI 2.13.1 builds with compileSdk/targetSdk 37 on AGP 9.5, Gradle 9 and NDK 29.
+          # API 37 ships as platforms;android-37.0 (there is no plain platforms;android-37).
+          "$SDKMANAGER" \
+            "ndk;29.0.13846066" \
+            "platforms;android-35" "build-tools;35.0.0" \
+            "platforms;android-36" "build-tools;36.0.0" \
+            "platforms;android-37.0" "build-tools;37.0.0"
+          NDK_DIR="$SDK/ndk/29.0.13846066"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+      - name: Build the Android APK
+        run: bash scripts/build-android.sh --target aarch64
+      - name: Collect the signed APK
+        run: |
+          mkdir -p release
+          APK="downloads/Keystone-${KEYSTONE_VERSION}-android.apk"
+          if [ ! -f "$APK" ]; then echo "No signed APK was built." >&2; exit 1; fi
+          BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)
+          APKSIGNER="$ANDROID_HOME/build-tools/$BT/apksigner"
+          "$APKSIGNER" verify "$APK"
+          cp "$APK" "release/Keystone-${KEYSTONE_VERSION}-android.apk"
+          cp downloads/.android-release.json "release/Keystone-${KEYSTONE_VERSION}-android-release.json"
+          ls -lh release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: release/*
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [web, windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: List release files
+        run: ls -lh release
+      - name: Create the release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release/*

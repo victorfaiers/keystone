@@ -1,0 +1,3003 @@
+//! Keystone server: accounts, SQLite database, sync storage, encrypted P2P relay, AI proxy, website host.
+
+pub mod backup;
+pub mod db;
+pub mod video;
+
+use crate::db::{Account, AuthError, Db, SESSION_COOKIE};
+use axum::body::Body;
+use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use futures_util::TryStreamExt;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use keystone_core::sync::{workspace_id as derive_workspace_id, SyncRecord};
+use keystone_core::ai::ChatMessage;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime};
+use tokio::sync::{mpsc, Mutex};
+use tower_http::compression::CompressionLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::TraceLayer;
+use uuid::Uuid;
+
+pub const MAX_SYNC_RECORDS: usize = 10_000;
+const MAX_WS_RELAY_BYTES: usize = 32_000_000;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AiConfig {
+    /// Display name of the provider, e.g. "Omniroute", "OpenAI", "OpenRouter", "Ollama".
+    #[serde(default)]
+    pub provider: String,
+    /// OpenAI-compatible API root, e.g. https://api.openai.com/v1 (no /chat/completions).
+    #[serde(default, alias = "baseUrl")]
+    pub base_url: String,
+    #[serde(default, alias = "apiKey", alias = "key")]
+    pub api_key: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, alias = "timeoutSeconds")]
+    pub timeout_seconds: u64,
+}
+
+/// Known providers: label, default base URL, default model. Any other provider needs a base_url.
+fn provider_preset(key: &str) -> (&'static str, &'static str, &'static str) {
+    match key {
+        "omniroute" => ("Omniroute", "http://localhost:20128/v1", "auto"),
+        "openai" => ("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
+        "openrouter" => ("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
+        "groq" => ("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+        "gemini" | "google" => ("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.0-flash"),
+        "deepseek" => ("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+        "mistral" => ("Mistral", "https://api.mistral.ai/v1", "mistral-small-latest"),
+        "xai" => ("xAI", "https://api.x.ai/v1", "grok-3-mini"),
+        "ollama" => ("Ollama", "http://localhost:11434/v1", "llama3.1"),
+        _ => ("", "", "auto"),
+    }
+}
+
+impl AiConfig {
+    pub fn new(base_url: impl Into<String>, api_key: impl Into<String>, model: impl Into<String>, timeout_seconds: u64) -> Self {
+        Self {
+            provider: "Omniroute".into(),
+            base_url: base_url.into(),
+            api_key: api_key.into(),
+            model: model.into(),
+            timeout_seconds: timeout_seconds.max(5),
+        }
+    }
+
+    /// Read one `ai.config.json` document. Only `api_key` and `provider`/`base_url` are needed;
+    /// the provider fills in a sensible URL and model when they are left out.
+    pub fn from_json_str(text: &str) -> Result<Self, String> {
+        let value: Value = serde_json::from_str(text).map_err(|e| format!("ai.config.json is not valid JSON: {e}"))?;
+        if !value.is_object() {
+            return Err("ai.config.json must be a JSON object with provider, base_url, api_key and model.".into());
+        }
+        let field = |key: &str| value.get(key).and_then(|v| v.as_str()).map(str::trim).unwrap_or("").to_string();
+        let raw_provider = field("provider");
+        let provider_key = raw_provider.to_lowercase();
+        let provider_key = if provider_key.is_empty() { "omniroute".to_string() } else { provider_key };
+        let (preset_label, preset_base, preset_model) = provider_preset(&provider_key);
+        let label = if !preset_label.is_empty() { preset_label.to_string() } else { raw_provider.clone() };
+        let mut base_url = field("base_url");
+        if base_url.is_empty() {
+            base_url = field("baseUrl");
+        }
+        if base_url.is_empty() {
+            base_url = preset_base.to_string();
+        }
+        let base_url = base_url.trim_end_matches('/').to_string();
+        if base_url.is_empty() {
+            return Err(format!("ai.config.json: provider '{provider_key}' needs a base_url (for example https://api.openai.com/v1)."));
+        }
+        if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+            return Err("ai.config.json: base_url must start with http:// or https://.".into());
+        }
+        let mut api_key = field("api_key");
+        if api_key.is_empty() {
+            api_key = field("apiKey");
+        }
+        if api_key.is_empty() {
+            api_key = field("key");
+        }
+        let mut model = field("model");
+        if model.is_empty() {
+            model = preset_model.to_string();
+        }
+        let timeout = value
+            .get("timeout_seconds")
+            .or_else(|| value.get("timeoutSeconds"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(60)
+            .max(5);
+        Ok(Self { provider: label, base_url, api_key, model, timeout_seconds: timeout })
+    }
+
+    pub fn provider_label(&self) -> &str {
+        let name = self.provider.trim();
+        if name.is_empty() {
+            "Omniroute"
+        } else {
+            name
+        }
+    }
+
+    pub fn configured(&self) -> bool {
+        !self.api_key.trim().is_empty()
+    }
+}
+
+fn read_ai_file(path: &FsPath) -> Result<(AiConfig, SystemTime), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let config = AiConfig::from_json_str(&text)?;
+    Ok((config, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)))
+}
+
+#[derive(Clone)]
+struct AiRuntime {
+    config: AiConfig,
+    /// `ai.config.json` to watch for changes. When it is edited the server reloads it without a restart.
+    file: Option<PathBuf>,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub web_dir: PathBuf,
+    /// Folder scanned by `/api/downloads` and served at `/downloads/<file>` (Android APK, Windows installer).
+    pub downloads_dir: PathBuf,
+    /// GitHub repository (`owner/name`) whose latest release assets are offered on the download page.
+    pub github_repo: String,
+    /// Cached answer from GitHub: when it was fetched and the release (or `None` on failure).
+    github_cache: Arc<Mutex<Option<(Instant, Option<Value>)>>>,
+    ai: Arc<StdMutex<AiRuntime>>,
+    pub http: reqwest::Client,
+    /// Embedded SQLite database for accounts, sessions and synced workspaces.
+    pub db: Arc<Db>,
+    store: Arc<Mutex<SyncStore>>,
+    rooms: Arc<Mutex<HashMap<String, HashMap<String, mpsc::UnboundedSender<String>>>>>,
+    /// Secret that allows an admin server update from Settings (empty = turned off).
+    admin_token: String,
+    /// Email of the account that can use the admin server update without a token (empty = none).
+    admin_email: String,
+    /// Account matched to `admin_email` at start-up. Accounts created later cannot claim it.
+    admin_account_id: Option<String>,
+    /// Keystone project folder (git checkout) used by the admin update.
+    app_dir: PathBuf,
+    /// When the last admin update started (None when idle; stale after a few minutes).
+    updating_since: Arc<StdMutex<Option<Instant>>>,
+    /// When this server process started (for the admin overview uptime).
+    started: Instant,
+}
+
+impl AppState {
+    pub fn new(data_dir: impl Into<PathBuf>, web_dir: impl Into<PathBuf>, ai: AiConfig) -> Self {
+        let data_dir = data_dir.into();
+        let db = Db::open(&data_dir.join("keystone.db"))
+            .unwrap_or_else(|e| panic!("Keystone database could not start: {e}"));
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(ai.timeout_seconds))
+            .user_agent(format!("Keystone/{}", keystone_core::VERSION))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        let downloads_dir = data_dir.join("downloads");
+        Self {
+            data_dir,
+            web_dir: web_dir.into(),
+            downloads_dir,
+            github_repo: String::new(),
+            github_cache: Arc::new(Mutex::new(None)),
+            ai: Arc::new(StdMutex::new(AiRuntime { config: ai, file: None, modified: None })),
+            http,
+            db: Arc::new(db),
+            store: Arc::new(Mutex::new(SyncStore::default())),
+            rooms: Arc::new(Mutex::new(HashMap::new())),
+            admin_token: String::new(),
+            admin_email: String::new(),
+            admin_account_id: None,
+            app_dir: std::env::current_dir().unwrap_or_default(),
+            updating_since: Arc::new(StdMutex::new(None)),
+            started: Instant::now(),
+        }
+    }
+
+    /// Turn on the admin server update with a secret token (`KEYSTONE_ADMIN_TOKEN`).
+    pub fn with_admin_update(mut self, token: impl Into<String>) -> Self {
+        self.admin_token = token.into().trim().to_string();
+        self
+    }
+
+    /// Let one signed-in account use the admin server update without a token (`KEYSTONE_ADMIN_EMAIL`).
+    /// The account must already exist when the server starts, so a newly self-registered account
+    /// cannot claim the admin email. An empty value, `off`, `none` or `disabled` turns it off.
+    pub fn with_admin_account(mut self, email: impl Into<String>) -> Self {
+        self.admin_email = normalize_admin_email(&email.into());
+        self.admin_account_id = if self.admin_email.is_empty() {
+            None
+        } else {
+            self.db.account_id_by_email(&self.admin_email).ok().flatten()
+        };
+        if !self.admin_email.is_empty() && self.admin_account_id.is_none() {
+            eprintln!(
+                "Note: no account with the admin email {} exists yet. Register it, then restart the server to use the admin account.",
+                self.admin_email
+            );
+        }
+        // The configured admin account is the server owner: owner role, "Owner" tag, username Victor.
+        if self.admin_account_id.is_some() {
+            if let Err(e) = self.db.ensure_owner(&self.admin_email, "Victor") {
+                eprintln!("Warning: could not set up the owner account: {e:?}");
+            }
+        }
+        // Finish deletions whose 3-day restore window has passed.
+        let _ = self.db.purge_expired_deleted();
+        self
+    }
+
+    /// True when the AI settings are saved to an `ai.config.json` file (so they survive a restart).
+    pub fn ai_config_has_file(&self) -> bool {
+        self.ai.lock().map(|rt| rt.file.is_some()).unwrap_or(false)
+    }
+
+    /// Save AI settings: writes `ai.config.json` when there is one and updates the live config at once.
+    pub fn save_ai_config(&self, cfg: &AiConfig) -> Result<bool, String> {
+        let Ok(mut rt) = self.ai.lock() else {
+            return Err("AI settings are busy. Try again.".into());
+        };
+        let Some(file) = rt.file.clone() else {
+            rt.config = cfg.clone();
+            return Ok(false);
+        };
+        if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut doc = serde_json::Map::new();
+        doc.insert("provider".into(), json!(cfg.provider_label()));
+        doc.insert("base_url".into(), json!(cfg.base_url));
+        doc.insert("api_key".into(), json!(cfg.api_key));
+        doc.insert("model".into(), json!(cfg.model));
+        if cfg.timeout_seconds != 60 {
+            doc.insert("timeout_seconds".into(), json!(cfg.timeout_seconds));
+        }
+        let text = serde_json::to_string_pretty(&Value::Object(doc)).map_err(|e| e.to_string())?;
+        let tmp = file.with_extension("json.tmp");
+        std::fs::write(&tmp, format!("{text}\n")).map_err(|e| format!("Could not write {}: {e}", file.display()))?;
+        std::fs::rename(&tmp, &file).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("Could not save {}: {e}", file.display())
+        })?;
+        rt.config = cfg.clone();
+        rt.modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        Ok(true)
+    }
+
+    /// The configured server admin email (empty when the admin account is off).
+    pub fn admin_email(&self) -> &str {
+        &self.admin_email
+    }
+
+    /// True when the configured admin account existed when the server started.
+    pub fn admin_account_ready(&self) -> bool {
+        self.admin_account_id.is_some()
+    }
+
+    /// Set the project folder that the admin update pulls and rebuilds.
+    pub fn with_app_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.app_dir = dir.into();
+        self
+    }
+
+    /// Point the server at an `ai.config.json` file. A missing file is watched too, so adding
+    /// one later switches AI on without a restart. Edits to the file reload automatically.
+    pub fn with_ai_config_file(mut self, path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let runtime = if path.exists() {
+            match read_ai_file(&path) {
+                Ok((config, modified)) => AiRuntime { config, file: Some(path), modified: Some(modified) },
+                Err(message) => {
+                    eprintln!("Warning: {message}. Using the environment AI settings instead.");
+                    let mut rt = AiRuntime { config: AiConfig::new("", "", "auto", 60), file: None, modified: None };
+                    if let Ok(guard) = self.ai.lock() {
+                        rt.config = guard.config.clone();
+                    }
+                    rt
+                }
+            }
+        } else {
+            let mut rt = AiRuntime { config: AiConfig::new("", "", "auto", 60), file: Some(path), modified: None };
+            if let Ok(guard) = self.ai.lock() {
+                rt.config = guard.config.clone();
+            }
+            rt
+        };
+        self.ai = Arc::new(StdMutex::new(runtime));
+        self
+    }
+
+    /// Current AI settings. Re-reads `ai.config.json` when the file changed.
+    pub fn ai_config(&self) -> AiConfig {
+        if let Ok(mut rt) = self.ai.lock() {
+            if let Some(file) = rt.file.clone() {
+                let current = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+                let changed = match (&current, &rt.modified) {
+                    (Some(now), Some(before)) => now != before,
+                    (Some(_), None) => true,
+                    _ => false,
+                };
+                if changed {
+                    if let Some(modified) = current {
+                        match read_ai_file(&file) {
+                            Ok((config, modified)) => {
+                                rt.config = config;
+                                rt.modified = Some(modified);
+                            }
+                            Err(message) => {
+                                eprintln!("Warning: {message}. Keeping the previous AI settings.");
+                                rt.modified = Some(modified);
+                            }
+                        }
+                    }
+                }
+            }
+            return rt.config.clone();
+        }
+        AiConfig::new("", "", "auto", 60)
+    }
+
+    /// Set the folder that holds downloadable app builds (default: `<data_dir>/downloads`).
+    pub fn with_downloads(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.downloads_dir = dir.into();
+        self
+    }
+
+    /// Set the GitHub repository (`owner/name`) whose latest release supplies the downloads.
+    pub fn with_github_repo(mut self, repo: impl Into<String>) -> Self {
+        self.github_repo = repo.into().trim().trim_matches('/').to_string();
+        self
+    }
+}
+
+#[derive(Default)]
+struct SyncStore {
+    loaded: HashSet<String>,
+    logs: HashMap<String, WorkspaceLog>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+struct WorkspaceLog {
+    cursor: u64,
+    records: BTreeMap<String, StoredRecord>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct StoredRecord {
+    seq: u64,
+    record: SyncRecord,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SyncRequest {
+    pub workspace: String,
+    #[serde(default)]
+    pub since: u64,
+    #[serde(default)]
+    pub records: Vec<SyncRecord>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SyncResponse {
+    pub cursor: u64,
+    pub records: Vec<SyncRecord>,
+    pub applied: usize,
+    pub ignored: usize,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct AiChatRequest {
+    messages: Vec<ChatMessage>,
+    #[serde(default)]
+    temperature: Option<f32>,
+    #[serde(default)]
+    max_tokens: Option<u32>,
+    /// When true the proxy asks Omniroute to stream (Server-Sent Events).
+    #[serde(default)]
+    stream: Option<bool>,
+}
+
+fn valid_workspace(workspace: &str) -> bool {
+    (16..=80).contains(&workspace.len()) && workspace.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn error_json(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": code, "message": message.into() }))).into_response()
+}
+
+/// Older Keystone versions kept each workspace as a JSON file. Read it once so existing
+/// data carries over into the database; the old file is left untouched on disk.
+fn legacy_log_path(data_dir: &FsPath, workspace: &str) -> PathBuf {
+    data_dir.join("workspaces").join(format!("{workspace}.json"))
+}
+
+fn load_log(state: &AppState, workspace: &str) -> WorkspaceLog {
+    match state.db.load_workspace(workspace) {
+        Ok(Some(json)) => serde_json::from_str(&json).unwrap_or_default(),
+        _ => std::fs::read(legacy_log_path(&state.data_dir, workspace))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default(),
+    }
+}
+
+fn persist_log(state: &AppState, workspace: &str, log: &WorkspaceLog) -> Result<(), String> {
+    let json = serde_json::to_string(log).map_err(|e| format!("Could not encode workspace: {e}"))?;
+    state.db.save_workspace(workspace, &json)
+}
+
+/// Clean a `KEYSTONE_ADMIN_EMAIL` value. Empty, `off`, `none` and `disabled` turn the account off.
+fn normalize_admin_email(raw: &str) -> String {
+    let email = raw.trim().to_lowercase();
+    if matches!(email.as_str(), "" | "off" | "none" | "disabled") {
+        String::new()
+    } else {
+        email
+    }
+}
+
+/// True when Settings → Server admin can be used: an admin account email or an admin token is set.
+fn admin_update_enabled(state: &AppState) -> bool {
+    !state.admin_email.is_empty() || !state.admin_token.is_empty()
+}
+
+/// True when the signed-in account is the server admin matched at start-up.
+fn is_admin_account(state: &AppState, account: &Account) -> bool {
+    state.admin_account_id.as_deref() == Some(account.id.as_str())
+}
+
+/// The configured server admin account is the owner.
+fn is_owner_account(state: &AppState, account: &Account) -> bool {
+    account.role == "owner" || is_admin_account(state, account)
+}
+
+/// Owner, admins created in the admin panel, and the configured admin account can open the panel.
+fn can_admin(state: &AppState, account: &Account) -> bool {
+    is_admin_account(state, account) || account.role == "admin" || account.role == "owner"
+}
+
+fn effective_role(state: &AppState, account: &Account) -> &'static str {
+    if is_owner_account(state, account) {
+        "owner"
+    } else if account.role == "admin" {
+        "admin"
+    } else {
+        "user"
+    }
+}
+
+fn has_permission(state: &AppState, account: &Account, perm: &str) -> bool {
+    if is_owner_account(state, account) {
+        return true;
+    }
+    account.permissions.iter().any(|p| p == "*" || p == perm)
+}
+
+/// Signed-in admin account with the needed permission (None = any admin).
+fn require_panel(state: &AppState, headers: &HeaderMap, perm: Option<&str>) -> Result<Account, Response> {
+    let account = require_account(state, headers)?;
+    if !can_admin(state, &account) {
+        return Err(error_json(StatusCode::FORBIDDEN, "not_admin", "This area is only for admin accounts."));
+    }
+    if let Some(perm) = perm {
+        if !has_permission(state, &account, perm) {
+            return Err(error_json(
+                StatusCode::FORBIDDEN,
+                "missing_permission",
+                format!("This admin account does not have the '{perm}' permission."),
+            ));
+        }
+    }
+    Ok(account)
+}
+
+/// Health, version and AI setup status.
+pub async fn health(State(state): State<AppState>) -> Json<Value> {
+    let ai = state.ai_config();
+    Json(json!({
+        "status": "ok",
+        "name": "keystone",
+        "version": keystone_core::VERSION,
+        "ai_configured": ai.configured(),
+        "ai_provider": ai.provider_label(),
+        "ai_base_url": ai.base_url,
+        "ai_model": ai.model,
+        "sync": "ready",
+        "admin_update": !state.admin_token.is_empty(),
+        "admin_account": !state.admin_email.is_empty(),
+        "time": chrono::Utc::now().to_rfc3339(),
+    }))
+}
+
+fn valid_record(rec: &SyncRecord) -> bool {
+    !rec.key.is_empty() && rec.key.len() <= 300 && rec.kind.len() <= 40 && rec.id.len() <= 160
+}
+
+/// Push records and pull everything changed after `since`.
+pub async fn sync(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<SyncRequest>,
+) -> Result<Json<SyncResponse>, Response> {
+    if !valid_workspace(&req.workspace) {
+        return Err(error_json(StatusCode::BAD_REQUEST, "invalid_workspace", "Workspace id must be 16–80 letters, numbers, - or _."));
+    }
+    if req.records.len() > MAX_SYNC_RECORDS {
+        return Err(error_json(StatusCode::PAYLOAD_TOO_LARGE, "too_many_records", format!("A sync can carry at most {MAX_SYNC_RECORDS} records.")));
+    }
+    for rec in &req.records {
+        if !valid_record(rec) {
+            return Err(error_json(StatusCode::BAD_REQUEST, "invalid_record", "A sync record has an invalid key or id."));
+        }
+    }
+    // Accounts can opt out of server storage. Their workspace is deleted and stays private to each device.
+    let owned = match state.db.workspace_sync_allowed(&req.workspace) {
+        Ok(Some(false)) => {
+            return Err(error_json(
+                StatusCode::FORBIDDEN,
+                "sync_disabled",
+                "Cloud sync is off for this account. Turn it on in Account to store your work on the server.",
+            ));
+        }
+        Ok(value) => value,
+        Err(message) => return Err(error_json(StatusCode::INTERNAL_SERVER_ERROR, "server_error", message)),
+    };
+    // A workspace owned by an account only accepts writes from that account's signed-in session.
+    if owned == Some(true) && !req.records.is_empty() {
+        let account = require_account(&state, &headers)?;
+        if account.workspace != req.workspace {
+            return Err(error_json(StatusCode::FORBIDDEN, "workspace_forbidden", "This workspace belongs to another account."));
+        }
+    }
+
+    let mut store = state.store.lock().await;
+    if !store.loaded.contains(&req.workspace) {
+        let log = load_log(&state, &req.workspace);
+        store.logs.insert(req.workspace.clone(), log);
+        store.loaded.insert(req.workspace.clone());
+    }
+    let before = store.logs.get(&req.workspace).cloned().unwrap_or_default();
+    let mut log = before.clone();
+    let mut applied = 0usize;
+    let mut ignored = 0usize;
+
+    for rec in req.records {
+        match log.records.get(&rec.key) {
+            Some(existing) if rec.rev <= existing.record.rev => {
+                ignored += 1;
+            }
+            _ => {
+                log.cursor = log.cursor.saturating_add(1);
+                let seq = log.cursor;
+                log.records.insert(rec.key.clone(), StoredRecord { seq, record: rec });
+                applied += 1;
+            }
+        }
+    }
+
+    if applied > 0 {
+        if let Err(message) = persist_log(&state, &req.workspace, &log) {
+            store.logs.insert(req.workspace.clone(), before);
+            return Err(error_json(StatusCode::INTERNAL_SERVER_ERROR, "persist_failed", message));
+        }
+    }
+    store.logs.insert(req.workspace.clone(), log.clone());
+
+    let mut changed: Vec<StoredRecord> = log.records.values().filter(|r| r.seq > req.since).cloned().collect();
+    changed.sort_by_key(|r| r.seq);
+    let response = SyncResponse {
+        cursor: log.cursor,
+        records: changed.into_iter().map(|r| r.record).collect(),
+        applied,
+        ignored,
+    };
+    Ok(Json(response))
+}
+
+/// Convenience for the CLI: pull + push over HTTP.
+pub async fn http_sync(
+    client: &reqwest::Client,
+    server: &str,
+    code: &str,
+    since: u64,
+    records: Vec<SyncRecord>,
+) -> Result<SyncResponse, String> {
+    let workspace = derive_workspace_id(code);
+    let url = format!("{}/api/sync", server.trim_end_matches('/'));
+    let res = client
+        .post(&url)
+        .json(&SyncRequest { workspace, since, records })
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach the Keystone server at {server}: {e}"))?;
+    let status = res.status();
+    if !status.is_success() {
+        let text = res.text().await.unwrap_or_default();
+        return Err(format!("Sync server returned {status}: {}", text.chars().take(300).collect::<String>()));
+    }
+    res.json::<SyncResponse>().await.map_err(|e| format!("The sync server sent an unexpected response: {e}"))
+}
+
+async fn broadcast_presence(state: &AppState, workspace: &str) {
+    let rooms = state.rooms.lock().await;
+    if let Some(peers) = rooms.get(workspace) {
+        let message = json!({ "type": "presence", "peers": peers.len() }).to_string();
+        for tx in peers.values() {
+            let _ = tx.send(message.clone());
+        }
+    }
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    Path(workspace): Path<String>,
+    State(state): State<AppState>,
+) -> Response {
+    if !valid_workspace(&workspace) {
+        return error_json(StatusCode::BAD_REQUEST, "invalid_workspace", "Invalid workspace id.");
+    }
+    ws.max_message_size(MAX_WS_RELAY_BYTES)
+        .on_upgrade(move |socket| handle_socket(socket, workspace, state))
+}
+
+async fn handle_socket(socket: WebSocket, workspace: String, state: AppState) {
+    let conn_id = Uuid::new_v4().to_string();
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    {
+        let mut rooms = state.rooms.lock().await;
+        rooms.entry(workspace.clone()).or_default().insert(conn_id.clone(), tx.clone());
+    }
+    broadcast_presence(&state, &workspace).await;
+
+    let (mut sender, mut receiver) = socket.split();
+    loop {
+        tokio::select! {
+            outgoing = rx.recv() => {
+                match outgoing {
+                    Some(text) => {
+                        if sender.send(Message::Text(text.into())).await.is_err() { break; }
+                    }
+                    None => break,
+                }
+            }
+            incoming = receiver.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        let value: Value = match serde_json::from_str(text.as_str()) {
+                            Ok(v) => v,
+                            Err(_) => continue,
+                        };
+                        if value.get("type").and_then(|v| v.as_str()) != Some("p2p") { continue; }
+                        let Some(payload) = value.get("payload").cloned() else { continue; };
+                        let relay = json!({ "type": "p2p", "from": conn_id, "payload": payload }).to_string();
+                        if relay.len() > MAX_WS_RELAY_BYTES {
+                            // Tell the sender instead of dropping the snapshot silently.
+                            let notice = json!({
+                                "type": "error",
+                                "message": "This workspace is too large for the peer relay (over 32 MB when encrypted). Use server sync or an offline handoff file instead."
+                            });
+                            let _ = tx.send(notice.to_string());
+                            continue;
+                        }
+                        let rooms = state.rooms.lock().await;
+                        if let Some(peers) = rooms.get(&workspace) {
+                            for (id, peer) in peers {
+                                if id != &conn_id { let _ = peer.send(relay.clone()); }
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+
+    {
+        let mut rooms = state.rooms.lock().await;
+        if let Some(peers) = rooms.get_mut(&workspace) {
+            peers.remove(&conn_id);
+            if peers.is_empty() {
+                rooms.remove(&workspace);
+            }
+        }
+    }
+    broadcast_presence(&state, &workspace).await;
+}
+
+fn extract_ai_content(value: &Value) -> Result<String, String> {
+    let choice = value.get("choices").and_then(|v| v.as_array()).and_then(|a| a.first()).ok_or("The AI service returned no choices.")?;
+    if let Some(content) = choice.pointer("/message/content") {
+        if let Some(text) = content.as_str() {
+            if !text.trim().is_empty() { return Ok(text.to_string()); }
+        }
+        if let Some(parts) = content.as_array() {
+            let joined = parts.iter().filter_map(|p| p.get("text").and_then(|v| v.as_str())).collect::<Vec<_>>().join("\n");
+            if !joined.trim().is_empty() { return Ok(joined); }
+        }
+    }
+    if let Some(text) = choice.get("text").and_then(|v| v.as_str()) {
+        if !text.trim().is_empty() { return Ok(text.to_string()); }
+    }
+    Err("The AI service returned no text.".into())
+}
+
+/// OpenAI-compatible AI proxy. Always uses the server's `ai.config.json` (or environment fallback),
+/// so every signed-in user gets AI without entering keys or URLs. Caller headers are ignored.
+pub async fn ai_chat(
+    State(state): State<AppState>,
+    Json(req): Json<AiChatRequest>,
+) -> Result<Response, Response> {
+    if req.messages.is_empty() || req.messages.len() > 40 {
+        return Err(error_json(StatusCode::BAD_REQUEST, "invalid_messages", "Send between 1 and 40 messages."));
+    }
+    let mut total_chars = 0usize;
+    for msg in &req.messages {
+        if !matches!(msg.role.as_str(), "system" | "user" | "assistant") {
+            return Err(error_json(StatusCode::BAD_REQUEST, "invalid_role", "Message roles must be system, user or assistant."));
+        }
+        if msg.content.trim().is_empty() {
+            return Err(error_json(StatusCode::BAD_REQUEST, "empty_message", "A message was empty."));
+        }
+        total_chars += msg.content.chars().count();
+    }
+    if total_chars > 80_000 {
+        return Err(error_json(StatusCode::PAYLOAD_TOO_LARGE, "prompt_too_large", "This conversation is too long. Start a new chat."));
+    }
+
+    // SECURITY: the server's key is only ever sent to the server-configured base URL.
+    // No request header can change the key, the URL or the model.
+    let ai = state.ai_config();
+    let label = ai.provider_label().to_string();
+    let key = ai.api_key.trim().to_string();
+    let base = ai.base_url.trim().trim_end_matches('/').to_string();
+    let model = if ai.model.trim().is_empty() { "auto".to_string() } else { ai.model.trim().to_string() };
+    if key.is_empty() {
+        return Err(error_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "omniroute_not_configured",
+            format!("{label} is not connected. Add your API key to ai.config.json on the Keystone server."),
+        ));
+    }
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return Err(error_json(StatusCode::BAD_REQUEST, "invalid_base_url", "The AI base URL in ai.config.json must start with http:// or https://."));
+    }
+    let endpoint = if base.ends_with("/chat/completions") {
+        base.clone()
+    } else {
+        format!("{base}/chat/completions")
+    };
+
+    let mut body = json!({
+        "model": model,
+        "messages": req.messages,
+        "temperature": req.temperature.unwrap_or(0.4).clamp(0.0, 2.0),
+        "stream": req.stream.unwrap_or(false),
+    });
+    if let Some(max_tokens) = req.max_tokens {
+        body["max_tokens"] = json!(max_tokens.clamp(64, 8192));
+    }
+
+    let upstream = state
+        .http
+        .post(&endpoint)
+        .bearer_auth(&key)
+        .header("content-type", "application/json")
+        .timeout(Duration::from_secs(ai.timeout_seconds))
+        .json(&body)
+        .send()
+        .await;
+
+    let res = match upstream {
+        Ok(r) => r,
+        Err(e) if e.is_timeout() => {
+            return Err(error_json(StatusCode::GATEWAY_TIMEOUT, "omniroute_timeout", format!("{label} timed out. Try again or use a smaller prompt.")));
+        }
+        Err(_) => {
+            return Err(error_json(
+                StatusCode::BAD_GATEWAY,
+                "omniroute_unreachable",
+                format!("Could not reach {label} at {base}. Check that the AI service is running and the base URL in ai.config.json is correct."),
+            ));
+        }
+    };
+
+    let status = res.status();
+    let upstream_type = res
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+    // Pass an upstream event stream straight through without buffering. Providers that ignore
+    // `stream` (or return JSON errors) fall through to the normal JSON handling below.
+    if status.is_success() && req.stream.unwrap_or(false) && upstream_type.contains("text/event-stream") {
+        let stream = res
+            .bytes_stream()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e));
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/event-stream; charset=utf-8")
+            .header("cache-control", "no-cache, no-transform")
+            .header("x-accel-buffering", "no")
+            .body(Body::from_stream(stream))
+            .map_err(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "stream_failed", "Could not start the answer stream."));
+    }
+    let payload: Value = match res.json::<Value>().await {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(error_json(StatusCode::BAD_GATEWAY, "omniroute_bad_response", format!("{label} returned a response that was not JSON.")));
+        }
+    };
+    if !status.is_success() {
+        let upstream_message = payload
+            .pointer("/error/message")
+            .or_else(|| payload.get("message"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("The AI provider rejected the request.")
+            .chars()
+            .take(400)
+            .collect::<String>();
+        let friendly = match status.as_u16() {
+            401 | 403 => "The AI service rejected the API key. Check the key in ai.config.json on the Keystone server.".to_string(),
+            429 => "The AI service is rate-limiting requests. Wait a moment and try again.".to_string(),
+            _ => upstream_message,
+        };
+        return Err(error_json(StatusCode::BAD_GATEWAY, "omniroute_error", friendly));
+    }
+
+    let content = match extract_ai_content(&payload) {
+        Ok(c) => c,
+        Err(e) => return Err(error_json(StatusCode::BAD_GATEWAY, "omniroute_empty", e)),
+    };
+    Ok(Json(json!({
+        "content": content,
+        "model": payload.get("model").and_then(|v| v.as_str()).unwrap_or(&model),
+        "usage": payload.get("usage").cloned().unwrap_or(Value::Null),
+    }))
+    .into_response())
+}
+
+// ----------------------------- accounts (website login) -----------------------------
+
+#[derive(Deserialize, Debug)]
+pub struct RegisterRequest {
+    #[serde(default)]
+    name: String,
+    email: String,
+    password: String,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct LoginRequest {
+    email: String,
+    password: String,
+}
+
+fn auth_error(err: AuthError) -> Response {
+    let status = StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    error_json(status, err.code(), err.message())
+}
+
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(COOKIE)?.to_str().ok()?;
+    raw.split(';').find_map(|part| {
+        let (name, value) = part.trim().split_once('=')?;
+        if name.trim() == SESSION_COOKIE {
+            Some(value.trim().to_string())
+        } else {
+            None
+        }
+    })
+}
+
+/// `Authorization: Bearer <session token>`. The Windows and Android apps use this instead of
+/// the cookie, because a WebView origin (`tauri.localhost`) is a different site from a
+/// Keystone server, where browsers never send a SameSite=Lax cookie.
+fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(AUTHORIZATION)?.to_str().ok()?.trim();
+    let (scheme, value) = raw.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = value.trim();
+    if token.is_empty() || token.len() > 256 {
+        return None;
+    }
+    Some(token.to_string())
+}
+
+/// The session token from the cookie (website) or from the Authorization header (app shells).
+fn session_token(headers: &HeaderMap) -> Option<String> {
+    cookie_token(headers).or_else(|| bearer_token(headers))
+}
+
+/// App shells ask for the session token in the JSON reply (`x-keystone-token: 1`) so they can
+/// keep it in their own storage. The website never asks, so its token stays in the HttpOnly cookie.
+fn wants_session_token(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-keystone-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false)
+}
+
+fn session_cookie(token: &str, headers: &HeaderMap) -> String {
+    let https = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("https"))
+        .unwrap_or(false);
+    let secure = if https { "; Secure" } else { "" };
+    format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{secure}", 365 * 24 * 60 * 60)
+}
+
+fn clear_cookie(headers: &HeaderMap) -> String {
+    let https = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.eq_ignore_ascii_case("https"))
+        .unwrap_or(false);
+    format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{}", if https { "; Secure" } else { "" })
+}
+
+fn auth_payload(state: &AppState, account: &Account) -> Value {
+    let role = effective_role(state, account);
+    let permissions: Vec<String> = if role == "owner" { vec!["*".to_string()] } else { account.permissions.clone() };
+    json!({
+        "authenticated": true,
+        "user": {
+            "id": account.id,
+            "name": account.name,
+            "email": account.email,
+            "username": account.username,
+            "role": role,
+            "tags": account.tags,
+        },
+        "code": account.code,
+        "workspace": account.workspace,
+        "settings": { "cloud_sync": account.cloud_sync },
+        "is_admin": role != "user",
+        "is_owner": role == "owner",
+        "role": role,
+        "tags": account.tags,
+        "permissions": permissions,
+        "restored_from_delete": account.restored_from_delete,
+        "delete_grace_days": crate::db::DELETE_GRACE_DAYS,
+    })
+}
+
+fn with_session_cookie(payload: Value, token: &str, headers: &HeaderMap) -> Response {
+    let mut response = Json(payload).into_response();
+    if let Ok(value) = session_cookie(token, headers).parse() {
+        response.headers_mut().insert(SET_COOKIE, value);
+    }
+    response
+}
+
+/// Reply to register/login: the session cookie always, plus the raw token when an app asks.
+fn session_reply(state: &AppState, account: &Account, token: &str, headers: &HeaderMap) -> Response {
+    let payload = if wants_session_token(headers) {
+        let mut payload = auth_payload(state, account);
+        payload["token"] = json!(token);
+        payload
+    } else {
+        auth_payload(state, account)
+    };
+    with_session_cookie(payload, token, headers)
+}
+
+/// Create an account and sign it in. Each account owns a workspace with its own sync code.
+pub async fn register(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<RegisterRequest>,
+) -> Response {
+    let account = match state.db.register(&req.name, &req.email, &req.password) {
+        Ok(a) => a,
+        Err(e) => return auth_error(e),
+    };
+    match state.db.create_session(&account.id) {
+        Ok(token) => session_reply(&state, &account, &token, &headers),
+        Err(e) => auth_error(e),
+    }
+}
+
+/// Sign in with email and password. Sets an HttpOnly session cookie.
+pub async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> Response {
+    let account = match state.db.login(&req.email, &req.password) {
+        Ok(a) => a,
+        Err(e) => return auth_error(e),
+    };
+    match state.db.create_session(&account.id) {
+        Ok(token) => session_reply(&state, &account, &token, &headers),
+        Err(e) => auth_error(e),
+    }
+}
+
+/// End the session and clear the cookie.
+pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Some(token) = session_token(&headers) {
+        let _ = state.db.delete_session(&token);
+    }
+    let mut response = Json(json!({ "ok": true })).into_response();
+    if let Ok(value) = clear_cookie(&headers).parse() {
+        response.headers_mut().insert(SET_COOKIE, value);
+    }
+    response
+}
+
+/// Who is signed in on this browser? The web app calls this on start-up.
+pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(token) = session_token(&headers) else {
+        return Json(json!({ "authenticated": false })).into_response();
+    };
+    match state.db.account_for_session(&token) {
+        Ok(Some(account)) => Json(auth_payload(&state, &account)).into_response(),
+        Ok(None) => Json(json!({ "authenticated": false })).into_response(),
+        Err(e) => auth_error(e),
+    }
+}
+
+fn require_account(state: &AppState, headers: &HeaderMap) -> Result<Account, Response> {
+    let Some(token) = session_token(headers) else {
+        return Err(error_json(StatusCode::UNAUTHORIZED, "unauthorized", "Sign in to your account first."));
+    };
+    match state.db.account_for_session(&token) {
+        Ok(Some(account)) => Ok(account),
+        Ok(None) => Err(error_json(StatusCode::UNAUTHORIZED, "unauthorized", "Your session has ended. Sign in again.")),
+        Err(e) => Err(auth_error(e)),
+    }
+}
+
+#[derive(Deserialize, Debug)]
+pub struct SyncSettingsRequest {
+    cloud_sync: bool,
+}
+
+/// Turn server storage on or off for the signed-in account. Turning it off deletes the server
+/// copy of the work; the data on each device stays. Turning it on again accepts a fresh upload.
+pub async fn account_sync_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<SyncSettingsRequest>,
+) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(response) => return response,
+    };
+    match state.db.set_cloud_sync(&account, req.cloud_sync) {
+        Ok(purged) => {
+            if !req.cloud_sync {
+                // Drop the cached copy too, so no request can read the old log from memory.
+                let mut store = state.store.lock().await;
+                store.logs.remove(&account.workspace);
+                store.loaded.remove(&account.workspace);
+            }
+            Json(json!({
+                "ok": true,
+                "settings": { "cloud_sync": req.cloud_sync },
+                "purged": purged,
+            }))
+            .into_response()
+        }
+        Err(e) => auth_error(e),
+    }
+}
+
+#[derive(Deserialize, Debug)]
+pub struct AccountRestoreRequest {
+    #[serde(default)]
+    format: String,
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    records: Vec<SyncRecord>,
+}
+
+/// Replace the signed-in account's server copy with a backup file's records.
+/// The app sends the same records it has restored on the device, so both sides match again.
+pub async fn account_restore(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<AccountRestoreRequest>,
+) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(response) => return response,
+    };
+    if req.format != "keystone-account-backup" || req.version != 1 {
+        return error_json(StatusCode::BAD_REQUEST, "invalid_backup", "That file is not a Keystone account backup.");
+    }
+    if req.records.len() > MAX_SYNC_RECORDS {
+        return error_json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_many_records",
+            format!("A backup can carry at most {MAX_SYNC_RECORDS} records."),
+        );
+    }
+    let mut log = WorkspaceLog::default();
+    for rec in req.records {
+        if !valid_record(&rec) {
+            return error_json(StatusCode::BAD_REQUEST, "invalid_record", "The backup has a record with an invalid key or id.");
+        }
+        log.cursor = log.cursor.saturating_add(1);
+        let seq = log.cursor;
+        log.records.insert(rec.key.clone(), StoredRecord { seq, record: rec });
+    }
+    let mut store = state.store.lock().await;
+    if let Err(message) = persist_log(&state, &account.workspace, &log) {
+        return error_json(StatusCode::INTERNAL_SERVER_ERROR, "persist_failed", message);
+    }
+    if let Err(e) = state.db.set_cloud_sync(&account, true) {
+        return auth_error(e);
+    }
+    store.logs.insert(account.workspace.clone(), log.clone());
+    store.loaded.insert(account.workspace.clone());
+    Json(json!({
+        "ok": true,
+        "cursor": log.cursor,
+        "restored": log.records.len(),
+        "settings": { "cloud_sync": true },
+    }))
+    .into_response()
+}
+
+// ----------------------------- downloads -----------------------------
+
+fn download_kind(name: &str) -> &'static str {
+    let lower = name.to_lowercase();
+    if lower.ends_with(".apk") {
+        "android"
+    } else if lower.ends_with(".exe") || lower.ends_with(".msi") {
+        "windows"
+    } else {
+        "other"
+    }
+}
+
+fn parse_time_ms(value: &str) -> u64 {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .and_then(|t| u64::try_from(t.timestamp_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Turn the assets of a GitHub release into download items.
+/// The Android APK comes before Windows builds, and the installer comes before a portable build.
+fn github_release_items(release: &Value) -> Vec<Value> {
+    let updated = release
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .map(parse_time_ms)
+        .unwrap_or(0);
+    let version = release
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(|v| v.trim_start_matches('v').to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| keystone_core::VERSION.to_string());
+    let mut items: Vec<Value> = Vec::new();
+    if let Some(assets) = release.get("assets").and_then(|v| v.as_array()) {
+        for asset in assets {
+            let Some(name) = asset.get("name").and_then(|v| v.as_str()) else { continue };
+            let kind = download_kind(name);
+            if kind == "other" || name.ends_with(".sig") || name.ends_with(".idsig") {
+                continue;
+            }
+            let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) else { continue };
+            let built = asset
+                .get("updated_at")
+                .and_then(|v| v.as_str())
+                .map(parse_time_ms)
+                .unwrap_or(updated);
+            items.push(json!({
+                "kind": kind,
+                "name": name,
+                "url": url,
+                "size": asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+                "updated": updated,
+                "built": built,
+                "version": version.clone(),
+                "source": "github",
+            }));
+        }
+    }
+    items.sort_by_key(|item| {
+        let kind_rank = if item["kind"].as_str() == Some("android") { 0 } else { 1 };
+        let name = item["name"].as_str().unwrap_or("").to_lowercase();
+        let installer_rank = if name.contains("setup") || name.contains("installer") || name.ends_with(".msi") { 0 } else { 1 };
+        (kind_rank, installer_rank)
+    });
+    items
+}
+
+/// Ask GitHub for the latest published release of `repo`. Returns `None` when offline or unpublished.
+async fn fetch_github_latest_release(state: &AppState) -> Option<Value> {
+    let url = format!("https://api.github.com/repos/{}/releases/latest", state.github_repo);
+    let token = std::env::var("KEYSTONE_GITHUB_TOKEN").unwrap_or_default();
+    let mut request = state
+        .http
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .timeout(Duration::from_secs(4));
+    if !token.trim().is_empty() {
+        request = request.bearer_auth(token.trim());
+    }
+    let response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response.json::<Value>().await.ok()
+}
+
+/// Cached latest release: fresh for 2 minutes, and failed lookups are retried after 1 minute.
+/// The short cache makes a new GitHub release show on the website quickly while keeping
+/// page visits below GitHub's unauthenticated API rate limit.
+async fn github_latest_release(state: &AppState) -> Option<Value> {
+    const TTL: Duration = Duration::from_secs(120);
+    const RETRY: Duration = Duration::from_secs(60);
+    {
+        let cache = state.github_cache.lock().await;
+        if let Some((at, cached)) = cache.as_ref() {
+            let max_age = if cached.is_some() { TTL } else { RETRY };
+            if at.elapsed() < max_age {
+                return cached.clone();
+            }
+        }
+    }
+    let fetched = fetch_github_latest_release(state).await;
+    *state.github_cache.lock().await = Some((Instant::now(), fetched.clone()));
+    fetched
+}
+
+/// File modification time in milliseconds since the Unix epoch.
+fn file_updated_ms(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Website download list: use the latest GitHub release asset for every platform the
+/// release has (its link downloads straight from GitHub), and local files in the
+/// downloads folder only for platforms the release is missing or when GitHub cannot
+/// be reached. Android items sort first.
+fn merge_download_items(local: Vec<Value>, remote: Vec<Value>) -> Vec<Value> {
+    let remote_kinds: Vec<String> = remote.iter().filter_map(|item| item["kind"].as_str().map(str::to_string)).collect();
+    let mut items = remote;
+    for item in local {
+        let kind = item["kind"].as_str().unwrap_or("other");
+        if !remote_kinds.iter().any(|k| k == kind) {
+            items.push(item);
+        }
+    }
+    items.sort_by_key(|item| match item["kind"].as_str() {
+        Some("android") => 0,
+        Some("windows") => 1,
+        _ => 2,
+    });
+    items
+}
+
+/// List app downloads for the website: the newest GitHub release first, so the site
+/// always offers the newest published build and downloads straight from GitHub. Local
+/// builds in the downloads folder are only a fallback when GitHub has no build or is
+/// offline. Android items sort first.
+pub async fn downloads(State(state): State<AppState>) -> Json<Value> {
+    let mut local: Vec<Value> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&state.downloads_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name.ends_with(".sig") || name.ends_with(".idsig") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let updated = file_updated_ms(&meta);
+            local.push(json!({
+                "kind": download_kind(&name),
+                "name": name,
+                "url": format!("/downloads/{}", name.replace(' ', "%20")),
+                "size": meta.len(),
+                "updated": updated,
+                "built": updated,
+                "version": filename_version(&name).unwrap_or_else(|| keystone_core::VERSION.to_string()),
+            }));
+        }
+    }
+    local.sort_by(|a, b| b["updated"].as_u64().cmp(&a["updated"].as_u64()));
+
+    let mut remote: Vec<Value> = Vec::new();
+    if !state.github_repo.is_empty() {
+        if let Some(release) = github_latest_release(&state).await {
+            remote = github_release_items(&release);
+        }
+    }
+    let items = merge_download_items(local, remote);
+
+    let releases_url = match std::env::var("KEYSTONE_RELEASES_URL") {
+        Ok(url) if !url.trim().is_empty() => url,
+        _ if !state.github_repo.is_empty() => format!("https://github.com/{}/releases", state.github_repo),
+        _ => String::new(),
+    };
+    Json(json!({
+        "items": items,
+        "releasesUrl": releases_url,
+        "version": keystone_core::VERSION,
+    }))
+}
+
+fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
+    let clean = value.trim().trim_start_matches('v');
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch: String = parts.next()?.chars().take_while(|c| c.is_ascii_digit()).collect();
+    Some((major, minor, patch.parse().ok()?))
+}
+
+/// Version written in a download file name, for example `Keystone-0.1.26-android.apk`.
+fn filename_version(name: &str) -> Option<String> {
+    name.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .find_map(|part| parse_version(part).map(|_| part.trim_start_matches('v').to_string()))
+}
+
+fn version_is_newer(latest: &str, current: &str) -> bool {
+    match (parse_version(latest), parse_version(current)) {
+        (Some(l), Some(c)) => l > c,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+fn bytes_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn file_sha256(path: &FsPath) -> String {
+    match std::fs::read(path) {
+        Ok(bytes) => bytes_sha256(&bytes),
+        Err(_) => String::new(),
+    }
+}
+
+/// Newest Android app build offered to the website and the in-app updater.
+struct AndroidBuild {
+    version: String,
+    file: String,
+    url: String,
+    size: u64,
+    updated: u64,
+    sha256: String,
+}
+
+/// Newest APK copied into the downloads folder by the Android build (reads `.android-release.json`).
+fn local_android_build(state: &AppState) -> Option<AndroidBuild> {
+    let meta_path = state.downloads_dir.join(".android-release.json");
+    if let Ok(text) = std::fs::read_to_string(&meta_path) {
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            let version = value.get("version").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let file = value.get("file").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if !version.is_empty() && safe_download_name(&file) {
+                let path = state.downloads_dir.join(&file);
+                if let Ok(meta) = std::fs::metadata(&path) {
+                    if meta.is_file() {
+                        let listed = value.get("sha256").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                        let sha256 = if listed.is_empty() { file_sha256(&path) } else { listed };
+                        return Some(AndroidBuild {
+                            version,
+                            url: format!("/downloads/{}", file.replace(' ', "%20")),
+                            file,
+                            size: meta.len(),
+                            updated: file_updated_ms(&meta),
+                            sha256,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    // Fallback for hand-copied APKs: pick the highest version, then the newest file.
+    let mut best: Option<AndroidBuild> = None;
+    if let Ok(entries) = std::fs::read_dir(&state.downloads_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || !name.to_lowercase().ends_with(".apk") {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            // An APK with no version in its name (for example a hand-copied Keystone-android.apk)
+            // gets version 0.0.0, so it never beats a real local build or GitHub release.
+            let version = name
+                .split(['-', '_'])
+                .find_map(|part| parse_version(part).map(|_| part.trim_start_matches('v').to_string()))
+                .unwrap_or_else(|| "0.0.0".to_string());
+            let candidate = AndroidBuild {
+                version,
+                url: format!("/downloads/{}", name.replace(' ', "%20")),
+                file: name.clone(),
+                size: meta.len(),
+                updated: file_updated_ms(&meta),
+                sha256: file_sha256(&entry.path()),
+            };
+            let replace = match &best {
+                None => true,
+                Some(b) => version_is_newer(&candidate.version, &b.version)
+                    || (candidate.version == b.version && candidate.updated > b.updated),
+            };
+            if replace {
+                best = Some(candidate);
+            }
+        }
+    }
+    best
+}
+
+/// Pick the newer of the local build and the GitHub release build (local wins a tie).
+fn newer_android(local: Option<AndroidBuild>, remote: Option<AndroidBuild>) -> Option<AndroidBuild> {
+    match (local, remote) {
+        (Some(local), Some(remote)) => {
+            if version_is_newer(&remote.version, &local.version) {
+                Some(remote)
+            } else {
+                Some(local)
+            }
+        }
+        (Some(local), None) => Some(local),
+        (None, Some(remote)) => Some(remote),
+        (None, None) => None,
+    }
+}
+
+/// The APK attached to the latest GitHub release, served through this server.
+async fn github_android_build(state: &AppState) -> Option<AndroidBuild> {
+    if state.github_repo.is_empty() {
+        return None;
+    }
+    let release = github_latest_release(state).await?;
+    let version = release
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim_start_matches('v')
+        .to_string();
+    if version.is_empty() {
+        return None;
+    }
+    let updated = release.get("published_at").and_then(|v| v.as_str()).map(parse_time_ms).unwrap_or(0);
+    let assets = release.get("assets").and_then(|v| v.as_array())?;
+    for asset in assets {
+        let Some(name) = asset.get("name").and_then(|v| v.as_str()) else { continue };
+        if !name.to_lowercase().ends_with(".apk") {
+            continue;
+        }
+        let sha256 = asset
+            .get("digest")
+            .and_then(|v| v.as_str())
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .unwrap_or("")
+            .to_string();
+        return Some(AndroidBuild {
+            version,
+            url: format!("/downloads/github/{}", name.replace(' ', "%20")),
+            file: name.to_string(),
+            size: asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+            updated,
+            sha256,
+        });
+    }
+    None
+}
+
+/// Newest Android build for the website and the in-app updater: the local build or the
+/// latest GitHub release, whichever version is newer.
+async fn latest_android_build(state: &AppState) -> Option<AndroidBuild> {
+    let local = local_android_build(state);
+    let remote = github_android_build(state).await;
+    newer_android(local, remote)
+}
+
+/// `GET /api/app/update?platform=android&version=0.1.9`: newest app build for the in-app updater.
+pub async fn app_update(Query(params): Query<HashMap<String, String>>, State(state): State<AppState>) -> Json<Value> {
+    let platform = params.get("platform").map(|p| p.to_lowercase()).unwrap_or_else(|| "android".to_string());
+    let current = params.get("version").cloned().unwrap_or_default();
+    let build = if platform == "android" { latest_android_build(&state).await } else { None };
+    if let Some(build) = build {
+        let available = current.trim().is_empty() || version_is_newer(&build.version, &current);
+        Json(json!({
+            "ok": true,
+            "platform": platform,
+            "latest_version": build.version,
+            "current_version": current,
+            "available": available,
+            "file": build.file,
+            "url": format!("{}?v={}", build.url, build.version),
+            "size": build.size,
+            "updated": build.updated,
+            "sha256": build.sha256,
+        }))
+    } else {
+        Json(json!({
+            "ok": false,
+            "platform": platform,
+            "latest_version": Value::Null,
+            "current_version": current,
+            "available": false,
+            "message": "No app build is available on this server yet.",
+        }))
+    }
+}
+
+fn safe_download_name(file: &str) -> bool {
+    !(file.is_empty()
+        || file.contains('/')
+        || file.contains('\\')
+        || file.contains("..")
+        || file.starts_with('.'))
+}
+
+/// Send a downloadable file with the right headers.
+fn download_response(file: &str, bytes: Vec<u8>) -> Response {
+    let lower = file.to_lowercase();
+    let content_type = if lower.ends_with(".apk") {
+        "application/vnd.android.package-archive"
+    } else {
+        "application/octet-stream"
+    };
+    let mut response = Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, content_type)
+        .header(CONTENT_DISPOSITION, format!("attachment; filename=\"{}\"", file.replace('"', "")))
+        .header(CACHE_CONTROL, "no-cache")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", "Could not send the file."));
+    response.headers_mut().insert("x-content-type-options", "nosniff".parse().unwrap());
+    response
+}
+
+/// Serve one file from the downloads folder with the right content type.
+pub async fn download_file(Path(file): Path<String>, State(state): State<AppState>) -> Response {
+    if !safe_download_name(&file) {
+        return error_json(StatusCode::BAD_REQUEST, "invalid_file", "That download name is not allowed.");
+    }
+    let path = state.downloads_dir.join(&file);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return error_json(StatusCode::NOT_FOUND, "not_found", "That download is not available. Build the app first.");
+    };
+    download_response(&file, bytes)
+}
+
+/// Serve an asset from the latest GitHub release through this server, so a phone only
+/// has to reach Keystone. The file is cached in the downloads folder after the first request.
+pub async fn download_github(Path(file): Path<String>, State(state): State<AppState>) -> Response {
+    if !safe_download_name(&file) {
+        return error_json(StatusCode::BAD_REQUEST, "invalid_file", "That download name is not allowed.");
+    }
+    if state.github_repo.is_empty() {
+        return error_json(StatusCode::NOT_FOUND, "not_found", "This server has no GitHub release source set.");
+    }
+    let Some(release) = github_latest_release(&state).await else {
+        return error_json(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "The latest release could not be found. Try again in a minute, or use the GitHub Releases page.",
+        );
+    };
+    let asset = release
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .and_then(|assets| assets.iter().find(|a| a.get("name").and_then(|v| v.as_str()) == Some(file.as_str())));
+    let Some(asset) = asset else {
+        return error_json(StatusCode::NOT_FOUND, "not_found", "That file is not part of the latest release.");
+    };
+    let Some(remote_url) = asset.get("browser_download_url").and_then(|v| v.as_str()) else {
+        return error_json(StatusCode::NOT_FOUND, "not_found", "That file has no download link.");
+    };
+    let expected_size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+    // Key the cache by the asset's sha256 digest (or GitHub asset id) so a new release
+    // that has the same file size never gets an old cached build.
+    let expected_sha = asset
+        .get("digest")
+        .and_then(|v| v.as_str())
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .map(|d| d.trim().to_lowercase())
+        .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()));
+    let cache_key = expected_sha
+        .clone()
+        .or_else(|| asset.get("id").and_then(|v| v.as_u64()).map(|id| format!("asset-{id}")))
+        .unwrap_or_default();
+    // Keep proxy cache files in a hidden subfolder so the downloads folder only
+    // holds real local builds and the website never lists stale GitHub copies.
+    let cache_dir = state.downloads_dir.join(".github-cache");
+    let local = (!cache_key.is_empty()).then(|| cache_dir.join(format!("{cache_key}-{file}")));
+    if let (Some(local), true) = (&local, expected_size > 0) {
+        if let Ok(meta) = std::fs::metadata(local) {
+            if meta.is_file() && meta.len() == expected_size {
+                if let Ok(bytes) = std::fs::read(local) {
+                    let digest_ok = expected_sha.as_deref().map_or(true, |sha| bytes_sha256(&bytes) == sha);
+                    if digest_ok {
+                        return download_response(&file, bytes);
+                    }
+                }
+            }
+        }
+    }
+    let fetched = state.http.get(remote_url).timeout(Duration::from_secs(240)).send().await;
+    let Ok(response) = fetched else {
+        return error_json(
+            StatusCode::BAD_GATEWAY,
+            "download_failed",
+            "The download could not be fetched. Try again, or open the GitHub Releases page on a device with internet.",
+        );
+    };
+    if !response.status().is_success() {
+        return error_json(StatusCode::BAD_GATEWAY, "download_failed", "GitHub did not send the file. Try again in a minute.");
+    }
+    let Ok(bytes) = response.bytes().await else {
+        return error_json(StatusCode::BAD_GATEWAY, "download_failed", "The download was interrupted. Try again.");
+    };
+    if let Some(local) = &local {
+        let _ = std::fs::create_dir_all(&cache_dir);
+        let tmp = cache_dir.join(format!(".{cache_key}.{file}.part"));
+        if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, local).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        // Drop the old size-only cache copy so it cannot confuse later builds.
+        let _ = std::fs::remove_file(cache_dir.join(&file));
+    }
+    download_response(&file, bytes.to_vec())
+}
+
+// ----------------------------- admin server update -----------------------------
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn admin_authorized(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    if !admin_update_enabled(state) {
+        return Err(error_json(
+            StatusCode::FORBIDDEN,
+            "admin_update_disabled",
+            "Server updates from Settings are off. Add KEYSTONE_ADMIN_EMAIL or KEYSTONE_ADMIN_TOKEN to .env on the server and restart it.",
+        ));
+    }
+    // The server admin account can update without typing a token: cookie on the website,
+    // Bearer token in the Windows and Android apps.
+    if let Some(token) = session_token(headers) {
+        if let Ok(Some(account)) = state.db.account_for_session(&token) {
+            if can_admin(state, &account) {
+                return Ok(());
+            }
+        }
+    }
+    let given = headers.get("x-keystone-admin").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    if !state.admin_token.is_empty() && constant_time_eq(given.as_bytes(), state.admin_token.as_bytes()) {
+        return Ok(());
+    }
+    Err(error_json(StatusCode::UNAUTHORIZED, "admin_unauthorized", "Sign in as the server admin or enter the admin token."))
+}
+
+fn update_in_progress(state: &AppState) -> bool {
+    // If an update script exits before it stops the server (for example a failed
+    // git fetch), allow a new update after five minutes.
+    match state.updating_since.lock() {
+        Ok(mut guard) => match *guard {
+            Some(started) if started.elapsed() < Duration::from_secs(300) => true,
+            Some(_) => {
+                *guard = None;
+                false
+            }
+            None => false,
+        },
+        Err(_) => false,
+    }
+}
+
+fn git(dir: &FsPath, args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| format!("git could not start: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() { "git failed".to_string() } else { err })
+    }
+}
+
+/// The remote and the upstream ref (`origin/main`) of the current branch.
+fn git_upstream(dir: &FsPath) -> Result<(String, String), String> {
+    let branch = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let remote = git(dir, &["config", &format!("branch.{branch}.remote")]).unwrap_or_else(|_| "origin".into());
+    let merge = git(dir, &["config", &format!("branch.{branch}.merge")]).unwrap_or_else(|_| format!("refs/heads/{branch}"));
+    let branch_name = merge.strip_prefix("refs/heads/").unwrap_or(&merge).to_string();
+    Ok((remote.clone(), format!("{remote}/{branch_name}")))
+}
+
+/// Read `[workspace.package] version` from a Cargo.toml text.
+fn workspace_version_from_toml(text: &str) -> Option<String> {
+    let mut in_section = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_section = trimmed == "[workspace.package]";
+            continue;
+        }
+        if in_section {
+            if let Some(rest) = trimmed.strip_prefix("version") {
+                if let Some(rest) = rest.trim_start().strip_prefix('=') {
+                    let value = rest.trim().trim_matches('"');
+                    if !value.is_empty() {
+                        return Some(value.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn update_log_tail(data_dir: &FsPath) -> String {
+    let Ok(text) = std::fs::read_to_string(data_dir.join("update.log")) else { return String::new(); };
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(25);
+    let mut out = lines[start..].join("\n");
+    let count = out.chars().count();
+    if count > 4000 {
+        out = out.chars().skip(count - 4000).collect();
+    }
+    out
+}
+
+/// Compare the server checkout with its GitHub branch (runs git; call from a blocking task).
+fn admin_repo_status(state: &AppState) -> Value {
+    let dir = &state.app_dir;
+    let mut reply = json!({
+        "configured": admin_update_enabled(state),
+        "updating": update_in_progress(state),
+        "version": keystone_core::VERSION,
+        "can_update": false,
+        "update_available": false,
+        "dirty": false,
+        "branch": "",
+        "commit": "",
+        "remote": "",
+        "latest_commit": "",
+        "latest_version": "",
+        "message": "",
+        "log_tail": update_log_tail(&state.data_dir),
+        "checked_at": chrono::Utc::now().to_rfc3339(),
+    });
+    if !dir.join(".git").exists() {
+        reply["message"] = json!("The server folder is not a git checkout. Run the server from a clone of the GitHub repository to update from Settings.");
+        return reply;
+    }
+    let branch = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
+    reply["branch"] = json!(branch);
+    let commit = git(dir, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
+    reply["commit"] = json!(commit);
+    let dirty = git(dir, &["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.is_empty()).unwrap_or(false);
+    reply["dirty"] = json!(dirty);
+    let Ok((remote, upstream)) = git_upstream(dir) else {
+        reply["message"] = json!("The server folder has no git branch to update.");
+        return reply;
+    };
+    reply["remote"] = json!(remote);
+    let fetch_error = git(dir, &["fetch", "--quiet", "--prune", &remote]).err();
+    let latest_commit = git(dir, &["rev-parse", "--short", &upstream]).unwrap_or_default();
+    let head_full = git(dir, &["rev-parse", "HEAD"]).unwrap_or_default();
+    let upstream_full = git(dir, &["rev-parse", &upstream]).unwrap_or_default();
+    let latest_version = git(dir, &["show", &format!("{upstream}:Cargo.toml")])
+        .ok()
+        .and_then(|text| workspace_version_from_toml(&text))
+        .unwrap_or_default();
+    let available = !head_full.is_empty() && !upstream_full.is_empty() && head_full != upstream_full;
+    reply["latest_commit"] = json!(latest_commit);
+    reply["latest_version"] = json!(latest_version);
+    reply["update_available"] = json!(available);
+    reply["can_update"] = json!(true);
+    if let Some(err) = fetch_error {
+        let short: String = err.lines().last().unwrap_or("").chars().take(200).collect();
+        reply["message"] = json!(if available {
+            "Could not reach GitHub. Showing the last known state.".to_string()
+        } else {
+            format!("Could not check GitHub: {short}")
+        });
+    } else if dirty {
+        reply["message"] = json!("The server folder has local changes. Clean it before updating.");
+    }
+    reply
+}
+
+/// Status for the admin update card: current version, newest GitHub version and update log.
+pub async fn admin_update_status(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = admin_authorized(&state, &headers) {
+        return response;
+    }
+    match tokio::task::spawn_blocking(move || admin_repo_status(&state)).await {
+        Ok(status) => Json(status).into_response(),
+        Err(_) => error_json(StatusCode::INTERNAL_SERVER_ERROR, "update_check_failed", "Could not check the server folder for updates."),
+    }
+}
+
+/// Locate Git Bash on Windows (the update script needs bash). `KEYSTONE_BASH` overrides it.
+#[cfg(windows)]
+fn find_bash() -> String {
+    if let Ok(custom) = std::env::var("KEYSTONE_BASH") {
+        let custom = custom.trim();
+        if !custom.is_empty() && std::path::Path::new(custom).is_file() {
+            return custom.to_string();
+        }
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Ok(base) = std::env::var(var) {
+            candidates.push(PathBuf::from(&base).join("Git").join("bin").join("bash.exe"));
+            candidates.push(PathBuf::from(&base).join("Programs").join("Git").join("bin").join("bash.exe"));
+        }
+    }
+    for candidate in candidates {
+        if candidate.is_file() {
+            return candidate.to_string_lossy().to_string();
+        }
+    }
+    "bash".to_string()
+}
+
+fn spawn_update_script(state: &AppState, log_path: &FsPath) -> Result<std::process::Child, String> {
+    use std::process::{Command, Stdio};
+    let log = std::fs::File::create(log_path).map_err(|e| format!("Could not create the update log: {e}"))?;
+    let log_err = log.try_clone().map_err(|e| format!("Could not create the update log: {e}"))?;
+    let pid = std::process::id().to_string();
+    #[cfg(windows)]
+    let bash = find_bash();
+    #[cfg(not(windows))]
+    let bash = "bash".to_string();
+    let mut cmd = Command::new(bash);
+    // Relative to the project folder (current_dir below), so Git Bash reads it cleanly on Windows.
+    cmd.arg("scripts/update.sh").args(["--from-server", "--old-pid", &pid]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.current_dir(&state.app_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err))
+        .env("KEYSTONE_SKIP_VERSION_BUMP", "1");
+    cmd.spawn().map_err(|e| format!("Could not start the update script: {e}"))
+}
+
+/// Pull the newest GitHub code, back up, rebuild and restart the server.
+/// The reply is sent first; the detached update script then stops this process.
+pub async fn admin_update_start(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = admin_authorized(&state, &headers) {
+        return response;
+    }
+    if update_in_progress(&state) {
+        return error_json(StatusCode::CONFLICT, "update_in_progress", "A server update is already running. Wait for the server to restart.");
+    }
+    let check = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || admin_repo_status(&state)
+    })
+    .await
+    .unwrap_or(Value::Null);
+    if check.get("can_update").and_then(|v| v.as_bool()) != Some(true) {
+        let message = check.get("message").and_then(|v| v.as_str()).unwrap_or("The server folder cannot update from GitHub.");
+        return error_json(StatusCode::CONFLICT, "cannot_update", message);
+    }
+    if check.get("dirty").and_then(|v| v.as_bool()) == Some(true) {
+        return error_json(StatusCode::CONFLICT, "dirty_checkout", "The server folder has local changes. Clean it on the server, then try again.");
+    }
+    if check.get("update_available").and_then(|v| v.as_bool()) != Some(true) {
+        return Json(json!({
+            "ok": true,
+            "started": false,
+            "up_to_date": true,
+            "message": "The server is already up to date with GitHub.",
+        }))
+        .into_response();
+    }
+    let script = state.app_dir.join("scripts").join("update.sh");
+    if !script.is_file() {
+        return error_json(StatusCode::CONFLICT, "update_script_missing", "The update script was not found in the server folder.");
+    }
+    let log_path = state.data_dir.join("update.log");
+    let _ = std::fs::create_dir_all(&state.data_dir);
+    if let Ok(mut guard) = state.updating_since.lock() {
+        *guard = Some(Instant::now());
+    }
+    let mut child = match spawn_update_script(&state, &log_path) {
+        Ok(child) => child,
+        Err(message) => {
+            if let Ok(mut guard) = state.updating_since.lock() {
+                *guard = None;
+            }
+            return error_json(StatusCode::INTERNAL_SERVER_ERROR, "update_start_failed", message);
+        }
+    };
+    // A good update script stops this server. If the script ends while this server is
+    // still running (for example git fetch failed), allow the admin to try again at once.
+    let flag = state.updating_since.clone();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+        if let Ok(mut guard) = flag.lock() {
+            *guard = None;
+        }
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "ok": true,
+            "started": true,
+            "message": "The server is starting the update. It pulls the newest code from GitHub, backs up the database, rebuilds and restarts. This page reloads when the new version is ready.",
+        })),
+    )
+        .into_response()
+}
+
+// ----------------------------- admin panel, accounts, backups, feedback -----------------------------
+
+#[derive(Deserialize)]
+pub struct DeleteAccountRequest {
+    password: String,
+}
+
+/// Delete the signed-in account. The account is signed out everywhere and kept for 3 days;
+/// signing in again during those days restores it and all its work.
+pub async fn account_delete(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<DeleteAccountRequest>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match state.db.check_password(&account.id, &req.password) {
+        Ok(true) => {}
+        Ok(false) => {
+            return error_json(
+                StatusCode::UNAUTHORIZED,
+                "bad_password",
+                "That password is not correct. The account was not deleted.",
+            )
+        }
+        Err(e) => return auth_error(e),
+    }
+    if let Err(e) = state.db.delete_account(&account.id) {
+        return auth_error(e);
+    }
+    let mut response = Json(json!({
+        "ok": true,
+        "restore_days": crate::db::DELETE_GRACE_DAYS,
+        "message": "Your account is deleted. Sign in again within 3 days to restore it and all your work.",
+    }))
+    .into_response();
+    if let Ok(value) = clear_cookie(&headers).parse() {
+        response.headers_mut().insert(SET_COOKIE, value);
+    }
+    response
+}
+
+#[derive(Deserialize)]
+pub struct FeedbackRequest {
+    #[serde(default)]
+    kind: String,
+    message: String,
+    #[serde(default)]
+    page: String,
+}
+
+/// Send feedback to the server owner. Works with or without an account.
+pub async fn feedback_submit(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<FeedbackRequest>) -> Response {
+    let account = session_token(&headers).and_then(|t| state.db.account_for_session(&t).ok().flatten());
+    match state.db.add_feedback(account.as_ref(), &req.kind, &req.message, &req.page) {
+        Ok(()) => Json(json!({ "ok": true, "message": "Thank you. Your feedback was sent." })).into_response(),
+        Err(e) => auth_error(e),
+    }
+}
+
+fn ai_public(cfg: &AiConfig) -> Value {
+    json!({
+        "configured": cfg.configured(),
+        "provider": cfg.provider_label(),
+        "base_url": cfg.base_url,
+        "model": cfg.model,
+        "timeout_seconds": cfg.timeout_seconds,
+        "key_set": !cfg.api_key.trim().is_empty(),
+    })
+}
+
+fn format_uptime(secs: u64) -> String {
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3_600;
+    let mins = (secs % 3_600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else {
+        format!("{mins}m {}s", secs % 60)
+    }
+}
+
+fn dir_size(path: &FsPath, depth: u32) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            if depth > 0 {
+                total += dir_size(&entry.path(), depth - 1);
+            }
+        } else {
+            total += meta.len();
+        }
+    }
+    total
+}
+
+fn backup_kind(name: &str) -> &'static str {
+    if name.starts_with("auto-") {
+        "auto"
+    } else if name.starts_with("pre-restore-") {
+        "pre-restore"
+    } else if name.starts_with("pre-update-") {
+        "pre-update"
+    } else if name.starts_with("manual-") {
+        "manual"
+    } else {
+        "other"
+    }
+}
+
+fn list_backup_files(data_dir: &FsPath) -> Vec<Value> {
+    let dir = data_dir.join("backups");
+    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut items: Vec<(u64, u64, String, &'static str)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else { continue };
+        if !name.ends_with(".db") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        items.push((modified, meta.len(), name.clone(), backup_kind(&name)));
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)));
+    items
+        .into_iter()
+        .map(|(modified, size, name, kind)| {
+            json!({ "name": name, "size_bytes": size, "modified_ms": modified, "kind": kind })
+        })
+        .collect()
+}
+
+fn backup_file_path(data_dir: &FsPath, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 160 || name.contains('/') || name.contains('\\') || name.contains("..") || !name.ends_with(".db") {
+        return Err("Enter a valid backup file name.".into());
+    }
+    let path = data_dir.join("backups").join(name);
+    if !path.is_file() {
+        return Err("That backup file does not exist.".into());
+    }
+    Ok(path)
+}
+
+fn spawn_restart_script(state: &AppState, log_path: &FsPath, restore: Option<&FsPath>) -> Result<std::process::Child, String> {
+    use std::process::{Command, Stdio};
+    let log = std::fs::File::create(log_path).map_err(|e| format!("Could not create the server log: {e}"))?;
+    let log_err = log.try_clone().map_err(|e| format!("Could not create the server log: {e}"))?;
+    let pid = std::process::id().to_string();
+    #[cfg(windows)]
+    let bash = find_bash();
+    #[cfg(not(windows))]
+    let bash = "bash".to_string();
+    let mut cmd = Command::new(bash);
+    cmd.arg("scripts/restart.sh").args(["--from-server", "--old-pid", &pid]);
+    if let Some(file) = restore {
+        let arg = file.to_string_lossy().replace('\\', "/");
+        cmd.arg("--restore").arg(arg);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.current_dir(&state.app_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err))
+        .env("KEYSTONE_SKIP_VERSION_BUMP", "1");
+    cmd.spawn().map_err(|e| format!("Could not start the restart script: {e}"))
+}
+
+fn admin_account_json(state: &AppState, a: &Account) -> Value {
+    let now = chrono::Utc::now().timestamp_millis();
+    let grace_ms = crate::db::DELETE_GRACE_DAYS * 24 * 60 * 60 * 1000;
+    let restore_hours_left = a.deleted_at.map(|at| (((grace_ms - (now - at)).max(0) as f64) / 3_600_000.0).ceil() as i64);
+    let role = effective_role(state, a);
+    let permissions: Vec<String> = if role == "owner" { vec!["*".to_string()] } else { a.permissions.clone() };
+    json!({
+        "id": a.id,
+        "name": a.name,
+        "email": a.email,
+        "username": a.username,
+        "role": role,
+        "tags": if role == "owner" && !a.tags.iter().any(|t| t.eq_ignore_ascii_case("owner")) {
+            let mut tags = vec!["Owner".to_string()];
+            tags.extend(a.tags.iter().cloned());
+            tags
+        } else { a.tags.clone() },
+        "permissions": permissions,
+        "cloud_sync": a.cloud_sync,
+        "created_at": a.created_at,
+        "deleted": a.deleted_at.is_some(),
+        "deleted_at": a.deleted_at,
+        "restore_hours_left": restore_hours_left,
+    })
+}
+
+fn accounts_reply(state: &AppState) -> Result<Json<Value>, Response> {
+    let list = state.db.list_accounts().map_err(auth_error)?;
+    let items: Vec<Value> = list.iter().map(|a| admin_account_json(state, a)).collect();
+    Ok(Json(json!({ "ok": true, "accounts": items, "permissions": crate::db::ADMIN_PERMISSIONS })))
+}
+
+fn backups_reply(state: &AppState) -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "backups": list_backup_files(&state.data_dir),
+        "restore_requires_restart": true,
+    }))
+}
+
+fn feedback_reply(state: &AppState) -> Result<Json<Value>, Response> {
+    let list = state.db.list_feedback().map_err(auth_error)?;
+    Ok(Json(json!({ "ok": true, "feedback": list })))
+}
+
+/// Server, database, AI, backup and update status for the admin overview.
+pub async fn admin_overview(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, None) {
+        return r;
+    }
+    let repo = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || admin_repo_status(&state)
+    })
+    .await
+    .unwrap_or(Value::Null);
+    let cfg = state.ai_config();
+    let (active, deleted, workspaces) = state.db.counts().unwrap_or((0, 0, 0));
+    let backups = list_backup_files(&state.data_dir);
+    let ai_ok = cfg.configured();
+    let db_ok = backup::db_path(&state.data_dir).is_file();
+    let web_ok = state.web_dir.join("index.html").is_file();
+    let repo_configured = repo.get("configured").and_then(|v| v.as_bool()).unwrap_or(false);
+    let repo_dirty = repo.get("dirty").and_then(|v| v.as_bool()).unwrap_or(false);
+    let repo_update = repo.get("update_available").and_then(|v| v.as_bool()).unwrap_or(false);
+    let uptime = state.started.elapsed().as_secs();
+    let uptime_text = format_uptime(uptime);
+    let repo_detail = if !repo_configured {
+        "Updates are turned off on this server.".to_string()
+    } else if repo_dirty {
+        "The server folder has local changes. Clean it before updating.".to_string()
+    } else if repo_update {
+        format!(
+            "Update available: v{} (running v{}).",
+            repo.get("latest_version").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("new"),
+            keystone_core::VERSION
+        )
+    } else {
+        format!("Up to date with GitHub (v{}).", keystone_core::VERSION)
+    };
+    let checks = json!([
+        {
+            "id": "server",
+            "name": "Keystone server",
+            "status": "ok",
+            "detail": format!("v{} · running for {uptime_text}", keystone_core::VERSION),
+        },
+        {
+            "id": "database",
+            "name": "Database",
+            "status": if db_ok { "ok" } else { "error" },
+            "detail": if db_ok {
+                format!("SQLite · {active} active account(s) · {workspaces} stored workspace(s) · {deleted} deleted waiting to be restored")
+            } else {
+                "The database file was not found.".to_string()
+            },
+        },
+        {
+            "id": "ai",
+            "name": "AI service",
+            "status": if ai_ok { "ok" } else { "off" },
+            "detail": if ai_ok {
+                format!("{} · {}", cfg.provider_label(), cfg.model)
+            } else {
+                "Not set up yet. Add a provider in the AI config tab.".to_string()
+            },
+        },
+        {
+            "id": "web",
+            "name": "Website and web app",
+            "status": if web_ok { "ok" } else { "warn" },
+            "detail": if web_ok { "The web app build is ready.".to_string() } else { "The web app is not built yet. Run the update or setup script on the server.".to_string() },
+        },
+        {
+            "id": "backups",
+            "name": "Backups",
+            "status": if backups.is_empty() { "warn" } else { "ok" },
+            "detail": format!("{} backup file(s) stored on the server.", backups.len()),
+        },
+        {
+            "id": "updates",
+            "name": "GitHub updates",
+            "status": if !repo_configured { "off" } else if repo_dirty || repo_update { "warn" } else { "ok" },
+            "detail": repo_detail,
+        },
+    ]);
+    Json(json!({
+        "ok": true,
+        "version": keystone_core::VERSION,
+        "uptime_seconds": uptime,
+        "time": chrono::Utc::now().to_rfc3339(),
+        "counts": {
+            "active_accounts": active,
+            "deleted_accounts": deleted,
+            "workspaces": workspaces,
+            "backups": backups.len(),
+        },
+        "data_size_bytes": dir_size(&state.data_dir, 3),
+        "ai": ai_public(&cfg),
+        "repo": repo,
+        "checks": checks,
+        "permissions": crate::db::ADMIN_PERMISSIONS,
+    }))
+    .into_response()
+}
+
+pub async fn admin_accounts_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("accounts")) {
+        return r;
+    }
+    match accounts_reply(&state) {
+        Ok(json) => json.into_response(),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AdminCreateAccountRequest {
+    #[serde(default)]
+    name: String,
+    email: String,
+    password: String,
+    #[serde(default)]
+    permissions: Option<Vec<String>>,
+}
+
+pub async fn admin_accounts_create(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminCreateAccountRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("accounts")) {
+        return r;
+    }
+    if let Err(e) = state.db.create_admin_account(&req.name, &req.email, &req.password, req.permissions.as_deref().unwrap_or(&[])) {
+        return auth_error(e);
+    }
+    match accounts_reply(&state) {
+        Ok(Json(mut value)) => {
+            value["message"] = json!("Admin account created. They can open the admin panel from Settings.");
+            Json(value).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AdminUpdateAccountRequest {
+    id: String,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    permissions: Option<Vec<String>>,
+    #[serde(default)]
+    role: Option<String>,
+}
+
+pub async fn admin_accounts_update(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminUpdateAccountRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("accounts")) {
+        return r;
+    }
+    if let Err(e) = state.db.update_account(&req.id, req.username.as_deref(), req.tags, req.permissions, req.role.as_deref()) {
+        return auth_error(e);
+    }
+    match accounts_reply(&state) {
+        Ok(Json(mut value)) => {
+            value["message"] = json!("Account saved.");
+            Json(value).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AdminAccountIdRequest {
+    id: String,
+}
+
+pub async fn admin_accounts_delete(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminAccountIdRequest>) -> Response {
+    let actor = match require_panel(&state, &headers, Some("accounts")) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let target = match state.db.account_by_id(&req.id) {
+        Ok(Some(a)) => a,
+        Ok(None) => return error_json(StatusCode::BAD_REQUEST, "account_missing", "That account no longer exists."),
+        Err(e) => return auth_error(e),
+    };
+    if effective_role(&state, &target) == "owner" {
+        return error_json(StatusCode::CONFLICT, "owner_protected", "The owner account cannot be deleted.");
+    }
+    if target.id == actor.id {
+        return error_json(StatusCode::CONFLICT, "self_delete", "Use Account → Delete account to delete your own account.");
+    }
+    if let Err(e) = state.db.delete_account_by_admin(&target.id) {
+        return auth_error(e);
+    }
+    match accounts_reply(&state) {
+        Ok(Json(mut value)) => {
+            value["message"] = json!("Account deleted. It is kept for 3 days and can be restored from this panel.");
+            Json(value).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+pub async fn admin_accounts_restore(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminAccountIdRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("accounts")) {
+        return r;
+    }
+    if let Err(e) = state.db.restore_account(&req.id) {
+        return auth_error(e);
+    }
+    match accounts_reply(&state) {
+        Ok(Json(mut value)) => {
+            value["message"] = json!("Account restored.");
+            Json(value).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+pub async fn admin_backups_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("backups")) {
+        return r;
+    }
+    backups_reply(&state).into_response()
+}
+
+pub async fn admin_backups_create(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("backups")) {
+        return r;
+    }
+    match backup::create_backup(&state.data_dir, "manual", None) {
+        Ok(path) => {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("backup").to_string();
+            let mut value = backups_reply(&state).0;
+            value["message"] = json!(format!("Backup created: {name}"));
+            Json(value).into_response()
+        }
+        Err(message) => error_json(StatusCode::INTERNAL_SERVER_ERROR, "backup_failed", message),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BackupNameRequest {
+    name: String,
+}
+
+pub async fn admin_backups_delete(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<BackupNameRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("backups")) {
+        return r;
+    }
+    let path = match backup_file_path(&state.data_dir, &req.name) {
+        Ok(p) => p,
+        Err(m) => return error_json(StatusCode::BAD_REQUEST, "backup_missing", m),
+    };
+    if let Err(e) = std::fs::remove_file(&path) {
+        return error_json(StatusCode::INTERNAL_SERVER_ERROR, "backup_delete_failed", format!("Could not delete the backup: {e}"));
+    }
+    let mut value = backups_reply(&state).0;
+    value["message"] = json!(format!("Backup deleted: {}", req.name.trim()));
+    Json(value).into_response()
+}
+
+pub async fn admin_backups_restore(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<BackupNameRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("backups")) {
+        return r;
+    }
+    if update_in_progress(&state) {
+        return error_json(StatusCode::CONFLICT, "busy", "A server update or restart is already running. Wait for the server to come back.");
+    }
+    let path = match backup_file_path(&state.data_dir, &req.name) {
+        Ok(p) => p,
+        Err(m) => return error_json(StatusCode::BAD_REQUEST, "backup_missing", m),
+    };
+    if let Err(message) = backup::validate_backup(&path) {
+        return error_json(StatusCode::BAD_REQUEST, "backup_invalid", message);
+    }
+    let script = state.app_dir.join("scripts").join("restart.sh");
+    if !script.is_file() {
+        return error_json(StatusCode::CONFLICT, "script_missing", "The server restart script was not found in the server folder. Run `npm run update` on the server instead.");
+    }
+    let log_path = state.data_dir.join("server-restart.log");
+    let _ = std::fs::create_dir_all(&state.data_dir);
+    if let Ok(mut guard) = state.updating_since.lock() {
+        *guard = Some(Instant::now());
+    }
+    let mut child = match spawn_restart_script(&state, &log_path, Some(&path)) {
+        Ok(child) => child,
+        Err(message) => {
+            if let Ok(mut guard) = state.updating_since.lock() {
+                *guard = None;
+            }
+            return error_json(StatusCode::INTERNAL_SERVER_ERROR, "restore_start_failed", message);
+        }
+    };
+    let flag = state.updating_since.clone();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+        if let Ok(mut guard) = flag.lock() {
+            *guard = None;
+        }
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "ok": true,
+            "started": true,
+            "message": format!("Restoring {} now. The server saves the current database first, puts the backup back and restarts. This page reloads when it is ready.", req.name.trim()),
+        })),
+    )
+        .into_response()
+}
+
+pub async fn admin_server_restart(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("server")) {
+        return r;
+    }
+    if update_in_progress(&state) {
+        return error_json(StatusCode::CONFLICT, "busy", "A server update or restart is already running. Wait for the server to come back.");
+    }
+    let script = state.app_dir.join("scripts").join("restart.sh");
+    if !script.is_file() {
+        return error_json(StatusCode::CONFLICT, "script_missing", "The server restart script was not found in the server folder. Run `npm run update` on the server instead.");
+    }
+    let log_path = state.data_dir.join("server-restart.log");
+    let _ = std::fs::create_dir_all(&state.data_dir);
+    if let Ok(mut guard) = state.updating_since.lock() {
+        *guard = Some(Instant::now());
+    }
+    let mut child = match spawn_restart_script(&state, &log_path, None) {
+        Ok(child) => child,
+        Err(message) => {
+            if let Ok(mut guard) = state.updating_since.lock() {
+                *guard = None;
+            }
+            return error_json(StatusCode::INTERNAL_SERVER_ERROR, "restart_start_failed", message);
+        }
+    };
+    let flag = state.updating_since.clone();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+        if let Ok(mut guard) = flag.lock() {
+            *guard = None;
+        }
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "ok": true,
+            "started": true,
+            "message": "The server is restarting. This page reloads when it is ready.",
+        })),
+    )
+        .into_response()
+}
+
+pub async fn admin_ai_config_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("ai")) {
+        return r;
+    }
+    let cfg = state.ai_config();
+    Json(json!({
+        "ok": true,
+        "ai": ai_public(&cfg),
+        "saved_to_file": state.ai_config_has_file(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct AdminAiConfigRequest {
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    base_url: String,
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    timeout_seconds: Option<u64>,
+}
+
+pub async fn admin_ai_config_set(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminAiConfigRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("ai")) {
+        return r;
+    }
+    let current = state.ai_config();
+    let api_key = if req.api_key.trim().is_empty() { current.api_key.clone() } else { req.api_key.trim().to_string() };
+    if api_key.trim().is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "api_key_required", "Enter the API key for the AI provider.");
+    }
+    let mut doc = json!({
+        "provider": req.provider.trim(),
+        "base_url": req.base_url.trim(),
+        "api_key": api_key,
+        "model": req.model.trim(),
+    });
+    if let Some(t) = req.timeout_seconds {
+        doc["timeout_seconds"] = json!(t);
+    }
+    let cfg = match AiConfig::from_json_str(&doc.to_string()) {
+        Ok(c) => c,
+        Err(message) => return error_json(StatusCode::BAD_REQUEST, "invalid_ai_config", message),
+    };
+    match state.save_ai_config(&cfg) {
+        Ok(saved_to_file) => {
+            let live = state.ai_config();
+            Json(json!({
+                "ok": true,
+                "saved_to_file": saved_to_file,
+                "ai": ai_public(&live),
+                "message": if saved_to_file {
+                    "AI settings saved. Every signed-in user gets AI straight away, with no restart."
+                } else {
+                    "AI settings saved for this run."
+                },
+            }))
+            .into_response()
+        }
+        Err(message) => error_json(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", message),
+    }
+}
+
+pub async fn admin_feedback_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("feedback")) {
+        return r;
+    }
+    match feedback_reply(&state) {
+        Ok(json) => json.into_response(),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AdminFeedbackStatusRequest {
+    id: String,
+    status: String,
+}
+
+pub async fn admin_feedback_status(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminFeedbackStatusRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("feedback")) {
+        return r;
+    }
+    match state.db.set_feedback_status(&req.id, &req.status) {
+        Ok(true) => match feedback_reply(&state) {
+            Ok(Json(mut value)) => {
+                value["message"] = json!("Feedback updated.");
+                Json(value).into_response()
+            }
+            Err(r) => r,
+        },
+        Ok(false) => error_json(StatusCode::NOT_FOUND, "feedback_missing", "That feedback no longer exists."),
+        Err(e) => auth_error(e),
+    }
+}
+
+pub async fn admin_feedback_delete(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminAccountIdRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, Some("feedback")) {
+        return r;
+    }
+    match state.db.delete_feedback(&req.id) {
+        Ok(true) => match feedback_reply(&state) {
+            Ok(Json(mut value)) => {
+                value["message"] = json!("Feedback deleted.");
+                Json(value).into_response()
+            }
+            Err(r) => r,
+        },
+        Ok(false) => error_json(StatusCode::NOT_FOUND, "feedback_missing", "That feedback no longer exists."),
+        Err(e) => auth_error(e),
+    }
+}
+
+// ----------------------------- website + web app -----------------------------
+
+async fn serve_file_html(path: PathBuf) -> Response {
+    match std::fs::read(&path) {
+        Ok(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(CACHE_CONTROL, "no-cache")
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "read_failed", "Could not read the page.")),
+        Err(_) => error_json(
+            StatusCode::NOT_FOUND,
+            "not_built",
+            "The web app is not built yet. Run `npm run build` (or `npm run setup`), then reload.",
+        ),
+    }
+}
+
+/// Public welcome page at `/` (falls back to the app shell if no landing page was built).
+async fn landing(web_dir: PathBuf) -> Response {
+    let landing = web_dir.join("landing.html");
+    if landing.is_file() {
+        serve_file_html(landing).await
+    } else {
+        serve_file_html(web_dir.join("index.html")).await
+    }
+}
+
+/// API-only router (health, accounts, sync, AI proxy, P2P relay) with CORS and compression.
+///
+/// Used by the standalone server (which adds the website and web app) and by the
+/// Tauri desktop app, which runs these services in-process and loads the web
+/// client from bundled assets.
+pub fn api_router(state: AppState) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/auth/register", post(register))
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/logout", post(logout))
+        .route("/api/auth/me", get(me))
+        .route("/api/account/sync-settings", post(account_sync_settings))
+        .route("/api/account/restore", post(account_restore))
+        .route("/api/account/delete", post(account_delete))
+        .route("/api/feedback", post(feedback_submit))
+        .route("/api/admin/overview", get(admin_overview))
+        .route("/api/admin/accounts", get(admin_accounts_list))
+        .route("/api/admin/accounts/create-admin", post(admin_accounts_create))
+        .route("/api/admin/accounts/update", post(admin_accounts_update))
+        .route("/api/admin/accounts/delete", post(admin_accounts_delete))
+        .route("/api/admin/accounts/restore", post(admin_accounts_restore))
+        .route("/api/admin/backups", get(admin_backups_list).post(admin_backups_create))
+        .route("/api/admin/backups/delete", post(admin_backups_delete))
+        .route("/api/admin/backups/restore", post(admin_backups_restore))
+        .route("/api/admin/ai-config", get(admin_ai_config_get).post(admin_ai_config_set))
+        .route("/api/admin/server/restart", post(admin_server_restart))
+        .route("/api/admin/feedback", get(admin_feedback_list))
+        .route("/api/admin/feedback/status", post(admin_feedback_status))
+        .route("/api/admin/feedback/delete", post(admin_feedback_delete))
+        .route("/api/downloads", get(downloads))
+        .route("/api/app/update", get(app_update))
+        .route("/api/admin/update", get(admin_update_status).post(admin_update_start))
+        .route("/downloads/{file}", get(download_file))
+        .route("/downloads/github/{file}", get(download_github))
+        .route("/api/sync", post(sync))
+        .route("/api/video/status", get(video::video_status))
+        .route("/api/video/setup", post(video::video_setup))
+        .route("/api/video/download", post(video::video_download))
+        .route("/api/ai/chat", post(ai_chat))
+        .route("/api/ws/{workspace}", get(ws_handler))
+        .with_state(state)
+        .layer(CompressionLayer::new())
+        .layer(cors_layer())
+}
+
+/// Origins of the Windows and Android app shells (Tauri 2). They call the API from the WebView,
+/// which is a different origin from a Keystone server, so the server must name them explicitly
+/// and allow credentials; a wildcard `*` is rejected by browsers on signed-in requests.
+fn app_shell_origins() -> Vec<HeaderValue> {
+    [
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "tauri://localhost",
+        "http://localhost:1420",
+        "http://127.0.0.1:1420",
+    ]
+    .iter()
+    .filter_map(|origin| HeaderValue::from_str(origin).ok())
+    .collect()
+}
+
+/// Normalise one browser origin for CORS: `http(s)://host[:port]` with no path, query or user info.
+pub fn normalize_cors_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        ("http", rest)
+    } else {
+        return None;
+    };
+    let authority = rest.split('/').next().unwrap_or("").trim();
+    if authority.is_empty() || authority.contains(char::is_whitespace) || authority.contains('@') || authority.contains('?') || authority.contains('#') {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}"))
+}
+
+/// Extra origins allowed to call the API from a browser (`KEYSTONE_CORS_ORIGINS`, comma-separated).
+/// Useful when the web client is hosted on a different origin from the API server.
+fn extra_cors_origins() -> Vec<HeaderValue> {
+    std::env::var("KEYSTONE_CORS_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(normalize_cors_origin)
+        .filter_map(|origin| HeaderValue::from_str(&origin).ok())
+        .collect()
+}
+
+fn cors_layer() -> CorsLayer {
+    let mut origins = app_shell_origins();
+    for origin in extra_cors_origins() {
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_credentials(true)
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        // tower-http requires an explicit header list when credentials are allowed.
+        .allow_headers([
+            CONTENT_TYPE,
+            AUTHORIZATION,
+            ACCEPT,
+            HeaderName::from_static("x-keystone-token"),
+            HeaderName::from_static("x-keystone-admin"),
+            HeaderName::from_static("cache-control"),
+        ])
+}
+
+/// Serve one built file (JS, CSS, WASM, fonts, icons) with the right content type.
+async fn serve_asset(path: PathBuf) -> Response {
+    let Ok(bytes) = std::fs::read(&path) else {
+        return error_json(StatusCode::NOT_FOUND, "not_found", "File not found.");
+    };
+    let lower = path.to_string_lossy().to_lowercase();
+    let content_type = if lower.ends_with(".js") {
+        "text/javascript; charset=utf-8"
+    } else if lower.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if lower.ends_with(".wasm") {
+        "application/wasm"
+    } else if lower.ends_with(".html") {
+        "text/html; charset=utf-8"
+    } else if lower.ends_with(".json") {
+        "application/json"
+    } else if lower.ends_with(".webmanifest") {
+        "application/manifest+json"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".ico") {
+        "image/x-icon"
+    } else if lower.ends_with(".woff2") {
+        "font/woff2"
+    } else if lower.ends_with(".woff") {
+        "font/woff"
+    } else if lower.ends_with(".apk") {
+        "application/vnd.android.package-archive"
+    } else {
+        "application/octet-stream"
+    };
+    let cache = if lower.contains("/assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, content_type)
+        .header(CACHE_CONTROL, cache)
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "read_failed", "Could not send the file."))
+}
+
+/// Serve the web app under `/app/`: real built files first, then the app shell for any route.
+async fn app_serve(web_dir: PathBuf, requested: Option<axum::extract::Path<String>>) -> Response {
+    let rel = requested.map(|p| p.0).unwrap_or_default();
+    let safe = !rel.is_empty()
+        && !rel.contains("..")
+        && !rel.starts_with('/')
+        && rel.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '%'));
+    if safe {
+        let file = web_dir.join(&rel);
+        if file.is_file() {
+            return serve_asset(file).await;
+        }
+    }
+    serve_file_html(web_dir.join("index.html")).await
+}
+
+/// Build the complete application router: welcome website at `/`, web app at `/app/`,
+/// downloads at `/downloads/`, and the API under `/api/`.
+pub fn build_router(state: AppState) -> Router {
+    let web_dir = state.web_dir.clone();
+    let index = web_dir.join("index.html");
+    let make_handler = || {
+        let dir = web_dir.clone();
+        move |path: Option<axum::extract::Path<String>>| {
+            let dir = dir.clone();
+            async move { app_serve(dir, path).await }
+        }
+    };
+    let root_files = ServeDir::new(&web_dir).not_found_service(ServeFile::new(index));
+    let landing_dir = web_dir.clone();
+    api_router(state)
+        .route(
+            "/",
+            get(move || {
+                let dir = landing_dir.clone();
+                async move { landing(dir).await }
+            }),
+        )
+        .route("/app", get(make_handler()))
+        .route("/app/", get(make_handler()))
+        .route("/app/{*path}", get(make_handler()))
+        .fallback_service(root_files)
+        .layer(TraceLayer::new_for_http())
+}
+
+#[cfg(test)]
+mod admin_update_helpers_tests {
+    use super::*;
+
+    #[test]
+    fn token_check_is_exact() {
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secreT"));
+        assert!(!constant_time_eq(b"secret", b"secret2"));
+        assert!(!constant_time_eq(b"", b"x"));
+    }
+
+    #[test]
+    fn admin_email_is_cleaned() {
+        assert_eq!(normalize_admin_email("  Victor@Example.com "), "victor@example.com");
+        assert_eq!(normalize_admin_email("off"), "");
+        assert_eq!(normalize_admin_email("none"), "");
+        assert_eq!(normalize_admin_email("disabled"), "");
+        assert_eq!(normalize_admin_email("  "), "");
+    }
+
+    #[test]
+    fn workspace_version_is_read_from_cargo_toml() {
+        let text = "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"0.1.12\"\nedition = \"2021\"\n";
+        assert_eq!(workspace_version_from_toml(text).as_deref(), Some("0.1.12"));
+        assert_eq!(workspace_version_from_toml("[package]\nname = \"x\"\nversion = \"9.9.9\"\n"), None);
+    }
+}
+
+#[cfg(test)]
+mod android_update_choice_tests {
+    use super::*;
+
+    fn build(version: &str, url: &str) -> AndroidBuild {
+        AndroidBuild {
+            version: version.to_string(),
+            file: "Keystone-android.apk".to_string(),
+            url: url.to_string(),
+            size: 1,
+            updated: 0,
+            sha256: String::new(),
+        }
+    }
+
+    #[test]
+    fn newer_build_wins_between_local_and_github() {
+        let local = || Some(build("0.1.10", "/downloads/Keystone-android.apk"));
+        let remote = || Some(build("0.1.11", "/downloads/github/Keystone-android.apk"));
+        // A newer GitHub release beats an older local APK.
+        assert_eq!(newer_android(local(), remote()).unwrap().version, "0.1.11");
+        // A newer local build beats the GitHub release.
+        assert_eq!(newer_android(local(), Some(build("0.1.9", "/downloads/github/x.apk"))).unwrap().url, "/downloads/Keystone-android.apk");
+        // Same version: keep the local build.
+        assert_eq!(newer_android(local(), Some(build("0.1.10", "/downloads/github/x.apk"))).unwrap().url, "/downloads/Keystone-android.apk");
+        assert_eq!(newer_android(None, remote()).unwrap().version, "0.1.11");
+        assert_eq!(newer_android(local(), None).unwrap().version, "0.1.10");
+        assert!(newer_android(None, None).is_none());
+    }
+
+    #[test]
+    fn website_downloads_use_the_github_release_first() {
+        let remote = vec![json!({
+            "kind": "android",
+            "name": "Keystone-android.apk",
+            "url": "https://github.com/victorfaiers/keystone/releases/download/v0.2.0/Keystone-android.apk"
+        })];
+        let local = vec![
+            json!({ "kind": "android", "name": "Keystone-0.1.0-android.apk", "url": "/downloads/Keystone-0.1.0-android.apk" }),
+            json!({ "kind": "windows", "name": "Keystone-0.1.0-windows-setup.exe", "url": "/downloads/Keystone-0.1.0-windows-setup.exe" }),
+        ];
+        let items = merge_download_items(local, remote);
+        // The GitHub release APK wins over a local APK, with its direct GitHub link.
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["url"], "https://github.com/victorfaiers/keystone/releases/download/v0.2.0/Keystone-android.apk");
+        // A platform the release has no file for still falls back to the local file.
+        assert_eq!(items[1]["url"], "/downloads/Keystone-0.1.0-windows-setup.exe");
+        // Offline (no release): local files are listed as before.
+        let offline = merge_download_items(
+            vec![json!({ "kind": "android", "name": "Keystone-0.1.0-android.apk", "url": "/downloads/Keystone-0.1.0-android.apk" })],
+            Vec::new(),
+        );
+        assert_eq!(offline.len(), 1);
+        assert_eq!(offline[0]["url"], "/downloads/Keystone-0.1.0-android.apk");
+    }
+}

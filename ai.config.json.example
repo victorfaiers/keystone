@@ -1,0 +1,7 @@
+{
+  "provider": "omniroute",
+  "base_url": "http://localhost:20128/v1",
+  "api_key": "paste-your-api-key-here",
+  "model": "auto",
+  "timeout_seconds": 60
+}
