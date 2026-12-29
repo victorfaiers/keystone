@@ -821,7 +821,7 @@ async function main() {
       };
     });
     check('the priorities popup previews how many blocks each day will get', previewSchool.rows > 1 && previewSchool.radios === 4 && previewSchool.school === '2' && previewSchool.holiday === '4', JSON.stringify(previewSchool));
-    await page.fill('#rev-block-minutes', '25');
+    await page.selectOption('#rev-block-minutes', '25');
     await page.click('.rev-plan-modal form[data-form="revision-plan"] button[type="submit"]');
     await page.waitForTimeout(200);
     const plan = await page.evaluate(() => {
