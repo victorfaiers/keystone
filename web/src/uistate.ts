@@ -221,6 +221,61 @@ export interface PapersUiSeed extends Partial<PapersUi> {
   results?: Record<string, SelfMark>;
 }
 
+/** Draft of the knowledge organiser sheet editor (saved locally per organiser). */
+export interface KoEditDraft {
+  id: string;
+  title: string;
+  overview: string;
+  bigQuestion: string;
+  examTip: string;
+  notes: string;
+  termsText: string;
+  sections: { heading: string; icon: string; bullets: string }[];
+}
+
+/** Inline AI helper panel on a knowledge organiser sheet. */
+export interface KoAiState {
+  kind: 'explain' | 'plan' | 'mark' | 'quiz' | null;
+  loading: boolean;
+  text: string;
+  error: string;
+  blurt: string;
+}
+
+/** Status of the built-in video downloader on the Keystone server. */
+export interface VideoDownloaderStatus {
+  available: boolean;
+  yt_dlp_path?: string;
+  version?: string;
+  ffmpeg: boolean;
+  can_setup?: boolean;
+  platform?: string;
+  message?: string;
+}
+
+export interface VideosUi {
+  subjectId: string;
+  query: string;
+  /** Id or url currently downloading (empty when idle). */
+  downloading: string;
+  downloadTitle: string;
+  /** 0–100, or -1 when the size is unknown. */
+  progress: number;
+  message: string;
+  ok: boolean | null;
+  statusLoading: boolean;
+  status: VideoDownloaderStatus | null;
+  statusError: string;
+  setupBusy: boolean;
+  customUrl: string;
+}
+
+/** Grade 9 model answers library. */
+export interface AnswersUi {
+  subjectId: string;
+  openId: string | null;
+}
+
 export type SyncTab = 'account' | 'code' | 'offline' | 'p2p';
 
 /** Sync with a code and no account (unowned workspace). */
@@ -378,7 +433,22 @@ export interface UIState {
   focus: FocusState;
   pomodoro: PomodoroConfig;
   rag: { subjectId: string; filter: 'all' | 'red' | 'amber' | 'green' | 'untested'; openTopic: string | null };
-  knowledge: { subjectId: string; query: string; openId: string | null; tab: 'organisers' | 'resources' | 'techniques' | 'boards' };
+  knowledge: {
+    subjectId: string;
+    query: string;
+    openId: string | null;
+    tab: 'organisers' | 'resources' | 'techniques' | 'boards';
+    /** Organiser open as a full-page sheet (null = the library list). */
+    sheetId: string | null;
+    /** Open editor draft for the sheet (null = not editing). */
+    sheetEdit: KoEditDraft | null;
+    /** Inline AI panel state for the open sheet. */
+    sheetAi: KoAiState;
+  };
+  /** Videos library and built-in downloader. */
+  videos: VideosUi;
+  /** Grade 9 model answers. */
+  answers: AnswersUi;
   papers: PapersUi;
   /** Offline Cover & Check overlay for a knowledge organiser. */
   cover: CoverCheckState | null;

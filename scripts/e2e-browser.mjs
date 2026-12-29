@@ -465,8 +465,8 @@ async function main() {
       countText: document.querySelector('.ko-result-count')?.textContent.replace(/\s+/g, ' ').trim(),
       placeholder: document.querySelector('#ko-query')?.getAttribute('placeholder'),
     }));
-    const koChipsExpected = ['All 43', 'Chemistry 10', 'Biology 10', 'Physics 8', 'Maths 6', 'English Language 2', 'English Literature 7'];
-    check('knowledge organisers show 43 entries and 7 subject filters', koOverview.cards === 43 && JSON.stringify(koOverview.chips) === JSON.stringify(koChipsExpected) && /43 knowledge organisers/.test(koOverview.countText) && /43 organisers/.test(koOverview.placeholder || ''), `${koOverview.cards} cards; ${koOverview.countText}`);
+    const koChipsExpected = ['All 50', 'Chemistry 11', 'Biology 11', 'Physics 9', 'Maths 7', 'English Language 3', 'English Literature 9'];
+    check('knowledge organisers show 50 entries and 7 subject filters', koOverview.cards === 50 && JSON.stringify(koOverview.chips) === JSON.stringify(koChipsExpected) && /50 knowledge organisers/.test(koOverview.countText) && /50 organisers/.test(koOverview.placeholder || ''), `${koOverview.cards} cards; ${koOverview.countText}`);
 
     const searchKo = async (query) => {
       await page.fill('#ko-query', query);
@@ -490,9 +490,9 @@ async function main() {
     });
     check('search finds Macbeth and opens the matching organiser', koMacbeth.count === 1 && koMacbeth.ids[0] === 'ko-eng-lit-macbeth' && koMacbeth.openIds[0] === 'ko-eng-lit-macbeth' && macbethBody.points >= 4 && macbethBody.keywords >= 4, `${koMacbeth.resultText}; ${macbethBody.points} points, ${macbethBody.keywords} keywords`);
     for (const [term, ids, label] of [
-      ['quadratic', ['ko-math-algebra'], 'Maths algebra'],
-      ['Power and Conflict', ['ko-eng-lit-power', 'ko-eng-lit-romeo'], 'Power and Conflict anthology and Romeo and Juliet'],
-      ['phototropism', ['ko-bio-homeo'], 'Biology homeostasis'],
+      ['quadratic', ['ko-math-algebra', 'ko-math-grade9-toolkit'], 'Maths algebra and the Grade 9 maths toolkit'],
+      ['Power and Conflict', ['ko-eng-lit-power', 'ko-eng-lit-romeo', 'ko-eng-lit-power-poems'], 'Power and Conflict anthology, Romeo and Juliet and the poem-by-poem grid'],
+      ['phototropism', ['ko-bio-homeo', 'ko-bio-practical-skills'], 'Biology homeostasis and required practicals'],
     ]) {
       const res = await searchKo(term);
       const matchText = new RegExp(`^${ids.length} organiser${ids.length === 1 ? '' : 's'} match`);
@@ -518,7 +518,7 @@ async function main() {
         actions: Array.from(card?.querySelectorAll('.ko-card-actions button') || []).map((el) => el.getAttribute('data-action')),
       };
     });
-    check('Maths filter and Number organiser show facts, equations and actions', mathsKoCount === 6 && mathsKo.id === 'ko-math-number' && mathsKo.points >= 5 && mathsKo.formulas >= 3 && mathsKo.tip.length > 20 && mathsKo.actions.includes('ko-ask') && mathsKo.actions.includes('ko-to-rag'), `${mathsKoCount} cards; ${mathsKo.points} points, ${mathsKo.formulas} equations`);
+    check('Maths filter and Number organiser show facts, equations and actions', mathsKoCount === 7 && mathsKo.id === 'ko-math-number' && mathsKo.points >= 5 && mathsKo.formulas >= 3 && mathsKo.tip.length > 20 && mathsKo.actions.includes('ko-ask') && mathsKo.actions.includes('ko-to-rag'), `${mathsKoCount} cards; ${mathsKo.points} points, ${mathsKo.formulas} equations`);
     await page.click('.ko-card.is-open [data-action="ko-to-rag"]');
     await page.waitForSelector('.rag-view');
     await page.waitForTimeout(150);
@@ -875,7 +875,7 @@ async function main() {
       labels: Array.from(document.querySelectorAll('.nav-item')).map((el) => (el.querySelector('span:not(.nav-badge)')?.textContent || '').trim()),
       groups: Array.from(document.querySelectorAll('.nav-group-label')).map((el) => el.textContent.trim()),
     }));
-    check('main navigation groups the plan and learn routes under two headings', JSON.stringify(nav.groups) === JSON.stringify(['Plan', 'Learn']) && JSON.stringify(nav.labels) === JSON.stringify(['Home', 'Tasks', 'Calendar', 'Study', 'Subjects', 'Practice', 'Vault', 'Tutor']), `${nav.groups.join(' / ')}: ${nav.labels.join(', ')}`);
+    check('main navigation groups the plan and learn routes under two headings', JSON.stringify(nav.groups) === JSON.stringify(['Plan', 'Learn']) && JSON.stringify(nav.labels) === JSON.stringify(['Home', 'Tasks', 'Calendar', 'Study', 'Subjects', 'Videos', 'Model answers', 'Practice', 'Vault', 'Tutor']), `${nav.groups.join(' / ')}: ${nav.labels.join(', ')}`);
 
     // ---- Vault: subject rail, new note, live Markdown blocks, source toggle ----
     await page.click('.nav-item[data-route="notes"]');
@@ -951,7 +951,7 @@ async function main() {
     await page.waitForSelector('.subject-page');
     await page.waitForTimeout(180);
     const tabs = await page.$$eval('.sp-tabs .seg-tab', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
-    check('subject page has RAG, Organisers, Flashcards, Exam practice and Notes tabs', JSON.stringify(tabs) === JSON.stringify(['RAG301', 'Organisers28', 'Flashcards8', 'Exam practice107', 'Notes2']), tabs.join(' | '));
+    check('subject page has RAG, Organisers, Flashcards, Exam practice and Notes tabs', JSON.stringify(tabs) === JSON.stringify(['RAG301', 'Organisers31', 'Flashcards13', 'Exam practice107', 'Notes2']), tabs.join(' | '));
     const ragView = await page.evaluate(() => ({
       sheets: Array.from(document.querySelectorAll('.sp-sheet-title')).map((el) => el.textContent.trim()),
       rows: document.querySelectorAll('.sp-rag .rag-row').length,
@@ -981,14 +981,14 @@ async function main() {
     await page.click('.sp-paper-subjects [data-id="biology"]');
     await page.waitForTimeout(200);
     const bioCards = await page.$$eval('.sp-body .pq-card', (els) => els.length);
-    check('subject Organisers and Exam practice tabs show the science sets', koCount === 28 && JSON.stringify(prac.subjects) === JSON.stringify(['Chemistry', 'Biology', 'Physics']) && prac.active === 'Chemistry' && prac.cards === 25 && bioCards === 25, `${koCount} organisers; ${prac.active} ${prac.cards} cards; Biology ${bioCards}`);
+    check('subject Organisers and Exam practice tabs show the science sets', koCount === 31 && JSON.stringify(prac.subjects) === JSON.stringify(['Chemistry', 'Biology', 'Physics']) && prac.active === 'Chemistry' && prac.cards === 25 && bioCards === 25, `${koCount} organisers; ${prac.active} ${prac.cards} cards; Biology ${bioCards}`);
     await page.click('.sp-tabs [data-tab="flashcards"]');
     await page.waitForTimeout(160);
     const fc = await page.evaluate(() => ({
       cards: document.querySelectorAll('.sp-card-list .lib-row').length,
       due: document.querySelector('.sp-cards-stats .chip-soft b')?.textContent.trim(),
     }));
-    check('subject Flashcards tab lists the subject deck', fc.cards === 8 && fc.due === '8', JSON.stringify(fc));
+    check('subject Flashcards tab lists the subject deck', fc.cards === 13 && fc.due === '13', JSON.stringify(fc));
     await page.click('.sp-tabs [data-tab="notes"]');
     await page.waitForTimeout(240);
     const notesTab = await page.evaluate(() => ({
@@ -1077,7 +1077,7 @@ async function main() {
       firstFront: document.querySelector('.sp-card-list .lib-front')?.textContent.trim() || '',
       tags: JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').cards.find((c) => !c.deleted && c.front === 'What is an ionic bond?')?.tags || [],
     }));
-    check('Add flashcard prefills the subtopic context and saves into the subject deck', /Use chemical symbols/.test(draftCard.context) && /compounds/.test(draftCard.tags) && draftCard.front === '' && !afterCard.modal && /^Flashcards/.test(afterCard.tab) && afterCard.count === 9 && afterCard.firstFront === 'What is an ionic bond?' && afterCard.tags.includes('combined-science'), `${draftCard.context.slice(0, 48)}; tab ${afterCard.tab}; ${afterCard.count} cards; tags ${afterCard.tags.join(',')}`);
+    check('Add flashcard prefills the subtopic context and saves into the subject deck', /Use chemical symbols/.test(draftCard.context) && /compounds/.test(draftCard.tags) && draftCard.front === '' && !afterCard.modal && /^Flashcards/.test(afterCard.tab) && afterCard.count === 14 && afterCard.firstFront === 'What is an ionic bond?' && afterCard.tags.includes('combined-science'), `${draftCard.context.slice(0, 48)}; tab ${afterCard.tab}; ${afterCard.count} cards; tags ${afterCard.tags.join(',')}`);
 
     await page.click('.nav-item[data-route="study"]');
     await page.waitForSelector('.study-hub');

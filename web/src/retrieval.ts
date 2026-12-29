@@ -4,7 +4,7 @@
 // context. Everything runs offline; nothing is sent anywhere until the student
 // asks the tutor a question.
 
-import { KNOWLEDGE } from './data/ko';
+import { effectiveKnowledge } from './koTools';
 import { RAG_SUBJECTS } from './data/rag';
 import type { KnowledgeEntry, RagStatus, RagSubjectSeed } from './data/schema';
 import type { Note, RagMark } from './types';
@@ -82,8 +82,16 @@ function entryText(entry: KnowledgeEntry): string {
   const parts: string[] = [];
   parts.push(`Topic: ${entry.topic}${entry.subtopic ? ` · ${entry.subtopic}` : ''}`);
   parts.push(entry.keyPoints.map((p) => `- ${p}`).join('\n'));
+  const sheet = entry.sheet;
+  if (sheet?.overview) parts.push(`Overview: ${sheet.overview}`);
+  if (sheet?.sections?.length) {
+    for (const section of sheet.sections) parts.push(`${section.heading}: ${section.bullets.join(' ')}`);
+  }
+  if (sheet?.terms?.length) parts.push(`Key terms: ${sheet.terms.map((t) => `${t.term} (${t.meaning})`).join('; ')}`);
   if (entry.formulas?.length) parts.push(`Equations: ${entry.formulas.join(' | ')}`);
+  if (sheet?.phrases?.length) parts.push(`Exam phrases: ${sheet.phrases.join(' | ')}`);
   if (entry.examTip) parts.push(`Exam tip: ${entry.examTip}`);
+  if (sheet?.mistakes?.length) parts.push(`Common mistakes: ${sheet.mistakes.join(' | ')}`);
   if (entry.keywords?.length) parts.push(`Key words: ${entry.keywords.join(', ')}`);
   return parts.join('\n');
 }
@@ -120,7 +128,7 @@ export function retrieveKnowledge(
   const weakTopics = new Set(weak.map((w) => `${w.subjectId}::${w.topic.toLowerCase()}`));
   const chunks: RetrievedChunk[] = [];
 
-  for (const entry of KNOWLEDGE) {
+  for (const entry of effectiveKnowledge()) {
     let score = scoreEntry(entry, terms, weakTopics);
     // A subject match counts for more: a single key word in the text of the chosen
     // subject should still reach the AI (body match 1 + subject bonus 2 = 3).

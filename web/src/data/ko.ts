@@ -13,6 +13,12 @@ import { KNOWLEDGE_CORE } from './ko-core';
 import { KNOWLEDGE_SPANISH } from './ko-spanish';
 import { KNOWLEDGE_IT } from './ko-it';
 import { KNOWLEDGE_GRAPHICS_RS } from './ko-graphics-rs';
+import { KNOWLEDGE_HISTORY_EXTRA } from './ko-history-extra';
+import { KNOWLEDGE_CORE_EXTRA } from './ko-core-extra';
+import { KO_SHEETS_HISTORY } from './ko-sheets-history';
+import { KO_SHEETS_SCIENCE } from './ko-sheets-science';
+import { KO_SHEETS_CORE } from './ko-sheets-core';
+import type { KoSheet } from './schema';
 import { OPTION_CONTENT } from './optionSubjects';
 
 const KNOWLEDGE_BASE: KnowledgeEntry[] = [
@@ -737,7 +743,18 @@ const KNOWLEDGE_BASE: KnowledgeEntry[] = [
   },
 ];
 
-/** Every bundled knowledge organiser: core subjects, timetable subjects and every option subject. */
+/** Full-page sheet designs for the existing topic organisers (sections, diagrams, glossary, phrases). */
+const KO_SHEETS: Record<string, KoSheet> = {
+  ...KO_SHEETS_HISTORY,
+  ...KO_SHEETS_SCIENCE,
+  ...KO_SHEETS_CORE,
+};
+
+/**
+ * Every bundled knowledge organiser: core subjects, timetable subjects and every
+ * option subject, plus the exam-skills and Grade 9 toolkit sheets. Sheet designs
+ * are merged onto the matching organiser so every view sees one rich entry.
+ */
 export const KNOWLEDGE: KnowledgeEntry[] = [
   ...KNOWLEDGE_BASE,
   ...KNOWLEDGE_SCIENCE_P2,
@@ -746,7 +763,18 @@ export const KNOWLEDGE: KnowledgeEntry[] = [
   ...KNOWLEDGE_IT,
   ...KNOWLEDGE_GRAPHICS_RS,
   ...OPTION_CONTENT.knowledge,
-];
+  ...KNOWLEDGE_HISTORY_EXTRA,
+  ...KNOWLEDGE_CORE_EXTRA,
+].map((entry) => {
+  const design = KO_SHEETS[entry.id];
+  if (!design && !entry.sheet) return entry;
+  return { ...entry, sheet: { ...(design || {}), ...(entry.sheet || {}) } };
+});
+
+/** Find one bundled knowledge organiser by id. */
+export function knowledgeById(id: string): KnowledgeEntry | undefined {
+  return KNOWLEDGE.find((entry) => entry.id === id);
+}
 
 /** Find the knowledge organisers for one subject, optionally limited to one paper. */
 export function knowledgeFor(subjectId: string, paper?: string): KnowledgeEntry[] {

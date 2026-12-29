@@ -43,6 +43,8 @@ import {
 import { renderTasks } from './views/tasks';
 import { activeRagMarks, ragSubjects, renderRag } from './views/rag';
 import { renderKnowledge } from './views/knowledge';
+import { renderVideos } from './views/videos';
+import { renderAnswers } from './views/answers';
 import { mountMatchLines, renderPapers } from './views/papers';
 import { findQuestion } from './paperBank';
 import { setQuestionResolver } from './views/papers';
@@ -66,7 +68,7 @@ import { clampConfig, formatTimer, loadPomo } from './pomodoro';
 import { buildKnowledgeContext, retrieveKnowledge, sourceLabels } from './retrieval';
 import { buildWidgetSnapshot, takeWidgetLaunchRoute } from './androidWidgets';
 
-const ROUTES: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'notes', 'tasks', 'focus'];
+const ROUTES: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'notes', 'tasks', 'focus', 'videos', 'answers'];
 
 const NAV_GROUPS: { label: string; items: { route: Route; label: string; icon: string }[] }[] = [
   {
@@ -82,6 +84,8 @@ const NAV_GROUPS: { label: string; items: { route: Route; label: string; icon: s
     label: 'Learn',
     items: [
       { route: 'subjects', label: 'Subjects', icon: 'library' },
+      { route: 'videos', label: 'Videos', icon: 'clapperboard' },
+      { route: 'answers', label: 'Model answers', icon: 'award' },
       { route: 'papers', label: 'Practice', icon: 'clipboard-check' },
       { route: 'notes', label: 'Vault', icon: 'notebook-pen' },
       { route: 'tutor', label: 'Tutor', icon: 'sparkles' },
@@ -101,7 +105,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.31';
+  version = '0.1.32';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -393,7 +397,30 @@ export class App {
       focus,
       pomodoro,
       rag: { subjectId: 'chemistry', filter: 'all', openTopic: null },
-      knowledge: { subjectId: 'all', query: '', openId: null, tab: 'organisers' },
+      knowledge: {
+        subjectId: 'all',
+        query: '',
+        openId: null,
+        tab: 'organisers',
+        sheetId: null,
+        sheetEdit: null,
+        sheetAi: { kind: null, loading: false, text: '', error: '', blurt: '' },
+      },
+      videos: {
+        subjectId: 'all',
+        query: '',
+        downloading: '',
+        downloadTitle: '',
+        progress: 0,
+        message: '',
+        ok: null,
+        statusLoading: false,
+        status: null,
+        statusError: '',
+        setupBusy: false,
+        customUrl: '',
+      },
+      answers: { subjectId: 'all', openId: null },
       papers: this.defaultPapersUi(),
       cover: null,
       progress: {
@@ -679,6 +706,10 @@ export class App {
         return renderRag(this);
       case 'knowledge':
         return renderKnowledge(this);
+      case 'videos':
+        return renderVideos(this);
+      case 'answers':
+        return renderAnswers(this);
       case 'recall':
         return renderRecall(this);
       case 'papers':

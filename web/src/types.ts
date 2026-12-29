@@ -17,7 +17,9 @@ export type Route =
   | 'notes'
   | 'tasks'
   | 'focus'
-  | 'timetable';
+  | 'timetable'
+  | 'videos'
+  | 'answers';
 export type RagLevel = 'red' | 'amber' | 'green' | 'untested';
 export type P2PStatus = 'idle' | 'connecting' | 'waiting' | 'peer-found' | 'synced' | 'error' | 'closed';
 

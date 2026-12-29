@@ -278,6 +278,9 @@ If GitHub cannot be reached, the download page falls back to files in `downloads
 | `OMNIROUTE_API_KEY` | empty | Fallback server-wide AI key |
 | `OMNIROUTE_MODEL` | `auto` | Fallback model name |
 | `OMNIROUTE_TIMEOUT_SECONDS` | `60` | Fallback AI request timeout |
+| `KEYSTONE_YTDLP` | empty | Path to a `yt-dlp` program for the built-in video downloader (optional; the downloader also checks `.keystone-data/bin/` and `PATH`) |
+| `KEYSTONE_YTDLP_COOKIES` | empty | Path to a YouTube `cookies.txt` file (Netscape format) for servers where YouTube asks “confirm you are not a bot” (common on cloud/VPN IPs) |
+| `KEYSTONE_FFMPEG` | empty | Path to `ffmpeg` for merging 720p video + audio (optional; without it the downloader saves the best ready-made MP4, usually 360p) |
 
 Never commit `.env` or `ai.config.json`: they contain your AI key. Both are listed
 in `.gitignore`.
@@ -326,10 +329,49 @@ when a server binary exists. Install Playwright with
   stored in this browser's local storage (`keystone.calendar.v1` and
   `keystone.revision.v1`), not in the cloud workspace. They are included in the
   user's **Download my backup** file.
-- Current content totals: 48 subjects, 1,610 RAG subtopics, 283 topics, 283
-  knowledge organisers, 433 practice questions and 56 official paper links.
+- Current content totals: 48 subjects, 1,610 RAG subtopics, 283 topics, 300
+  knowledge organisers (99 of them with designed full-page sheets and diagrams),
+  433 practice questions, 56 official paper links, 20 Grade 9 model answers and
+  107 curated YouTube videos/playlists.
+- Full-page sheets: `web/src/data/ko-sheets-*.ts` hold the designed sheet for the
+  existing organisers; `ko-history-extra.ts` and `ko-core-extra.ts` hold the new
+  exam-skills and Grade 9 toolkit organisers. Each sheet has sections, key terms,
+  a visual, examiner phrases, common mistakes, sources and links to model answers.
+  Students can open any organiser as a printable sheet, edit it (changes stay on
+  their device in `localStorage` under `keystone.ko.edits.v1`), make flashcards,
+  export an Obsidian note to the Vault or as `.md`, use Cover & Check and use the
+  in-sheet AI helper (explain, answer plan, mark my recall).
+- Grade 9 model answers: `web/src/data/answers-history.ts` and
+  `answers-core.ts`. Every answer is original, written to the exam board mark
+  scheme, and states its provenance, why it is Grade 9, why it is not generic AI
+  text, and links to real exemplar answers published online.
+- Starter flashcards: new accounts get the expanded built-in packs from
+  `crates/keystone-core/src/starter.rs` (rebuild the WASM engine after editing:
+  `bash scripts/setup.sh`). Existing accounts can add cards from any organiser
+  sheet with **Make flashcards**.
 - To add or edit a subject: change the data file, run
   `npm run check:content`, then `npm run build` or `npm start`.
+
+### Video library and built-in downloader
+
+- Videos: `web/src/data/videos.ts` and `videos-extra.ts`. Each entry links to a
+  real YouTube video or playlist; only videos whose watch URL was verified are
+  included.
+- Downloader: **Videos → Video downloader (lite)**. Server routes live in
+  `crates/keystone-server/src/video.rs`: `GET /api/video/status`,
+  `POST /api/video/setup` and `POST /api/video/download`.
+- First use: press **Set up downloader**. The server downloads the official
+  `yt-dlp` program into `.keystone-data/bin/` (about 30 MB, needs internet on the
+  server). With `ffmpeg` on the server it merges up to 720p video with sound;
+  without `ffmpeg` it saves the best ready-made MP4 (usually 360p with sound).
+  Two downloads can run at once; each download streams one MP4 back to the app.
+- Only YouTube video links are accepted (watch, youtu.be, shorts links).
+  Playlists and other sites are rejected with a clear message. Playlists open
+  on YouTube instead.
+- If YouTube replies “Sign in to confirm you’re not a bot” (common on cloud or
+  VPN servers, not usually on a home connection), save a `cookies.txt` file on
+  the server and set `KEYSTONE_YTDLP_COOKIES` to its path, then restart the
+  server.
 
 ## 11. Troubleshooting
 

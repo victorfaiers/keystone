@@ -1,11 +1,11 @@
 import type { App } from '../app';
-import { KNOWLEDGE } from '../data/ko';
+import { effectiveEntry } from '../koTools';
 import { esc, icon } from '../ui';
 
 export function renderCoverCheckOverlay(app: App): string {
   const c = app.ui.cover;
   if (!c) return '';
-  const entry = KNOWLEDGE.find((e) => e.id === c.entryId);
+  const entry = effectiveEntry(c.entryId);
   if (!entry) return '';
   const got = entry.keyPoints.filter((_, i) => c.checked[i] === 'got').length;
   const missed = entry.keyPoints.length - got;

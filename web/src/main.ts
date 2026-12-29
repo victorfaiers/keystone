@@ -9,6 +9,7 @@ import './styles/redesign.css';
 import './styles/polish.css';
 import './styles/tasks.css';
 import './styles/customisation.css';
+import './styles/sheets.css';
 import './styles/mobile.css';
 import { App } from './app';
 import { isMobileShell } from './core';

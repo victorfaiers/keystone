@@ -25,8 +25,10 @@ function items(app: App): PaletteItem[] {
     { route: 'notes', title: 'Vault', sub: 'Markdown notes and Obsidian sync', icon: 'notebook-pen' },
     { route: 'tutor', title: 'AI Tutor', sub: 'Ask a question from your organisers', icon: 'sparkles' },
     { route: 'rag', title: 'RAG tracker', sub: 'All subjects', icon: 'chart-column' },
-    { route: 'knowledge', title: 'Knowledge organisers', sub: 'All knowledge organisers', icon: 'book-open' },
+    { route: 'knowledge', title: 'Knowledge organisers', sub: 'Full-page revision sheets, edit, flashcards and Obsidian notes', icon: 'book-open' },
     { route: 'recall', title: 'Flashcards', sub: 'All decks and cards', icon: 'layers' },
+    { route: 'videos', title: 'Revision videos', sub: 'Curated GCSE videos and the built-in MP4 downloader', icon: 'clapperboard' },
+    { route: 'answers', title: 'Grade 9 model answers', sub: 'Exam answers with examiner reasoning and exemplar links', icon: 'award' },
   ];
   for (const n of nav) out.push({ kind: 'route', id: n.route, title: n.title, sub: n.sub, icon: n.icon, group: 'Navigate' });
   const actions: { action: string; title: string; sub: string; icon: string }[] = [

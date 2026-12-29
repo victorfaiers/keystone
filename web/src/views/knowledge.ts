@@ -1,11 +1,12 @@
 import type { App } from '../app';
 import { subjectIds } from '../derive';
-import { KNOWLEDGE } from '../data/ko';
+import { effectiveEntry, effectiveKnowledge, getKoEdit, sheetSections, sheetTerms } from '../koTools';
 import { STUDY_TECHNIQUES } from '../data/school';
 import { RESOURCE_PROVIDER, resourcesForSubjects } from '../data/resources';
 import type { KnowledgeEntry } from '../data/schema';
 import { defaultBoardFor } from '../examSchemes';
 import { esc, icon, plural, tint } from '../ui';
+import { koMeta, koSheetSummary, renderKoSheet } from './koSheet';
 import { visibleRagSubjects } from './rag';
 import { sectionTabs } from './sectionTabs';
 
@@ -26,7 +27,7 @@ const CORE_ORDER = [
 /** Subjects shown in the organiser library: timetable subjects plus the student's own option subjects. */
 function koSubjects(app: App): KoSubjectMeta[] {
   const order = new Map<string, number>();
-  KNOWLEDGE.forEach((entry, index) => {
+  effectiveKnowledge().forEach((entry, index) => {
     if (!order.has(entry.subjectId)) order.set(entry.subjectId, index + CORE_ORDER.length);
   });
   CORE_ORDER.forEach((id, index) => order.set(id, index));
@@ -62,7 +63,7 @@ function queryTerms(query: string): string[] {
 
 /** Best knowledge organiser for a RAG topic, so "Open knowledge organiser" lands on the right card. */
 export function findKnowledgeForTopic(subjectId: string, topic: string): KnowledgeEntry | null {
-  const candidates = KNOWLEDGE.filter((e) => subjectId === 'all' || e.subjectId === subjectId);
+  const candidates = effectiveKnowledge().filter((e) => subjectId === 'all' || e.subjectId === subjectId);
   const norm = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const wanted = norm(topic);
   if (!wanted) return null;
@@ -86,7 +87,17 @@ export function findKnowledgeForTopic(subjectId: string, topic: string): Knowled
 }
 
 function haystack(entry: KnowledgeEntry): string {
-  return [entry.title, entry.topic, entry.subtopic || '', entry.examTip || '', (entry.keywords || []).join(' '), entry.keyPoints.join(' '), (entry.formulas || []).join(' ')].join(' ').toLowerCase();
+  const sheet = entry.sheet || {};
+  const sheetText = [
+    sheet.overview || '',
+    sheet.bigQuestion || '',
+    (sheet.sections || []).flatMap((s) => [s.heading, ...s.bullets]).join(' '),
+    (sheet.terms || []).flatMap((t) => [t.term, t.meaning]).join(' '),
+    (sheet.phrases || []).join(' '),
+    (sheet.mistakes || []).join(' '),
+    getKoEdit(entry.id)?.notes || '',
+  ].join(' ');
+  return [entry.title, entry.topic, entry.subtopic || '', entry.examTip || '', (entry.keywords || []).join(' '), entry.keyPoints.join(' '), (entry.formulas || []).join(' '), sheetText].join(' ').toLowerCase();
 }
 
 function matchesAll(entry: KnowledgeEntry, terms: string[]): boolean {
@@ -115,7 +126,8 @@ function subjectMetaFor(app: App, entry: KnowledgeEntry): KoSubjectMeta {
 export function koCard(app: App, entry: KnowledgeEntry, forceOpen: boolean): string {
   const open = forceOpen || app.ui.knowledge.openId === entry.id;
   const meta = subjectMetaFor(app, entry);
-  return `<article class="ko-card ${open ? 'is-open' : ''}" id="${esc(entry.id)}" tabindex="-1" style="--subj:${meta.color};--subj-tint:${tint(meta.color, 0.09)}" data-ko-id="${esc(entry.id)}">
+  const hasSheet = Boolean(entry.sheet?.sections?.length || entry.sheet?.diagram || entry.sheet?.terms?.length);
+  return `<article class="ko-card ${open ? 'is-open' : ''} ${hasSheet ? 'has-sheet' : ''}" id="${esc(entry.id)}" tabindex="-1" style="--subj:${meta.color};--subj-tint:${tint(meta.color, 0.09)}" data-ko-id="${esc(entry.id)}">
     <button type="button" class="ko-card-head" data-action="ko-open" data-id="${esc(entry.id)}" aria-expanded="${open}">
       <span class="ko-card-icon">${icon(meta.icon)}</span>
       <span class="ko-card-heading">
@@ -126,17 +138,37 @@ export function koCard(app: App, entry: KnowledgeEntry, forceOpen: boolean): str
       <span class="ko-card-side"><span class="ko-count">${plural(entry.keyPoints.length, 'fact')}</span><span class="ko-chevron">${icon('chevron-down')}</span></span>
     </button>
     ${open ? `<div class="ko-card-body">
+      <div class="ko-sheet-cta">
+        <button type="button" class="btn btn-primary btn-sm" data-action="ko-sheet" data-id="${esc(entry.id)}">${icon('book-open')} Open full-page sheet</button>
+        <span class="ko-sheet-hint">Printable sheet · ${esc(koSheetSummary(entry))} · edit, make flashcards, save to Obsidian</span>
+      </div>
       <ul class="ko-points">${entry.keyPoints.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
       ${entry.formulas && entry.formulas.length ? `<div class="ko-formulas"><h4>${icon('calculator')} Equations to learn</h4><ul>${entry.formulas.map((f) => `<li><code>${esc(f)}</code></li>`).join('')}</ul></div>` : ''}
       ${entry.examTip ? `<div class="ko-tip">${icon('lightbulb')}<div><strong>Exam tip</strong><p>${esc(entry.examTip)}</p></div></div>` : ''}
       ${entry.keywords && entry.keywords.length ? `<div class="ko-keywords">${entry.keywords.map((k) => `<span class="ko-keyword">${esc(k)}</span>`).join('')}</div>` : ''}
       <div class="ko-card-actions">
-        <button type="button" class="btn btn-primary btn-sm" data-action="ko-cover" data-id="${esc(entry.id)}">${icon('book-open-check')} Cover &amp; Check</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="ko-cover" data-id="${esc(entry.id)}">${icon('book-open-check')} Cover &amp; Check</button>
         <button type="button" class="btn btn-secondary btn-sm" data-action="ko-ask" data-id="${esc(entry.id)}">${icon('sparkles')} Quiz with AI</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="ko-to-rag" data-id="${esc(entry.id)}">${icon('chart-column')} Rate in RAG</button>
       </div>
     </div>` : ''}
   </article>`;
+}
+
+/** Number of designed full-page sheets in the library. */
+function sheetCount(entries: KnowledgeEntry[]): number {
+  return entries.filter((e) => e.sheet?.sections?.length || e.sheet?.diagram).length;
+}
+
+/** Stats shown above the library: total sheet sections and glossary terms. */
+function libraryStats(entries: KnowledgeEntry[]): { panels: number; terms: number } {
+  let panels = 0;
+  let terms = 0;
+  for (const e of entries) {
+    panels += sheetSections(e).length;
+    terms += sheetTerms(e).length;
+  }
+  return { panels, terms };
 }
 
 function koTab(app: App): string {
@@ -150,7 +182,9 @@ function koTab(app: App): string {
     const hay = `${e.title} ${e.topic}`.toLowerCase();
     return selectedTexts.some((t) => hay.includes(t)) || /unseen poetry|context|essay/i.test(e.title);
   };
-  const available = KNOWLEDGE.filter((e) => visibleIds.has(e.subjectId) && matchesSetTexts(e));
+  const allEntries = effectiveKnowledge();
+  const available = allEntries.filter((e) => visibleIds.has(e.subjectId) && matchesSetTexts(e));
+  const stats = libraryStats(available);
   const terms = queryTerms(state.query);
   const searching = state.query.trim().length > 0;
   const forceOpen = searching && !state.openId;
@@ -173,7 +207,8 @@ function koTab(app: App): string {
         ${subjects.map((s) => `<button type="button" class="chip ${state.subjectId === s.id ? 'is-active' : ''}" data-action="ko-subject" data-id="${s.id}" aria-pressed="${state.subjectId === s.id}">${esc(s.label)} <b>${totalFor(s.id)}</b></button>`).join('')}
       </div>
     </div>
-    <p class="ko-result-count" aria-live="polite">${searching ? `${plural(list.length, 'organiser')} match “${esc(state.query.trim())}”` : `${plural(list.length, 'knowledge organiser')} · AQA, Edexcel, OCR and Eduqas GCSE topics`}</p>
+    <p class="ko-result-count" aria-live="polite">${searching ? `${plural(list.length, 'organiser')} match “${esc(state.query.trim())}”` : `${plural(list.length, 'knowledge organiser')} · ${stats.panels} study panels · ${stats.terms} key terms · full-page sheets with diagrams, flashcards and Obsidian export`}</p>
+    ${searching ? '' : `<div class="ko-library-tip"><span class="ko-library-tip-icon">${icon('book-open')}</span><p><strong>Open any organiser as a full-page sheet.</strong> Read it like a revision guide page, print or save it as a PDF, edit it, test yourself with Cover &amp; Check or AI, turn it into flashcards, and export it as an Obsidian note.</p></div>`}
     ${grouped.length === 0 ? `<div class="empty-state compact">${icon('search')}<h3>No organiser matches “${esc(state.query.trim())}”</h3><p>Try a key word from your class notes, or ask the AI tutor — it can search your notes too.</p><div class="empty-actions"><button type="button" class="btn btn-secondary btn-sm" data-action="ko-clear-query">Clear search</button><button type="button" class="btn btn-primary btn-sm" data-action="ko-ask-query">${icon('sparkles')} Ask the tutor anyway</button></div></div>` : ''}
     ${grouped.map((g) => `<section class="ko-group" style="--subj:${g.color};--subj-tint:${tint(g.color, 0.09)}">
       <header class="ko-group-head"><h2>${esc(g.label)}</h2><span>${plural(g.entries.length, 'organiser')}</span></header>
@@ -293,6 +328,18 @@ function boardsTab(app: App): string {
 export function renderKnowledge(app: App): string {
   const state = app.ui.knowledge;
   if (state.tab !== 'organisers' && state.tab !== 'resources' && state.tab !== 'techniques' && state.tab !== 'boards') state.tab = 'organisers';
+  // Full-page sheet mode: one organiser shown as a printable study page.
+  if (state.sheetId) {
+    const entry = effectiveEntry(state.sheetId);
+    if (entry) {
+      const meta = koMeta(app, entry);
+      return `<div class="view knowledge-view ko-sheet-view" style="--subj:${meta.color};--subj-tint:${tint(meta.color, 0.09)}">
+        ${renderKoSheet(app, entry)}
+      </div>`;
+    }
+    state.sheetId = null;
+    state.sheetEdit = null;
+  }
   const tabs: { key: typeof state.tab; label: string; icon: string }[] = [
     { key: 'organisers', label: 'Knowledge organisers', icon: 'book-open' },
     { key: 'resources', label: 'Revision resources', icon: 'library' },
@@ -303,9 +350,9 @@ export function renderKnowledge(app: App): string {
   return `<div class="view knowledge-view">
     <header class="view-head">
       <div>
-        <p class="eyebrow">Organisers</p>
+        <p class="eyebrow">Full-page revision sheets</p>
         <h1 class="view-title">Knowledge organisers</h1>
-        <p class="view-sub">Read the key facts, then use Cover &amp; Check to test yourself.</p>
+        <p class="view-sub">Every organiser is a designed, printable study sheet: facts, diagrams, key terms, examiner phrases and exam tips. Open one to learn it, edit it, make flashcards or save it as an Obsidian note.</p>
       </div>
       <div class="head-actions">
         <button type="button" class="btn btn-secondary" data-action="open-help" data-topic="cover">${icon('circle-help')} How Cover &amp; Check works</button>

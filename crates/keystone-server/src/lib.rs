@@ -2,6 +2,7 @@
 
 pub mod backup;
 pub mod db;
+pub mod video;
 
 use crate::db::{Account, AuthError, Db, SESSION_COOKIE};
 use axum::body::Body;
@@ -2752,6 +2753,9 @@ pub fn api_router(state: AppState) -> Router {
         .route("/downloads/{file}", get(download_file))
         .route("/downloads/github/{file}", get(download_github))
         .route("/api/sync", post(sync))
+        .route("/api/video/status", get(video::video_status))
+        .route("/api/video/setup", post(video::video_setup))
+        .route("/api/video/download", post(video::video_download))
         .route("/api/ai/chat", post(ai_chat))
         .route("/api/ws/{workspace}", get(ws_handler))
         .with_state(state)

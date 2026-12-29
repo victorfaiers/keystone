@@ -5,6 +5,7 @@
 
 import type { App } from './app';
 import { openAiCards, sendTutorMessage } from './actions';
+import { handleKoAction, handleKoForm, handleKoInput } from './actions-ko';
 import { apiFetch, clearAuthToken, clearDeviceWorkspace, clearNativeStorage, command, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta, setGuestMode } from './core';
 import { activeDecks, activeNotes, subjectIds } from './derive';
 import { KNOWLEDGE } from './data/ko';
@@ -1367,6 +1368,7 @@ export function calendarDragEnd(): void {
 export function handleStudyAction(app: App, action: string, target: HTMLElement, event?: MouseEvent): boolean {
   const ds = target.dataset;
   const id = ds.id || '';
+  if (handleKoAction(app, action, target)) return true;
   switch (action) {
     // ---------------- RAG tracker ----------------
     case 'rag-subject':
@@ -2455,6 +2457,7 @@ async function signOut(app: App): Promise<void> {
 
 /** Input events. Returns true when handled. */
 export function handleStudyInput(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean {
+  if (handleKoInput(app, el)) return true;
   const kind = el.dataset.input || '';
   if (kind === 'music-volume') {
     setMusicVolume(Number(el.value));
@@ -2636,6 +2639,7 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
 
 /** Form submit events. Returns true when handled. */
 export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<boolean> {
+  if (await handleKoForm(app, form)) return true;
   if (form.dataset.form === 'profile-prefs') {
     return saveProfilePrefsFromForm(app, form);
   }
