@@ -790,25 +790,40 @@ async function main() {
         subject: el?.dataset.subject || '',
         subtopic: el?.dataset.subtopic || '',
         label: raw.overrides?.[el?.dataset.id || '']?.label || '',
-        sessionText: document.querySelector('.cal-sessions')?.textContent || '',
+        titleText: el?.getAttribute('title') || '',
       };
     });
-    check('editing a block links it to a subtopic, saves a note and marks it done', edited.done && edited.linked === '1' && edited.subject === 'chemistry' && edited.subtopic === subtopicValue.value && edited.label === 'Ionic bonding recap' && /Ionic bonding recap/.test(edited.sessionText), `${edited.subject} · ${edited.subtopic} · ${edited.label}`);
+    check('editing a block links it to a subtopic, saves a note and marks it done', edited.done && edited.linked === '1' && edited.subject === 'chemistry' && edited.subtopic === subtopicValue.value && edited.label === 'Ionic bonding recap' && /Ionic bonding recap/.test(edited.titleText), `${edited.subject} · ${edited.subtopic} · ${edited.label}`);
 
-    // Revision plan: choose one subject and separate school/holiday block counts.
-    await page.fill('#rev-school-blocks', '1');
-    await page.fill('#rev-holiday-blocks', '3');
-    const subjectBoxes = await page.$$('form[data-form="revision-plan"] input[name="subjects"]');
-    for (const box of subjectBoxes) {
-      const val = await box.getAttribute('value');
-      if (val === 'chemistry') {
-        if (!(await box.isChecked())) await box.check();
-      } else if (await box.isChecked()) {
-        await box.uncheck();
+    // Revision timetable popup: subject priorities decide how many blocks fill each day.
+    // (The calendar page is kept calm: no plan form or sessions list on the page itself.)
+    const calmCal = await page.evaluate(() => ({
+      planForm: Boolean(document.querySelector('.cal-view form[data-form="revision-plan"]')),
+      sessions: Boolean(document.querySelector('.cal-view .cal-sessions')),
+      editButton: Boolean(document.querySelector('.cal-view [data-action="open-revision-plan"]')),
+    }));
+    check('the calendar page stays uncluttered with an Edit revision timetable button', calmCal.editButton && !calmCal.planForm && !calmCal.sessions, JSON.stringify(calmCal));
+    await page.click('.cal-view [data-action="open-revision-plan"]');
+    await page.waitForSelector('.rev-plan-modal form[data-form="revision-plan"]');
+    // Chemistry = Normal (2 blocks a day on school days, 4 on free days); every other subject Paused.
+    const previewSchool = await page.evaluate(() => {
+      const form = document.querySelector('form[data-form="revision-plan"]');
+      for (const input of form.querySelectorAll('input[type="radio"]')) {
+        input.checked = input.name === 'load-chemistry' ? input.value === '2' : input.value === '0';
       }
-    }
-    await page.click('form[data-form="revision-plan"] button[type="submit"]');
-    await page.waitForTimeout(160);
+      const changed = form.querySelector('input[name="load-chemistry"][value="2"]');
+      changed.dispatchEvent(new Event('change', { bubbles: true }));
+      return {
+        school: document.getElementById('rev-auto-school')?.textContent.trim(),
+        holiday: document.getElementById('rev-auto-holiday')?.textContent.trim(),
+        rows: form.querySelectorAll('.rev-priority-row').length,
+        radios: form.querySelectorAll('input[name="load-chemistry"]').length,
+      };
+    });
+    check('the priorities popup previews how many blocks each day will get', previewSchool.rows > 1 && previewSchool.radios === 4 && previewSchool.school === '2' && previewSchool.holiday === '4', JSON.stringify(previewSchool));
+    await page.fill('#rev-block-minutes', '25');
+    await page.click('.rev-plan-modal form[data-form="revision-plan"] button[type="submit"]');
+    await page.waitForTimeout(200);
     const plan = await page.evaluate(() => {
       const raw = JSON.parse(localStorage.getItem('keystone.revision.v1') || '{}');
       const blocks = Array.from(document.querySelectorAll('.cal-block[data-kind="revision"]'));
@@ -817,9 +832,11 @@ async function main() {
         blocks: blocks.length,
         subjects: Array.from(new Set(blocks.map((el) => el.dataset.subject))),
         keptEdit: Boolean(document.querySelector('.cal-block.is-done')),
+        weekMeta: document.querySelector('.tt-weekbar small')?.textContent.trim() || '',
+        modalOpen: Boolean(document.querySelector('.rev-plan-modal')),
       };
     });
-    check('saving the revision plan keeps separate school-week and holiday-week counts', plan.cfg.schoolBlocks === 1 && plan.cfg.holidayBlocks === 3 && JSON.stringify(plan.cfg.subjects) === JSON.stringify(['chemistry']) && plan.blocks === 7 && plan.subjects.length === 1 && plan.subjects[0] === 'chemistry' && plan.keptEdit, `${plan.blocks} blocks; ${JSON.stringify(plan.cfg)}`);
+    check('saving priorities sets the study load and block length, and the calendar shows 2 blocks a school day', plan.cfg.loads?.chemistry === 2 && plan.cfg.loads?.biology === 0 && plan.cfg.minutes?.chemistry === 25 && plan.blocks === 14 && plan.subjects.length === 1 && plan.subjects[0] === 'chemistry' && plan.keptEdit && /2 blocks a day/.test(plan.weekMeta) && !plan.modalOpen, `${plan.blocks} blocks; ${plan.weekMeta}; ${JSON.stringify(plan.cfg.loads)}`);
 
     await page.click('[data-action="tt-week"][data-delta="1"]');
     await page.waitForTimeout(140);
@@ -827,9 +844,16 @@ async function main() {
       badge: document.querySelector('.tt-week-badge')?.textContent.trim(),
       blocks: document.querySelectorAll('.cal-block[data-kind="revision"]').length,
     }));
-    check('holiday weeks use the holiday block count', holidayPlan.badge === 'Holiday week' && holidayPlan.blocks === 21, `${holidayPlan.badge}: ${holidayPlan.blocks} blocks`);
+    check('free days get more blocks from the same priorities (4 a day)', holidayPlan.badge === 'Holiday week' && holidayPlan.blocks === 28, `${holidayPlan.badge}: ${holidayPlan.blocks} blocks`);
     await page.click('[data-action="tt-today"]');
     await page.waitForTimeout(140);
+    // The "How to plan" tips now open in a small popup, not on the calendar page.
+    const tipsInline = await page.evaluate(() => Boolean(document.querySelector('.cal-view .cal-tips')));
+    await page.click('.cal-legend-tips');
+    await page.waitForSelector('.cal-tips-modal .cal-tips-list');
+    await page.click('.cal-tips-modal [data-action="close-modal"]');
+    await page.waitForTimeout(100);
+    check('planning tips live in a popup instead of cluttering the calendar', !tipsInline && !(await page.$('.cal-tips-modal')), 'tips popup opens and closes');
 
     // Settings switch turns the imported timetable off and on again.
     await page.click('[data-action="open-timetable-settings"]');

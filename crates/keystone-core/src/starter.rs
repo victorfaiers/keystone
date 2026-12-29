@@ -4,6 +4,9 @@ use crate::curriculum::Subject;
 use crate::model::{CardType, Priority};
 use crate::util::{local_date_key, DAY_MS};
 
+#[path = "starter_curated.rs"]
+mod curated;
+
 #[derive(Clone, Debug)]
 pub struct StarterCard {
     pub front: String,
@@ -46,10 +49,18 @@ fn c(front: &str, back: &str, explanation: &str, tag_list: &[&str]) -> StarterCa
     }
 }
 
-/// Curated starter cards for a subject. Every subject in the catalogue has a pack.
+/// Curated starter cards for a subject. Knowledge-heavy subjects have a pack;
+/// Spanish and the coursework art/media subjects deliberately have none.
 pub fn starter_cards(subject_id: &str) -> Vec<StarterCard> {
+    if curated::excluded_subject(subject_id) {
+        return Vec::new();
+    }
+    if let Some(cards) = curated::cards(subject_id) {
+        return cards;
+    }
     let mut cards = starter_cards_base(subject_id);
     cards.extend(extra_starter_cards(subject_id));
+    cards.extend(curated::extra_cards(subject_id));
     cards
 }
 
@@ -932,6 +943,10 @@ mod tests {
         let mut curated = 0;
         for subject in &cat {
             let cards = starter_cards(&subject.id);
+            if curated::excluded_subject(&subject.id) {
+                assert!(cards.is_empty(), "{} should not have built-in flashcards", subject.id);
+                continue;
+            }
             assert!(
                 cards.len() >= 8,
                 "{} should have at least 8 built-in cards, got {}",
@@ -940,6 +955,7 @@ mod tests {
             );
             let mut fronts = std::collections::HashSet::new();
             let mut has_cloze = false;
+            let mut has_choice = false;
             for card in &cards {
                 assert!(!card.front.trim().is_empty());
                 assert!(
@@ -959,12 +975,42 @@ mod tests {
                     has_cloze = true;
                     assert!(card.front.contains("{{c") && card.front.contains("::"), "{} cloze syntax", subject.id);
                 }
+                if card.tags.iter().any(|t| t == "choice") {
+                    has_choice = true;
+                    let line = card.explanation.lines().next().unwrap_or("");
+                    let wrongs: Vec<&str> = line
+                        .trim_start_matches("Wrong: ")
+                        .split('|')
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    assert_eq!(wrongs.len(), 3, "{} choice card needs three wrong answers: {}", subject.id, card.front);
+                    assert!(
+                        !wrongs.iter().any(|w| w.eq_ignore_ascii_case(card.back.trim())),
+                        "{} choice card repeats the correct answer as a wrong option: {}",
+                        subject.id,
+                        card.front
+                    );
+                    assert!(card.explanation.contains('\n'), "{} choice card needs a reason after the options", subject.id);
+                }
                 assert!(!card.tags.is_empty());
             }
             assert!(has_cloze, "{} should include at least one cloze card", subject.id);
+            if matches!(subject.id.as_str(), "history" | "english-language" | "english-literature") {
+                assert!(has_choice, "{} should include multiple-choice cards", subject.id);
+            }
             curated += 1;
         }
-        assert_eq!(curated, cat.len(), "every catalog subject should have starter cards");
+        assert_eq!(
+            curated,
+            cat.iter().filter(|s| !curated::excluded_subject(&s.id)).count(),
+            "every catalog subject with a built-in pack should have valid starter cards"
+        );
+        assert!(curated >= 30, "enough subjects should still have packs");
+        assert!(starter_cards("spanish").is_empty(), "Spanish has no built-in flashcard pack");
+        assert!(starter_cards("art-graphic-communication").is_empty(), "Graphics has no built-in flashcard pack");
+        assert!(starter_cards("history").iter().any(|c| c.front.contains("main aims")));
+        assert!(starter_cards("english-literature").iter().any(|c| c.front.contains("Mr Birling represent")));
     }
 
     #[test]

@@ -5,7 +5,7 @@ import type { App } from '../app';
 import type { RevisionVideo } from '../data/schema';
 import { ALL_VIDEOS, VIDEO_CHANNELS } from '../data/videos';
 import { esc, icon, plural, tint } from '../ui';
-import { loadVideoDownloaderStatus } from '../videoTools';
+import { loadVideoDownloaderStatus, loadVideoLibrary, savedPlayerSource } from '../videoTools';
 import { sectionTabs } from './sectionTabs';
 
 const SUBJECT_ORDER = [
@@ -50,7 +50,7 @@ function downloaderPanel(app: App): string {
   } else if (v.statusError) {
     statusHtml = `<p class="vid-status is-error">${icon('circle-alert')} ${esc(v.statusError)}</p><div class="vid-setup-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="video-status">${icon('refresh-cw')} Check again</button></div>`;
   } else if (st?.available) {
-    statusHtml = `<p class="vid-status is-ready">${icon('circle-check')} Downloader ready${st.version ? ` · yt-dlp ${esc(st.version)}` : ''} · ${st.ffmpeg ? 'MP4 up to 720p with sound' : 'MP4 in the best single-file quality (up to 360p with sound)'}</p>${st.ffmpeg ? '' : `<p class="vid-status-hint">${icon('info')} For 720p video with sound, ask the server admin to install ffmpeg. Without it, the downloader picks the best ready-made MP4 (usually 360p).</p>`}`;
+    statusHtml = `<p class="vid-status is-ready">${icon('circle-check')} Downloader ready${st.version ? ` · yt-dlp ${esc(st.version)}` : ''} · ${st.ffmpeg ? 'MP4 up to 720p with sound' : 'MP4 in the best single-file quality (up to 360p with sound)'} · English captions</p>${st.ffmpeg ? '' : `<p class="vid-status-hint">${icon('info')} ffmpeg was not found on the server, so Keystone picks the best ready-made MP4 (usually 360p with sound). To get 720p video with sound, install ffmpeg on the server or set KEYSTONE_FFMPEG to its path.</p>`}`;
   } else {
     statusHtml = `<div class="vid-setup">
       <p class="vid-status is-missing">${icon('download')} The downloader needs the free yt-dlp tool on your server. ${st?.can_setup ? 'Keystone can install it for you in one click (about 30 MB, internet needed on the server).' : 'Ask the server admin to install yt-dlp.'}</p>
@@ -67,7 +67,7 @@ function downloaderPanel(app: App): string {
       <div>
         <p class="eyebrow">Built-in tool</p>
         <h2>Video downloader <span class="vid-lite">lite</span></h2>
-        <p>Paste one YouTube link and Keystone saves that one video as an MP4 you can watch offline. No playlists, no channels, no clutter.</p>
+        <p>Paste one YouTube link and Keystone saves that video in <strong>My videos</strong> on this device, with English captions. Watch it offline inside the app. No playlists, no channels, no clutter.</p>
       </div>
     </div>
     ${statusHtml}
@@ -80,11 +80,95 @@ function downloaderPanel(app: App): string {
       <button type="submit" class="btn btn-primary" ${busy ? 'disabled' : ''}>${icon(busy ? 'loader-circle' : 'download', busy ? 'spin' : '')} ${busy ? 'Downloading…' : 'Download MP4'}</button>
     </form>
     ${busy ? `<div class="vid-progress" role="status" aria-live="polite">
-      <div class="vid-progress-head"><strong>${esc(v.downloadTitle)}</strong><span id="video-progress-label">${v.progress > 0 ? `Downloading ${v.progress}%` : 'Starting download…'}</span></div>
+      <div class="vid-progress-head"><strong>${esc(v.downloadTitle)}</strong><span id="video-progress-label">${v.progress > 0 ? `Downloading ${v.progress}%` : v.progress < 0 ? 'Downloading…' : 'Starting download…'}</span></div>
       <div class="vid-progress-track"><span class="vid-progress-fill" id="video-progress-fill" style="width:${v.progress > 0 ? v.progress : 4}%"></span></div>
     </div>` : ''}
     ${v.message ? `<p class="vid-message ${v.ok === true ? 'is-ok' : v.ok === false ? 'is-bad' : ''}">${icon(v.ok === true ? 'circle-check' : v.ok === false ? 'circle-alert' : 'info')} ${esc(v.message)}</p>` : ''}
-    <p class="vid-legal">${icon('info')} Download only videos you are allowed to save, for your own revision. Keystone is not affiliated with YouTube or any channel. Downloaded videos stay on this device.</p>
+    <p class="vid-legal">${icon('info')} Download only videos you are allowed to save, for your own revision. Keystone is not affiliated with YouTube or any channel. Downloaded videos stay in the app on this device.</p>
+  </section>`;
+}
+
+function fileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(2)} GB`;
+  return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
+function savedDate(ms: number): string {
+  if (!ms) return '';
+  try {
+    return new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  } catch {
+    return '';
+  }
+}
+
+/** My videos: offline library saved on this device, plus the in-app player. */
+function savedVideosPanel(app: App): string {
+  const v = app.ui.videos;
+  const items = v.library;
+  const anySaved = items.length > 0;
+  let playerHtml = '';
+  if (v.playingId) {
+    const item = items.find((x) => x.id === v.playingId);
+    const source = savedPlayerSource(app);
+    if (item && source) {
+      playerHtml = `<div class="vid-player-card">
+        <div class="vid-player-head">
+          <div>
+            <p class="eyebrow">${icon('circle-play')} Playing offline</p>
+            <h3>${esc(item.title)}</h3>
+          </div>
+          <div class="vid-player-actions">
+            ${item.hasCaptions
+              ? `<button type="button" id="saved-video-captions" class="btn btn-ghost btn-sm" data-action="video-captions" aria-pressed="${v.captionsOn}">${icon(v.captionsOn ? 'captions' : 'captions-off')} <span>${v.captionsOn ? 'Captions on' : 'Captions off'}</span></button>`
+              : `<span class="vid-no-captions">${icon('captions-off')} No English captions for this video</span>`}
+            <button type="button" class="btn btn-secondary btn-sm" data-action="video-player-close">${icon('x')} Close player</button>
+          </div>
+        </div>
+        <video id="saved-video-player" class="vid-player" controls playsinline preload="metadata" src="${source.videoUrl}">
+          ${source.trackUrl ? `<track kind="captions" src="${source.trackUrl}" srclang="en" label="English" ${v.captionsOn ? 'default' : ''} />` : ''}
+          This app cannot play this video.
+        </video>
+        <p class="vid-player-note">${icon('hard-drive-download')} Saved on this device. Plays without internet or the Keystone server.</p>
+      </div>`;
+    } else {
+      playerHtml = `<div class="vid-player-card is-loading"><p class="vid-status is-checking">${icon('loader-circle', 'spin')} Opening saved video…</p></div>`;
+    }
+  }
+  const listHtml = anySaved
+    ? `<div class="vid-saved-list">${items.map((item) => {
+        const playing = v.playingId === item.id;
+        return `<article class="vid-saved-item ${playing ? 'is-playing' : ''}">
+          <span class="vid-saved-icon">${icon('clapperboard')}</span>
+          <div class="vid-saved-main">
+            <h3>${esc(item.title)}</h3>
+            <p>${fileSize(item.size)}${item.savedAt ? ` · Saved ${savedDate(item.savedAt)}` : ''}${item.hasCaptions ? ` · ${icon('captions')} English captions` : ''}</p>
+          </div>
+          <div class="vid-saved-actions">
+            <button type="button" class="btn btn-primary btn-sm" data-action="video-play" data-id="${esc(item.id)}">${icon('play')} ${playing ? 'Restart' : 'Play offline'}</button>
+            <button type="button" class="icon-btn subtle danger-hover" data-action="video-delete" data-id="${esc(item.id)}" aria-label="Delete ${esc(item.title)} from this device" title="Delete from this device">${icon('trash-2')}</button>
+          </div>
+        </article>`;
+      }).join('')}</div>`
+    : v.libraryError
+      ? `<p class="vid-library-empty is-bad">${icon('circle-alert')} ${esc(v.libraryError)}</p>`
+      : v.libraryLoaded
+        ? `<p class="vid-library-empty">${icon('hard-drive-download')} No videos saved on this device yet. Download one above and it will appear here. Saved videos play offline, even without internet.</p>`
+        : `<p class="vid-library-empty">${icon('loader-circle', 'spin')} Checking saved videos on this device…</p>`;
+  return `<section class="vid-library panel" id="my-videos">
+    <div class="vid-library-head">
+      <div>
+        <p class="eyebrow">Offline library</p>
+        <h2>${icon('hard-drive-download')} My videos</h2>
+        <p>Videos downloaded in Keystone stay on this device. Play them here with captions, even offline.</p>
+      </div>
+      ${anySaved ? `<span class="vid-head-chip">${icon('circle-check')} ${plural(items.length, 'video')} saved offline</span>` : ''}
+    </div>
+    ${v.libraryError && anySaved ? `<p class="vid-library-empty is-bad">${icon('circle-alert')} ${esc(v.libraryError)}</p>` : ''}
+    ${v.libraryMessage ? `<p class="vid-library-message">${icon('info')} ${esc(v.libraryMessage)}</p>` : ''}
+    ${playerHtml}
+    ${listHtml}
   </section>`;
 }
 
@@ -122,6 +206,10 @@ export function renderVideos(app: App): string {
   if (!state.status && !state.statusLoading && !state.statusError) {
     setTimeout(() => void loadVideoDownloaderStatus(app), 0);
   }
+  // Read the saved-video list from this device once (deferred for the same reason).
+  if (!state.libraryLoaded) {
+    setTimeout(() => void loadVideoLibrary(app), 0);
+  }
   const present = SUBJECT_ORDER.filter((id) => ALL_VIDEOS.some((v) => v.subjectId === id));
   if (state.subjectId !== 'all' && !present.includes(state.subjectId)) state.subjectId = 'all';
   const list = ALL_VIDEOS
@@ -139,13 +227,14 @@ export function renderVideos(app: App): string {
       <div>
         <p class="eyebrow">Watch &amp; download</p>
         <h1 class="view-title">Revision videos</h1>
-        <p class="view-sub">${plural(totalVideos, 'curated video')} and ${plural(totalPlaylists, 'playlist')} from trusted GCSE channels. Watch on YouTube, or download one video as an MP4 to revise offline.</p>
+        <p class="view-sub">${plural(totalVideos, 'curated video')} and ${plural(totalPlaylists, 'playlist')} from trusted GCSE channels. Watch on YouTube, or save one video to My videos to revise offline in the app.</p>
       </div>
       <div class="head-actions">
         <span class="vid-head-chip">${icon('clapperboard')} History first · core subjects · options</span>
       </div>
     </header>
     ${sectionTabs(app, 'videos')}
+    ${savedVideosPanel(app)}
     ${downloaderPanel(app)}
     <div class="vid-filter-bar">
       <label class="ko-search vid-search">

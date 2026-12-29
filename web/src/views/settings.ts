@@ -200,34 +200,9 @@ function timetablePanel(app: App): string {
         : `<p class="field-help">${icon('info')} Import your school calendar above first. Then you can export a clean copy for your home Google account here.</p>`}
     </div>
     <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('timer')} Revision load and session lengths</h3><span>For each subject</span></div>
-      <p class="field-help">Choose how much revision each subject gets. <strong>Paused</strong> stops Smart Mix quizzes and drops the subject from the timetable — flashcards still open by hand. Session length sets how long one block lasts for that subject (10–90 minutes).</p>
-      <form class="revision-load-form" data-form="revision-load">
-        ${expanded.map((id) => {
-          const s = subjectInfo(app.catalog, id);
-          const load = revisionLoad(revCfg, id);
-          const mins = revisionMinutes(revCfg, id);
-          return `<div class="revision-load-row">
-            <span class="revision-load-name">${icon(s.icon)} ${esc(s.short_name || s.name)}</span>
-            <label class="field"><span class="field-label">Revision load</span>
-              <select class="select" name="load-${esc(id)}" aria-label="${esc(s.name)} revision load">
-                ${REVISION_LOAD_OPTIONS.map((o) => `<option value="${o.value}" ${load === o.value ? 'selected' : ''}>${o.label}</option>`).join('')}
-              </select>
-            </label>
-            <label class="field"><span class="field-label">Session length</span>
-              <select class="select" name="minutes-${esc(id)}" aria-label="${esc(s.name)} session length">
-                ${SESSION_MINUTE_OPTIONS.map((m) => `<option value="${m}" ${mins === m ? 'selected' : ''}>${m} min</option>`).join('')}
-              </select>
-            </label>
-          </div>`;
-        }).join('')}
-        <div class="form-actions"><button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save revision load</button></div>
-      </form>
-    </div>
-    <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('calendar-days')} Revision plan</h3><span>On the Calendar</span></div>
-      <p class="field-help">Choose subjects and blocks per day on the Calendar. School blocks start after lessons; free-day blocks start at 10:00. Paused subjects get no blocks.</p>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="timetable">${icon('arrow-right')} Open Calendar</button>
+      <div class="settings-block-head"><h3>${icon('calendar-days')} Revision timetable</h3><span>On the Calendar</span></div>
+      <p class="field-help">Choose how much each subject matters — <strong>Light</strong>, <strong>Normal</strong>, <strong>High</strong> or <strong>Paused</strong>. Keystone then works out how many revision blocks fill each day and which subjects get the most. Paused subjects stop appearing in Smart Mix and the timetable; flashcards still open by hand.</p>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="timetable">${icon('calendar-days')} Edit revision timetable</button>
     </div>
   </div>`;
 }

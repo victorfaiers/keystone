@@ -15,7 +15,7 @@ import { questionInRagTopic } from './data/topicAliases';
 import type { KnowledgeEntry, PaperQuestion } from './data/schema';
 import { clampConfig, loadPomo, modeMinutes, nextAfterFinish, savePomo } from './pomodoro';
 import type { PomoTarget } from './pomodoro';
-import { findSubtopic, subtopicSelectHtml } from './taskLinks';
+import { findSubtopic, subjectRagCounts, subtopicSelectHtml } from './taskLinks';
 import {
   applyTheme, checkedPoints, customPaperId, customPaperKey, dismissNotice, gradeFromPoints, loadActiveAttempt, loadCustomPapers,
   loadExamPlan, loadHistory, loadMistakes, loadMocks, loadPrefs, newId, questionTotal, readStore, recordMistakesFromAttempt, removeStore,
@@ -30,8 +30,9 @@ import { defaultBoardFor } from './examSchemes';
 import { allQuestions, customQuestions, findQuestion, questionsForPaper } from './paperBank';
 import { blankDraftQuestion, blankImportDraft, draftsToQuestions, extractPdfText, parsePaperJson, parsePaperText, type ImportDraft } from './paperImport';
 import {
-  BLOCK_MINUTES, defaultRevisionSubjects, exportTimetableIcs, hhmmFromMinutes, importIcsText, loadCalendar, loadRevisionStore,
-  loadUserEvents, minutesOf, normalizeRevisionConfig, saveCalendar, saveRevisionStore, saveUserEvents,
+  BLOCK_MINUTES, DEFAULT_SESSION_MINUTES, SESSION_MINUTE_OPTIONS, autoBlocksForLoads, defaultLoadFor, defaultRevisionSubjects,
+  exportTimetableIcs, hhmmFromMinutes, importIcsText, loadCalendar, loadRevisionStore, loadUserEvents, minutesOf,
+  normalizeRevisionConfig, saveCalendar, saveRevisionStore, saveUserEvents,
   type RevisionConfig, type RevisionOverride, type UserEvent,
 } from './revision';
 import { STUDY_LIST, loadTaskLists, taskListInfo, taskViewsFor } from './taskSystem';
@@ -2225,12 +2226,58 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
     case 'cal-event-open-task':
       openTaskEditorById(app, id);
       return true;
+    case 'open-revision-plan':
+      app.ui.modal = 'revision-plan';
+      app.ui.calTray = null;
+      app.render();
+      return true;
+    case 'rev-preset': {
+      // Quick presets in the Edit revision timetable popup: change the radio buttons only,
+      // so the student can check the result and press Save.
+      const form = document.querySelector('form[data-form="revision-plan"]') as HTMLFormElement | null;
+      if (!form) return true;
+      const names = Array.from(new Set(Array.from(form.querySelectorAll<HTMLInputElement>('input[data-change="revision-priority"]')).map((el) => el.name)));
+      const ids = names.map((n) => n.replace(/^load-/, '')).filter(Boolean);
+      const current = readRevisionFormLoads(form);
+      // Subjects the student has paused stay paused; presets only change active subjects.
+      const activeIds = ids.filter((sid) => (current[sid] ?? defaultLoadFor(sid)) > 0);
+      const next: Record<string, number> = {};
+      if (ds.preset === 'weakest' && activeIds.length > 0) {
+        // More red and amber RAG ratings means the subject needs more time.
+        const scored = activeIds
+          .map((sid) => {
+            const counts = subjectRagCounts(app, sid);
+            return { id: sid, weak: counts.red * 3 + counts.amber };
+          })
+          .sort((a, b) => b.weak - a.weak);
+        const boosted = Math.max(1, Math.ceil(scored.length / 3));
+        scored.forEach((entry, i) => {
+          next[entry.id] = entry.weak === 0 ? 1 : i < boosted ? 3 : 2;
+        });
+      } else {
+        for (const sid of activeIds) next[sid] = 2;
+      }
+      for (const sid of activeIds) {
+        const value = String(next[sid] ?? 2);
+        const input = form.querySelector<HTMLInputElement>(`input[name="load-${sid}"][value="${value}"]`);
+        if (input) input.checked = true;
+      }
+      refreshRevisionPreview(form);
+      app.toast(
+        ds.preset === 'weakest'
+          ? 'Subjects with the most red and amber topics are set to High. Check the list, then save.'
+          : 'Active subjects are set to Normal. Check the list, then save.',
+        'info',
+      );
+      return true;
+    }
     case 'cal-tips-dismiss':
-      try { localStorage.setItem('keystone.calendar.tips.v1', '1'); } catch { /* ignore */ }
+      if (app.ui.modal === 'cal-tips') app.ui.modal = null;
       app.render();
       return true;
     case 'cal-tips-show':
-      try { localStorage.removeItem('keystone.calendar.tips.v1'); } catch { /* ignore */ }
+      app.ui.modal = 'cal-tips';
+      app.ui.calTray = null;
       app.render();
       return true;
     case 'tt-open': {
@@ -2280,6 +2327,14 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
     }
     case 'rev-randomise': {
       const seed = Math.floor(Math.random() * 900000) + 1000;
+      const form = document.querySelector('form[data-form="revision-plan"]') as HTMLFormElement | null;
+      const seedInput = form?.querySelector<HTMLInputElement>('input[name="seed"]');
+      if (seedInput) {
+        // Inside the popup: shuffle the order when the student saves.
+        seedInput.value = String(seed);
+        app.toast('Subject order shuffled. Save the timetable to see the new order.', 'info');
+        return true;
+      }
       saveRevisionConfig(app, (c) => ({ ...c, seed }));
       app.toast('Revision plan shuffled. Each subject gets a new order.', 'success');
       app.render();
@@ -2536,6 +2591,33 @@ export function handleStudyInput(app: App, el: HTMLInputElement | HTMLTextAreaEl
 }
 
 /** Change events (selects). Returns true when handled. */
+/** Read the priority radios in the Edit revision timetable popup as a loads map. */
+function readRevisionFormLoads(form: HTMLFormElement): Record<string, number> {
+  const loads: Record<string, number> = {};
+  const data = new FormData(form);
+  for (const [key, value] of data.entries()) {
+    if (!key.startsWith('load-')) continue;
+    const id = key.slice(5);
+    const n = Number(value);
+    if (id && (n === 0 || n === 1 || n === 2 || n === 3)) loads[id] = n;
+  }
+  return loads;
+}
+
+/** Live preview in the popup: how many blocks the chosen priorities will plan each day. */
+function refreshRevisionPreview(form: HTMLFormElement): void {
+  const loads = readRevisionFormLoads(form);
+  const auto = autoBlocksForLoads(loads, Object.keys(loads));
+  const school = document.getElementById('rev-auto-school');
+  const holiday = document.getElementById('rev-auto-holiday');
+  if (school) school.textContent = String(auto.school);
+  if (holiday) holiday.textContent = String(auto.holiday);
+  form.querySelectorAll<HTMLInputElement>('input[data-change="revision-priority"]').forEach((input) => {
+    const label = input.closest('.rev-priority-opt');
+    label?.classList.toggle('is-on', input.checked);
+  });
+}
+
 export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean {
   if (el.id === 'timetable-input' || el.id === 'settings-timetable-input') {
     void handleCalendarFile(app, el as HTMLInputElement);
@@ -2555,6 +2637,11 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
     const info = app.catalog.find((s) => s.id === subjectId);
     const nameEl = document.querySelector('.cal-modal-summary strong');
     if (info && nameEl) nameEl.textContent = info.name;
+    return true;
+  }
+  if (kind === 'revision-priority') {
+    const form = el.closest('form') as HTMLFormElement | null;
+    if (form) refreshRevisionPreview(form);
     return true;
   }
   if (kind === 'papers-topic') {
@@ -2824,26 +2911,38 @@ export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<
   }
   if (form.dataset.form === 'revision-plan') {
     const data = new FormData(form);
-    const subjects = data.getAll('subjects').filter((v): v is string => typeof v === 'string' && v.length > 0);
-    if (subjects.length === 0) {
-      app.toast('Choose at least one subject for your revision plan.', 'error');
-      return true;
-    }
     const fallback = defaultRevisionSubjects(subjectIds(app.ws.profile));
     const store = loadRevisionStore();
-    // Keep the per-subject loads and session lengths saved in Settings when the plan is rebuilt.
-    const cfg = normalizeRevisionConfig({
-      subjects,
-      schoolBlocks: Number(data.get('schoolBlocks')),
-      holidayBlocks: Number(data.get('holidayBlocks')),
-      seed: Number(data.get('seed')),
-      loads: store.config?.loads,
-      minutes: store.config?.minutes,
-    }, fallback);
+    const base = normalizeRevisionConfig(store.config, fallback);
+    // The popup lists every subject in the profile (plus any saved earlier).
+    const pool = Array.from(new Set([...fallback, ...base.subjects]));
+    const loads: Record<string, number> = { ...base.loads };
+    for (const sid of pool) {
+      const raw = Number(data.get(`load-${sid}`));
+      if (raw === 0 || raw === 1 || raw === 2 || raw === 3) loads[sid] = raw;
+    }
+    const activeIds = pool.filter((sid) => (loads[sid] ?? defaultLoadFor(sid)) > 0);
+    if (activeIds.length === 0) {
+      app.toast('Keep at least one subject at Light, Normal or High so Keystone has something to plan.', 'error');
+      return true;
+    }
+    const minutesRaw = Number(data.get('minutes'));
+    const minutes = SESSION_MINUTE_OPTIONS.includes(minutesRaw) ? minutesRaw : DEFAULT_SESSION_MINUTES;
+    const nextMinutes: Record<string, number> = { ...base.minutes };
+    for (const sid of pool) nextMinutes[sid] = minutes;
+    const cfg = normalizeRevisionConfig(
+      { ...base, subjects: pool.length ? pool : fallback, seed: Number(data.get('seed')), loads, minutes: nextMinutes },
+      fallback,
+    );
     store.config = cfg;
     saveRevisionStore(store);
+    app.ui.modal = null;
     app.render();
-    app.toast('Revision plan saved.', 'success');
+    const auto = autoBlocksForLoads(cfg.loads, cfg.subjects);
+    app.toast(
+      `Revision timetable saved. About ${auto.school} block${auto.school === 1 ? '' : 's'} on a school day and ${auto.holiday} on free days.`,
+      'success',
+    );
     return true;
   }
   if (form.dataset.form === 'revision-block') {

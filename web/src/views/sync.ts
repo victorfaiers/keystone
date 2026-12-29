@@ -83,6 +83,8 @@ function accountTab(app: App): string {
   }
   const cloudOn = Boolean(account.settings.cloud_sync);
   const connected = cloudOn && meta.connected && Boolean(meta.code);
+  // The server cannot be reached right now: saved here, syncs later by itself.
+  const unreachable = app.ui.cloudUnreachable && status === 'offline';
   const statusTitle = !online
     ? (cloudOn ? 'Signed in — offline' : 'Signed in — this device only')
     : !cloudOn
@@ -93,9 +95,11 @@ function accountTab(app: App): string {
           ? 'Synced to your account'
           : status === 'error'
             ? 'Sync needs attention'
-            : connected
-              ? 'Connected'
-              : 'Ready to sync';
+            : unreachable
+              ? 'Saved on this device'
+              : connected
+                ? 'Connected'
+                : 'Ready to sync';
   const statusText = !online
     ? connected
       ? 'You are still signed in. Changes are saved on this device and sync to your account automatically when you reconnect.'
@@ -110,10 +114,12 @@ function accountTab(app: App): string {
           ? `Last synced ${fmtRelative(meta.lastSyncAt)}. Changes sync automatically while you work.`
           : status === 'error'
             ? app.ui.cloudMessage
-            : connected
-              ? `Last synced ${fmtRelative(meta.lastSyncAt)}. Press Sync now to check again.`
-              : 'Your work is saved on this device. Press Sync now to save it to your account.';
-  const statusIcon = !online || !cloudOn ? 'cloud-off' : status === 'syncing' ? 'loader-circle' : status === 'synced' ? 'cloud-upload' : status === 'error' ? 'circle-alert' : connected ? 'cloud' : 'cloud-off';
+            : unreachable
+              ? 'Your work is saved on this device. Keystone will sync it by itself when the sync server is reachable again.'
+              : connected
+                ? `Last synced ${fmtRelative(meta.lastSyncAt)}. Press Sync now to check again.`
+                : 'Your work is saved on this device. Press Sync now to save it to your account.';
+  const statusIcon = !online || !cloudOn || unreachable ? 'cloud-off' : status === 'syncing' ? 'loader-circle' : status === 'synced' ? 'cloud-upload' : status === 'error' ? 'circle-alert' : connected ? 'cloud' : 'cloud-off';
   const badges = [
     account.user.username ? `@${esc(account.user.username)}` : '',
     account.is_owner ? 'Owner' : account.role === 'admin' ? 'Admin' : '',
@@ -125,7 +131,7 @@ function accountTab(app: App): string {
       <div class="account-card-copy"><strong>${esc(account.user.name || 'Signed in')} ${badges}</strong><span>${esc(account.user.email)}</span></div>
       <button type="button" class="btn btn-ghost btn-sm" data-action="account-signout">${icon('log-out')} Sign out</button>
     </div>
-    <div class="sync-status-card status-${!online || !cloudOn ? 'offline' : status}">
+    <div class="sync-status-card status-${!online || !cloudOn || unreachable ? 'offline' : status}">
       <span class="sync-status-icon">${icon(statusIcon, status === 'syncing' ? 'spin' : '')}</span>
       <div><strong>${esc(statusTitle)}</strong><span>${esc(statusText)}</span></div>
     </div>

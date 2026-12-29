@@ -16,6 +16,7 @@ import {
   KeyRound, Unplug, Database, Terminal, Puzzle, List, Plug, CornerDownLeft, Brackets, Heart, Square, LogOut,
   PenTool, Box, LogIn, Repeat, CalendarPlus, GripVertical,
   Printer, Quote, Film, Video, LayoutGrid, CirclePlay, CloudDownload, Highlighter,
+  Captions, CaptionsOff, HardDriveDownload, MousePointerClick,
 } from 'lucide';
 
 /** Only icons actually used are included, which keeps the JS bundle small. */
@@ -36,6 +37,7 @@ export const ICONS: Record<string, unknown> = {
   KeyRound, Unplug, Database, Terminal, Puzzle, List, Plug, CornerDownLeft, Brackets, Heart, Square, LogOut,
   PenTool, Box, LogIn, Repeat, CalendarPlus, GripVertical,
   Printer, Quote, Film, Video, LayoutGrid, CirclePlay, CloudDownload, Highlighter,
+  Captions, CaptionsOff, HardDriveDownload, MousePointerClick,
 };
 
 /** Replace <i data-lucide="..."> placeholders with inline SVGs. Safe to call after partial DOM updates. */

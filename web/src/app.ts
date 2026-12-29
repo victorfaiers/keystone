@@ -1,7 +1,7 @@
 import {
   P2PClient, STORAGE, accountRestoreCloud, apiFetch, checkSignedIn, clearAccountCache, clearDeviceWorkspace, clearNativeStorage, command, ensureDailyLocalBackup, fetchServerInfo,
   getCloudMeta, hasAuthToken, initCore, isAbortError, isAiConfigured, isAppShell, isGuestMode, isNewerVersion, isOnline, isWorkspaceUntouched, loadAccountCache, markWorkspaceTouched,
-  nativeInvoke, replaceWorkspaceFromRecords, resolveServerBase, saveAccountCache, saveAuthToken, saveCloudMeta, setConnectivity, setGuestMode, stateJson, syncTransport, workspaceIdFor,
+  nativeInvoke, replaceWorkspaceFromRecords, resolveServerBase, saveAccountCache, saveAuthToken, saveCloudMeta, setConnectivity, setGuestMode, stateJson, isSyncUnreachable, syncTransport, workspaceIdFor,
 } from './core';
 import { clearPendingRestore, loadPendingRestore } from './backup';
 import { invalidateDocs, setDocListener } from './syncDocs';
@@ -55,10 +55,11 @@ import { renderHelpModal, renderNotices } from './views/help';
 import { renderAdminModal } from './views/admin';
 import { renderFeedbackModal } from './views/feedback';
 import { loadRevisionStore, revisionLoad } from './revision';
+import { closeSavedVideo } from './videoTools';
 import { PAPER_SUBJECTS, firstPaperId } from './data/paperSubjects';
 import { applyTheme, loadActiveAttempt, localDateInput } from './examStore';
 import { pomoTargetText } from './views/pomodoro';
-import { renderCalendarEventModal, renderRevisionBlockModal, renderTimetable } from './views/timetable';
+import { renderCalendarEventModal, renderCalendarTipsModal, renderRevisionBlockModal, renderRevisionPlanModal, renderTimetable } from './views/timetable';
 import { renderMoreMenu } from './views/more';
 import {
   calendarDragEnd, calendarDragOver, calendarDragStart, calendarDrop, completeFocusBlock, handleStudyAction, handleStudyChange,
@@ -101,11 +102,26 @@ const MOBILE_NAV: { route: Route | 'menu'; label: string; icon: string }[] = [
   { route: 'menu', label: 'More', icon: 'menu' },
 ];
 
+/** True inside the Android app shell (set on <html data-platform="android"> by main.ts). */
+function isAndroidPlatform(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.dataset.platform === 'android';
+}
+
+/** Short, gentle haptic tick on Android when the screen changes. */
+function hapticTick(): void {
+  if (!isAndroidPlatform()) return;
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(8);
+  } catch {
+    /* ignore */
+  }
+}
+
 export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.35';
+  version = '0.1.36';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -131,6 +147,8 @@ export class App {
   private keyBufferAt = 0;
   /** Set by ?sync=1 so the accountless sync panel opens after boot. */
   pendingGuestSync = false;
+  /** Android only: true while an overlay entry is pushed on the browser history stack. */
+  private androidOverlayEntry = false;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -147,15 +165,8 @@ export class App {
     app.catalog = info.catalog;
     app.version = info.version;
     app.ws = JSON.parse(stateJson()) as Workspace;
-    if (app.ws.profile) {
-      // Top up built-in starter decks with the cards shipped in this version.
-      try {
-        const refreshed = command('refresh_study_material');
-        if (refreshed.state) app.ws = JSON.parse(stateJson()) as Workspace;
-      } catch {
-        /* keep the saved workspace */
-      }
-    }
+    // Built-in starter cards are refreshed after the first paint (see backgroundBoot),
+    // so a big card update never slows down the app opening.
     // Synced preferences may differ from the early mirror read before the engine started.
     applyTheme();
     app.ui = app.defaultUi();
@@ -190,15 +201,10 @@ export class App {
       const cached = loadAccountCache();
       if (cached) app.applyAccountPayload(cached);
       const hasHint = Boolean(cached || meta.code || meta.connected || meta.sessionToken) || hasAuthToken();
-      if (!app.ui.account) {
-        if (isOnline()) {
-          const existing = await checkSignedIn();
-          if (existing) await app.applyAccountSession(existing);
-        }
-        // Online with no valid session: ask to sign in. Offline with a saved sync session:
-        // keep the desk open and let the server check and sync when the connection returns.
-        if (!app.ui.account && (isOnline() || !hasHint)) app.ui.authGate = true;
-      }
+      // Never wait for the network before the first paint. A saved session opens the desk
+      // straight away and the server check runs in the background (loadAccount). With no
+      // saved session at all, show the sign-in screen immediately.
+      if (!app.ui.account && (!hasHint || !app.ws.profile)) app.ui.authGate = true;
     }
     if (wantGuestSync) app.ui.authGate = false;
     if (!app.ui.authGate) {
@@ -245,6 +251,21 @@ export class App {
 
   private async backgroundBoot(): Promise<void> {
     this.bindLifecycle();
+    // Top up built-in starter decks with the cards shipped in this version (and remove old
+    // built-in cards that are no longer part of a pack). Runs after the first frame so the
+    // app opens at once, even when many starter cards change.
+    if (this.ws.profile) {
+      try {
+        const refreshed = command('refresh_study_material');
+        if (refreshed.state) {
+          this.ws = JSON.parse(stateJson()) as Workspace;
+          this.refreshAnalytics();
+          if (!this.isTyping() && !this.ui.onboarding && !this.ui.study && !this.ui.authGate) this.render();
+        }
+      } catch {
+        /* keep the saved workspace */
+      }
+    }
     if (this.ws.profile && !this.ui.onboarding) void this.consumeWidgetRoute();
     this.scheduleSnapshotSave(1200);
     this.ticker = window.setInterval(() => this.focusTick(), 1000);
@@ -314,6 +335,27 @@ export class App {
         if (route === 'papers' || this.ui.route === 'papers') this.clearFinishedPaperResults();
         this.ui.route = route;
         this.render();
+      }
+    });
+    // Android hardware Back: close the open overlay, or return to the previous page.
+    window.addEventListener('popstate', (event) => {
+      if (!isAndroidPlatform()) return;
+      if (this.androidOverlayEntry) {
+        this.androidOverlayEntry = false;
+        this.closeAndroidOverlay();
+        this.render();
+        return;
+      }
+      const state = event.state as { ksRoute?: string } | null;
+      const fromState = state && typeof state.ksRoute === 'string' && ROUTES.includes(state.ksRoute as Route) ? (state.ksRoute as Route) : null;
+      const route = fromState || this.routeFromHash();
+      if (route && route !== this.ui.route && this.ws.profile) {
+        this.ui.route = route;
+        this.ui.modal = null;
+        this.ui.study = null;
+        this.ui.calTray = null;
+        this.render();
+        hapticTick();
       }
     });
     document.addEventListener('visibilitychange', () => {
@@ -392,6 +434,7 @@ export class App {
       },
       p2p: { status: 'idle', message: '', peers: 0, active: false },
       cloudStatus: 'offline',
+      cloudUnreachable: false,
       cloudMessage: '',
       authMode: 'login',
       authError: '',
@@ -443,6 +486,12 @@ export class App {
         statusError: '',
         setupBusy: false,
         customUrl: '',
+        library: [],
+        libraryLoaded: false,
+        playingId: '',
+        captionsOn: true,
+        libraryMessage: '',
+        libraryError: '',
       },
       answers: { subjectId: 'all', openId: null },
       papers: this.defaultPapersUi(),
@@ -706,6 +755,69 @@ export class App {
     }
     if (!overlayOpen && this.ui.modal === null) this.scheduleSnapshotSave(1500);
     if (!this.ui.authGate && this.ws.profile && !this.ui.onboarding) this.scheduleWidgetSnapshot();
+    this.syncAndroidHistory();
+  }
+
+  /** Android: keep a history entry while an overlay is open, so hardware Back closes it. */
+  private syncAndroidHistory(): void {
+    if (!isAndroidPlatform() || typeof history === 'undefined') return;
+    const overlayOpen = Boolean(this.ui.modal || this.ui.study || this.ui.cover || this.ui.calTray);
+    if (overlayOpen && !this.androidOverlayEntry) {
+      try {
+        history.pushState({ ksOverlay: true }, '', window.location.hash || `#/${this.ui.route}`);
+        this.androidOverlayEntry = true;
+      } catch {
+        /* ignore */
+      }
+    } else if (!overlayOpen && this.androidOverlayEntry) {
+      this.androidOverlayEntry = false;
+      try {
+        history.back();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** Close the top-most overlay (used by Android Back). */
+  private closeAndroidOverlay(): void {
+    if (this.ui.study) {
+      this.ui.study = null;
+    } else if (this.ui.modal) {
+      this.ui.modal = null;
+    } else if (this.ui.calTray) {
+      this.ui.calTray = null;
+    } else if (this.ui.cover) {
+      this.ui.cover = null;
+    }
+  }
+
+  /** App-bar Back button (Android): overlays first, then the parent page. */
+  androidBack(): void {
+    if (this.ui.study || this.ui.modal || this.ui.calTray || this.ui.cover) {
+      this.closeAndroidOverlay();
+      this.render();
+      hapticTick();
+      return;
+    }
+    if (this.ui.videos.playingId) {
+      closeSavedVideo(this);
+      hapticTick();
+      return;
+    }
+    if (['subject', 'rag', 'knowledge', 'recall'].includes(this.ui.route)) {
+      this.go('subjects');
+      return;
+    }
+    if (this.ui.route === 'progress') {
+      this.go('papers');
+      return;
+    }
+    if (this.ui.route === 'focus') {
+      this.go('study');
+      return;
+    }
+    if (!MOBILE_NAV.some((item) => item.route === this.ui.route)) this.go('home');
   }
 
   applyFocusAfter(): void {
@@ -782,10 +894,14 @@ export class App {
         return renderTaskListModal(this);
       case 'subject':
         return renderSubjectModal(this);
+      case 'revision-plan':
+        return renderRevisionPlanModal(this);
       case 'revision-block':
         return renderRevisionBlockModal(this);
       case 'calendar-event':
         return renderCalendarEventModal(this);
+      case 'cal-tips':
+        return renderCalendarTipsModal(this);
       case 'menu':
         return renderMoreMenu(this);
       case 'paper-import':
@@ -844,6 +960,11 @@ export class App {
       iconName = 'loader-circle';
       title = 'Syncing…';
       sub = 'Talking to your server';
+    } else if (meta.connected && meta.code && this.ui.cloudUnreachable && this.ui.cloudStatus === 'offline') {
+      tone = 'offline';
+      iconName = 'cloud-off';
+      title = 'Saved on this device';
+      sub = 'Syncs when the server is back';
     } else if (meta.connected && meta.code) {
       if (this.ui.cloudStatus === 'error') {
         tone = 'error';
@@ -877,6 +998,7 @@ export class App {
     if (!isOnline()) return 'cloud-off';
     if (account && !account.settings.cloud_sync) return 'cloud-off';
     if (this.ui.cloudStatus === 'syncing') return 'loader-circle';
+    if (meta.connected && meta.code && this.ui.cloudUnreachable && this.ui.cloudStatus === 'offline') return 'cloud-off';
     if (meta.connected && meta.code) return this.ui.cloudStatus === 'error' ? 'circle-alert' : this.ui.cloudStatus === 'synced' ? 'cloud-upload' : 'cloud';
     return 'cloud-off';
   }
@@ -906,6 +1028,8 @@ export class App {
       const badge = item.route === 'tasks' && taskBadge > 0 ? `<span class="nav-badge">${taskBadge}</span>` : '';
       return `<button type="button" class="mobile-nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}${badge}<span>${esc(item.label)}</span></button>`;
     }).join('');
+
+    if (isAndroidPlatform()) return this.renderAndroidShell(view, mobileNav);
 
     return `<div class="app-shell" style="--paper-dots:1">
       <aside class="sidebar">
@@ -944,6 +1068,73 @@ export class App {
     </div>`;
   }
 
+  /** Native-style title for the Android app bar. */
+  private androidScreenTitle(): string {
+    const p = this.ws.profile;
+    switch (this.ui.route) {
+      case 'home':
+        return p?.name ? `Hi, ${p.name.trim().split(/\s+/)[0]}` : 'Keystone';
+      case 'tasks':
+        return 'Tasks';
+      case 'timetable':
+        return 'Calendar';
+      case 'study':
+      case 'focus':
+        return 'Study';
+      case 'subjects':
+        return 'Subjects';
+      case 'subject':
+        return this.catalog.find((s) => s.id === this.ui.subjectPage.id)?.short_name || 'Subject';
+      case 'rag':
+        return 'RAG tracker';
+      case 'knowledge':
+        return 'Knowledge organisers';
+      case 'recall':
+        return 'Flashcards';
+      case 'papers':
+        return 'Exam practice';
+      case 'progress':
+        return 'Progress';
+      case 'notes':
+        return 'Vault';
+      case 'tutor':
+        return 'Tutor';
+      case 'videos':
+        return 'Videos';
+      case 'answers':
+        return 'Model answers';
+      default:
+        return 'Keystone';
+    }
+  }
+
+  /**
+   * Android app shell: an app bar with Back, the screen title, sync and settings, a single
+   * scrolling content area and a fixed bottom navigation bar. It replaces the desktop
+   * sidebar/topbar layout so the Android app feels like a native app, not a web page.
+   */
+  private renderAndroidShell(view: string, mobileNav: string): string {
+    const profile = this.ws.profile!;
+    const isRoot = MOBILE_NAV.some((item) => item.route === this.ui.route);
+    const title = this.androidScreenTitle();
+    return `<div class="app-shell android-shell" style="--paper-dots:1">
+      <header class="android-appbar">
+        ${isRoot
+          ? `<span class="android-brand" aria-hidden="true"><span class="brand-mark">${icon('layers')}</span></span>`
+          : `<button type="button" class="android-back" data-action="android-back" aria-label="Go back">${icon('arrow-left')}</button>`}
+        <div class="android-appbar-title"><strong>${esc(title)}</strong></div>
+        <div class="android-appbar-actions">
+          ${this.ui.appUpdate.available ? `<button type="button" class="icon-btn bordered" data-action="open-app-update" aria-label="Update Keystone to version ${esc(this.ui.appUpdate.latestVersion)}" title="Update Keystone">${icon('download')}</button>` : ''}
+          ${this.timerChipHtml()}
+          <button type="button" class="icon-btn bordered" data-action="open-sync" data-sync-pill-icon aria-label="Sync status">${icon(this.syncPillIconName(), this.ui.cloudStatus === 'syncing' ? 'spin' : '')}</button>
+          <button type="button" class="android-avatar" data-action="open-settings" aria-label="Open settings">${esc(initials(profile.name))}</button>
+        </div>
+      </header>
+      <main class="main android-main" id="main-scroll">${renderNotices(this)}${view}</main>
+      <nav class="mobile-nav android-nav" aria-label="Main navigation">${mobileNav}</nav>
+    </div>`;
+  }
+
   refreshSyncPillDom(): void {
     document.querySelectorAll('[data-sync-pill]').forEach((el) => { el.innerHTML = this.syncPillHtml(); });
     document.querySelectorAll('[data-sync-pill-icon]').forEach((el) => { el.innerHTML = icon(this.syncPillIconName(), this.ui.cloudStatus === 'syncing' ? 'spin' : ''); });
@@ -960,14 +1151,27 @@ export class App {
 
   go(route: Route): void {
     if (!ROUTES.includes(route)) return;
+    const previousRoute = this.ui.route;
     if (route === 'papers' || this.ui.route === 'papers') this.clearFinishedPaperResults();
     if (route !== 'timetable') this.ui.calTray = null;
     this.ui.route = route;
     this.ui.modal = null;
     this.persistUi();
     try {
-      if (window.location.hash !== `#/${route}`) history.replaceState(null, '', `#/${route}`);
+      const hash = `#/${route}`;
+      if (isAndroidPlatform()) {
+        // Android: tab roots replace the current entry; sub-pages and detail screens push
+        // an entry so the hardware Back button steps back through pages like a native app.
+        const isRootTab = MOBILE_NAV.some((item) => item.route === route);
+        const hadOverlay = this.androidOverlayEntry;
+        this.androidOverlayEntry = false;
+        if (!hadOverlay && route !== previousRoute && !isRootTab) history.pushState({ ksRoute: route }, '', hash);
+        else history.replaceState({ ksRoute: route }, '', hash);
+      } else if (window.location.hash !== hash) {
+        history.replaceState(null, '', hash);
+      }
     } catch { /* ignore */ }
+    if (route !== previousRoute) hapticTick();
     if (route === 'notes') this.ensureNoteDraft();
     if (route === 'subject' && !this.ui.subjectPage.id) {
       this.ui.subjectPage.id = subjectIds(this.ws.profile)[0] || 'chemistry';
@@ -1325,6 +1529,7 @@ export class App {
       // Offline mode: everything is already saved in this browser. The online event retries this sync.
       this.clearCloudRetry();
       this.ui.cloudStatus = 'offline';
+      this.ui.cloudUnreachable = false;
       this.ui.cloudMessage = 'You are offline. Changes are saved on this device and sync when you reconnect.';
       if (manual && !this.isTyping()) this.render();
       else this.refreshSyncPillDom();
@@ -1340,6 +1545,7 @@ export class App {
     }
     this.cloudSyncing = true;
     this.ui.cloudStatus = 'syncing';
+    this.ui.cloudUnreachable = false;
     this.ui.cloudMessage = '';
     if (manual && !this.isTyping()) this.render();
     else this.refreshSyncPillDom();
@@ -1369,6 +1575,7 @@ export class App {
       const next = { ...meta, cursor: response.cursor, lastSyncAt: Date.now(), connected: true };
       saveCloudMeta(next);
       this.ui.cloudStatus = 'synced';
+      this.ui.cloudUnreachable = false;
       this.ui.cloudMessage = `Synced ${fmtRelative(next.lastSyncAt)}`;
       this.cloudRetryDelay = 4000;
       this.clearCloudRetry();
@@ -1398,10 +1605,22 @@ export class App {
     } catch (error) {
       if (!isOnline()) {
         this.ui.cloudStatus = 'offline';
+        this.ui.cloudUnreachable = false;
         this.ui.cloudMessage = 'You are offline. Changes are saved on this device and sync when you reconnect.';
         if (manual) this.toast('You are offline. Your work is saved here and syncs when you reconnect.', 'info');
+      } else if (isSyncUnreachable(error)) {
+        // Normal offline use: the server (or the network path to it) is down for now.
+        // Everything is saved on this device and sync retries by itself; do not shout an error.
+        this.ui.cloudStatus = 'offline';
+        this.ui.cloudUnreachable = true;
+        this.ui.cloudMessage = 'Saved on this device. Sync will try again when the server is back.';
+        this.scheduleCloudRetry();
+        if (manual && !this.isTyping()) {
+          this.toast('Saved on this device. Sync will try again when the server is back.', 'info');
+        }
       } else {
         this.ui.cloudStatus = 'error';
+        this.ui.cloudUnreachable = false;
         this.ui.cloudMessage = errorMessage(error);
         // Keep trying in the background: a short dropout or a sleeping server must not stop sync.
         this.scheduleCloudRetry();
@@ -1536,6 +1755,7 @@ export class App {
         queue,
         index: 0,
         revealed: false,
+        choicePick: null,
         logIds: [],
         modeLabel: opts.modeLabel,
         deckId: opts.deckId,
@@ -1626,6 +1846,8 @@ export class App {
       }
       const outcome = await this.applyAccountSession(data as AccountPayload);
       if (this.ui) {
+        // The session was checked in the background after an instant start: open the desk now.
+        if (this.ui.account) this.ui.authGate = false;
         if (!this.isTyping()) this.render();
         else this.refreshSyncPillDom();
       }

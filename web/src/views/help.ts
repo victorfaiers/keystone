@@ -1,6 +1,7 @@
 import type { App } from '../app';
 import { loadNotices } from '../examStore';
 import { esc, icon, renderMarkdown } from '../ui';
+import { isTouchUI } from '../vault';
 
 const TOPICS: { id: string; label: string; title: string; body: string }[] = [
   {
@@ -32,10 +33,11 @@ const TOPICS: { id: string; label: string; title: string; body: string }[] = [
     title: 'Plan your week on the Calendar',
     body: [
       'The Calendar shows your school lessons (from your imported `.ics` file) next to your revision blocks, your own events and the time you book for tasks. Use the arrows to move a week and **This week** to come back.',
-      'Click any free time to open the **task tray**. Drag a task onto a revision block to link it to that block, or drop it on free time to book that slot. On a phone, tap a task, then tap a block or time. You can also type a new task in the tray.',
-      'Press **Add event** to add your own event. Click any event or booked task block to edit its time, mark the task done or remove it from the timetable.',
-      'Click a revision block to change its subject, link a task or subtopic, or type a **new task** for that block. Keystone adds the task to Study plan and links it to the block. Generated revision blocks stay clear of lessons and your own events.',
-      'The tips card explains the planner on first use. Press **Got it** to dismiss it and **How to plan** to show it again. Your events and booked tasks sync to your account like your revision plan.',
+      'Click or tap any free time to open the **task tray**. Drag a task onto a revision block to link it to that block, or drop it on free time to book that slot. On a phone, tap a task, then tap a block or time. You can also type a new task in the tray.',
+      'Press **Add event** to add your own event. Click or tap any event or booked task block to edit its time, mark the task done or remove it from the timetable.',
+      'Click or tap a revision block to change its subject, link a task or subtopic, or type a **new task** for that block. Keystone adds the task to Study plan and links it to the block. Generated revision blocks stay clear of lessons and your own events.',
+      'Press **Edit revision timetable** to open the priorities popup. Set each subject to **Light**, **Normal**, **High** or **Paused**: Keystone then works out how many revision blocks fill each school day and each free day, and which subjects get the most. Press **How to plan** at the bottom of the calendar for quick tips.',
+      'Your events and booked tasks sync to your account like your revision plan.',
       'To use your school timetable in your home Google account, open **Settings → Timetable → Google Calendar · export**.',
     ].join('\n\n'),
   },
@@ -119,8 +121,24 @@ const TOPICS: { id: string; label: string; title: string; body: string }[] = [
   },
 ];
 
+/**
+ * Help text for the device in use. On phones and the Android app there are no keyboard
+ * shortcuts, so those lines are replaced with touch-first guidance.
+ */
+function helpBodyForDevice(topic: { id: string; body: string }): string {
+  if (!isTouchUI()) return topic.body;
+  const body = topic.body.replace(/\bClick\b/g, 'Tap').replace(/\bclick\b/g, 'tap');
+  if (topic.id !== 'start') return body;
+  const kept = body
+    .split('\n\n')
+    .filter((line) => !/Ctrl K|⌘ K|Press \*\*\?\*\*/.test(line));
+  kept.push('- Open **Help** any time from **More → Help**, or from **Settings**.');
+  return kept.join('\n\n');
+}
+
 export function renderHelpModal(app: App): string {
   const current = TOPICS.find((t) => t.id === app.ui.helpTopic) || TOPICS[0];
+  const body = helpBodyForDevice(current);
   return `<div class="modal-backdrop" data-action="modal-backdrop">
     <div class="modal help-modal" role="dialog" aria-modal="true" aria-label="Help">
       <header class="modal-head">
@@ -130,7 +148,7 @@ export function renderHelpModal(app: App): string {
       <div class="help-tabs" role="tablist" aria-label="Help topics">
         ${TOPICS.map((t) => `<button type="button" role="tab" aria-selected="${t.id === current.id}" class="chip ${t.id === current.id ? 'is-active' : ''}" data-action="help-topic" data-topic="${t.id}">${esc(t.label)}</button>`).join('')}
       </div>
-      <div class="help-body md-body">${renderMarkdown(current.body)}</div>
+      <div class="help-body md-body">${renderMarkdown(body)}</div>
       <div class="modal-actions">
         <button type="button" class="btn btn-secondary" data-action="open-paper-import">${icon('file-up')} Import a paper</button>
         <button type="button" class="btn btn-secondary" data-action="open-feedback">${icon('message-square')} Send feedback</button>

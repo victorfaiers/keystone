@@ -57,7 +57,7 @@ if (existsSync(gradlePath)) {
 // ---------------------------------------------------------------- Manifest
 if (existsSync(manifestPath)) {
   let manifest = read(manifestPath);
-  const permissions = ['ACCESS_NETWORK_STATE', 'ACCESS_LOCAL_NETWORK', 'REQUEST_INSTALL_PACKAGES', 'RECEIVE_BOOT_COMPLETED'];
+  const permissions = ['ACCESS_NETWORK_STATE', 'ACCESS_LOCAL_NETWORK', 'REQUEST_INSTALL_PACKAGES', 'RECEIVE_BOOT_COMPLETED', 'VIBRATE'];
   for (const perm of permissions) {
     if (manifest.includes(`android.permission.${perm}`)) continue;
     const line = `    <uses-permission android:name="android.permission.${perm}" />`;

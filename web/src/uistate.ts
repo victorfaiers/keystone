@@ -21,6 +21,8 @@ export interface StudyState {
   queue: Card[];
   index: number;
   revealed: boolean;
+  /** Option picked on a multiple-choice card (null before the student picks). */
+  choicePick: number | null;
   logIds: { logId: string; cardId: string }[];
   modeLabel: string;
   deckId?: string;
@@ -268,6 +270,31 @@ export interface VideosUi {
   statusError: string;
   setupBusy: boolean;
   customUrl: string;
+  /** Videos saved on this device for offline playback. */
+  library: SavedVideo[];
+  /** True once the saved-video library has been read from the device. */
+  libraryLoaded: boolean;
+  /** Id of the saved video open in the in-app player (empty = none). */
+  playingId: string;
+  /** Whether the open player shows captions. */
+  captionsOn: boolean;
+  /** Short status line for library actions (play, delete). */
+  libraryMessage: string;
+  /** True while the device has no room or IndexedDB is unavailable. */
+  libraryError: string;
+}
+
+/** A downloaded video kept in IndexedDB on this device, so it plays offline in the app. */
+export interface SavedVideo {
+  id: string;
+  title: string;
+  filename: string;
+  size: number;
+  mime: string;
+  savedAt: number;
+  durationSec?: number;
+  hasCaptions: boolean;
+  sourceUrl: string;
 }
 
 /** Grade 9 model answers library. */
@@ -365,8 +392,10 @@ export type ModalKind =
   | 'task'
   | 'task-list'
   | 'subject'
+  | 'revision-plan'
   | 'revision-block'
   | 'calendar-event'
+  | 'cal-tips'
   | 'palette'
   | 'menu'
   | 'paper-import'
@@ -388,6 +417,8 @@ export interface UIState {
   syncDraft: SyncDraft;
   p2p: P2PUi;
   cloudStatus: 'offline' | 'syncing' | 'synced' | 'error';
+  /** True when the last sync could not reach the server (normal offline use; retries by itself). */
+  cloudUnreachable: boolean;
   cloudMessage: string;
   /** Sign in / create account form inside Account and on the first-screen sign in. */
   authMode: 'login' | 'register';

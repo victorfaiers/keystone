@@ -1016,35 +1016,105 @@ impl Workspace {
                 Some(s) => s,
                 None => continue,
             };
-            let has_deck = self.decks.iter().any(|d| !d.deleted && d.subject_id.as_deref() == Some(subject_id.as_str()));
+            let pack = starter::starter_cards(&subject.id);
+            let pack_fronts: HashSet<String> = pack.iter().map(|s| s.front.trim().to_lowercase()).collect();
             // "fresh" is true for a new deck; false when topping up an existing starter deck.
             let mut target_deck: Option<(String, bool)> = None;
-            if !has_deck {
-                let deck_id = self.next_id("deck", now_ms);
-                let rev = self.tick(now_ms);
-                self.decks.push(Deck {
-                    id: deck_id.clone(),
-                    title: format!("{} · Starter deck", subject.short_name),
-                    subject_id: Some(subject.id.clone()),
-                    description: "Built-in starter cards. Edit, suspend or add your own.".into(),
-                    color: Some(subject.color.clone()),
-                    created_at: now_ms,
-                    updated_at: now_ms,
-                    rev,
-                    deleted: false,
-                });
-                target_deck = Some((deck_id, true));
-            } else if let Some(deck) = self
-                .decks
-                .iter()
-                .filter(|d| !d.deleted && d.subject_id.as_deref() == Some(subject_id.as_str()))
-                .min_by_key(|d| d.created_at)
-            {
-                // Add newly shipped starter cards to an existing starter deck. Decks without any
-                // starter cards (for example a deck the student made) are left alone.
-                let has_starter = self.cards.iter().any(|c| c.deck_id == deck.id && c.tags.iter().any(|t| t == "starter"));
-                if has_starter {
-                    target_deck = Some((deck.id.clone(), false));
+            if pack.is_empty() {
+                // Subjects without a built-in pack (for example Spanish, Graphics and the
+                // coursework art/media subjects) keep only the cards the student wrote.
+                // Remove old built-in starter cards, and drop a starter deck left empty.
+                let stale_cards: Vec<String> = self
+                    .cards
+                    .iter()
+                    .filter(|c| {
+                        !c.deleted
+                            && c.subject_id.as_deref() == Some(subject_id.as_str())
+                            && c.tags.iter().any(|t| t == "starter")
+                    })
+                    .map(|c| c.id.clone())
+                    .collect();
+                for card_id in stale_cards {
+                    let rev = self.tick(now_ms);
+                    if let Some(card) = self.cards.iter_mut().find(|c| c.id == card_id) {
+                        card.deleted = true;
+                        card.updated_at = now_ms;
+                        card.rev = rev;
+                    }
+                }
+                let empty_starter_decks: Vec<String> = self
+                    .decks
+                    .iter()
+                    .filter(|d| {
+                        !d.deleted
+                            && d.subject_id.as_deref() == Some(subject_id.as_str())
+                            && d.title.ends_with(" · Starter deck")
+                            && !self.cards.iter().any(|c| c.deck_id == d.id && !c.deleted)
+                    })
+                    .map(|d| d.id.clone())
+                    .collect();
+                for deck_id in empty_starter_decks {
+                    let rev = self.tick(now_ms);
+                    if let Some(deck) = self.decks.iter_mut().find(|d| d.id == deck_id) {
+                        deck.deleted = true;
+                        deck.updated_at = now_ms;
+                        deck.rev = rev;
+                    }
+                }
+            } else {
+                let has_deck = self.decks.iter().any(|d| !d.deleted && d.subject_id.as_deref() == Some(subject_id.as_str()));
+                if !has_deck {
+                    let deck_id = self.next_id("deck", now_ms);
+                    let rev = self.tick(now_ms);
+                    self.decks.push(Deck {
+                        id: deck_id.clone(),
+                        title: format!("{} · Starter deck", subject.short_name),
+                        subject_id: Some(subject.id.clone()),
+                        description: "Built-in starter cards. Edit, suspend or add your own.".into(),
+                        color: Some(subject.color.clone()),
+                        created_at: now_ms,
+                        updated_at: now_ms,
+                        rev,
+                        deleted: false,
+                    });
+                    target_deck = Some((deck_id, true));
+                } else if let Some(deck) = self
+                    .decks
+                    .iter()
+                    .filter(|d| !d.deleted && d.subject_id.as_deref() == Some(subject_id.as_str()))
+                    .min_by_key(|d| d.created_at)
+                {
+                    // Add newly shipped starter cards to an existing starter deck. Decks without any
+                    // starter cards (for example a deck the student made) are left alone.
+                    let has_starter = self.cards.iter().any(|c| c.deck_id == deck.id && c.tags.iter().any(|t| t == "starter"));
+                    if has_starter {
+                        target_deck = Some((deck.id.clone(), false));
+                    }
+                }
+                if let Some((deck_id, fresh)) = target_deck.clone() {
+                    if !fresh {
+                        // Replace old built-in cards that are no longer in the curated pack
+                        // (for example generic skill cards). Student-made cards are untouched.
+                        let stale_cards: Vec<String> = self
+                            .cards
+                            .iter()
+                            .filter(|c| {
+                                c.deck_id == deck_id
+                                    && !c.deleted
+                                    && c.tags.iter().any(|t| t == "starter")
+                                    && !pack_fronts.contains(&c.front.trim().to_lowercase())
+                            })
+                            .map(|c| c.id.clone())
+                            .collect();
+                        for card_id in stale_cards {
+                            let rev = self.tick(now_ms);
+                            if let Some(card) = self.cards.iter_mut().find(|c| c.id == card_id) {
+                                card.deleted = true;
+                                card.updated_at = now_ms;
+                                card.rev = rev;
+                            }
+                        }
+                    }
                 }
             }
             if let Some((deck_id, fresh)) = target_deck {

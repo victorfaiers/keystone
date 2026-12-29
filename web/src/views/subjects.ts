@@ -85,9 +85,6 @@ export function renderSubjects(app: App): string {
         <h1 class="view-title">Subjects</h1>
         <p class="view-sub">${plural(ids.length, 'subject')} · ${profile.science_route === 'triple' ? 'Triple Science' : 'Combined Science'} · Maths ${profile.maths_tier === 'higher' ? 'Higher' : 'Foundation'}</p>
       </div>
-      <div class="head-actions">
-        <button type="button" class="btn btn-secondary" data-action="edit-subjects">${icon('sliders-horizontal')} Edit subjects &amp; tiers</button>
-      </div>
     </header>
 
     ${sectionTabs(app, 'subjects')}
@@ -111,5 +108,8 @@ export function renderSubjects(app: App): string {
         ? `<div class="empty-state compact">${icon('search')}<h3>No subjects match that search</h3><p>Try a different word or category.</p></div>`
         : `<div class="explore-grid">${filtered.map((s) => exploreCard(app, s, ids, profile.options.length)).join('')}</div>`}
     </details>
+    <div class="subjects-foot">
+      <button type="button" class="subjects-edit-link" data-action="edit-subjects">${icon('sliders-horizontal')} Edit subjects &amp; tiers</button>
+    </div>
   </div>`;
 }

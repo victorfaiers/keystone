@@ -1037,6 +1037,18 @@ export function resolveServerBase(serverUrl: string): string {
   return base || window.location.origin;
 }
 
+/** Error used when the sync server cannot be reached right now (offline use is fine; sync retries later). */
+function syncUnreachableError(): Error {
+  const error = new Error('Sync will resume when the sync server is back.') as Error & { code?: string };
+  error.code = 'sync_unreachable';
+  return error;
+}
+
+/** True when a sync attempt failed because the server or network is not reachable right now. */
+export function isSyncUnreachable(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && (error as { code?: string }).code === 'sync_unreachable');
+}
+
 export async function syncTransport(
   serverUrl: string,
   workspace: string,
@@ -1054,7 +1066,12 @@ export async function syncTransport(
       body: JSON.stringify({ workspace, since, records }),
     }), 20000);
   } catch {
-    throw new Error(`Could not reach the sync server at ${base}. Check the URL and your connection.`);
+    throw syncUnreachableError();
+  }
+  // A reverse proxy answers 502/503/504 while the Keystone server restarts or is down.
+  // Treat that like an unreachable server, not a sync error the student must fix.
+  if (response.status === 502 || response.status === 503 || response.status === 504) {
+    throw syncUnreachableError();
   }
   if (!response.ok) {
     let message = `Sync server returned ${response.status}.`;

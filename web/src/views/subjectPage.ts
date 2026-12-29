@@ -1,5 +1,6 @@
 import type { App } from '../app';
 import { activeCards, activeDecks, deckStats, subjectIds, subjectInfo, subjectStats, tierFor } from '../derive';
+import { isChoiceCard } from '../choiceCards';
 import { KNOWLEDGE } from '../data/ko';
 import { PAPER_QUESTIONS } from '../data/papers';
 import { PAPER_SUBJECTS } from '../data/paperSubjects';
@@ -110,10 +111,11 @@ function organisersTab(app: App, subjectId: string): string {
 
 function cardRow(app: App, card: Card, now: number): string {
   const frontText = card.card_type === 'cloze' ? clozePreview(card.front) : card.front;
+  const choice = isChoiceCard(card);
   const backText = card.card_type === 'cloze' ? card.explanation || 'Cloze deletion' : card.back;
   const due = !card.suspended && card.due_at <= now;
   return `<div class="lib-row">
-    <span class="lib-type ${card.card_type === 'cloze' ? 'is-cloze' : ''}">${card.card_type === 'cloze' ? 'Cloze' : 'Q&A'}</span>
+    <span class="lib-type ${card.card_type === 'cloze' ? 'is-cloze' : choice ? 'is-choice' : ''}">${card.card_type === 'cloze' ? 'Cloze' : choice ? 'Multiple choice' : 'Q&A'}</span>
     <div class="lib-main">
       <button type="button" class="lib-front" data-action="edit-card" data-id="${esc(card.id)}">${esc(truncate(frontText, 140))}</button>
       <span class="lib-back">${esc(truncate(backText.replace(/\n/g, ' '), 120))}</span>
@@ -202,8 +204,11 @@ export function renderSubjectPage(app: App): string {
   const focusStatus = focus ? statusOf(marks, focus.subjectId, focus.subtopicId) : 'untested';
   if (sp.tab === 'papers' && id === 'combined-science' && !paperSubjectIds(id).includes(app.ui.papers.subjectId)) app.ui.papers.subjectId = 'chemistry';
 
+  // Some subjects (Graphics) have no RAG sheet, so the RAG tab is left out there.
+  const hasRag = sheetsForSubject(app, id).length > 0;
+  if (!hasRag && sp.tab === 'rag') sp.tab = 'organisers';
   const tabs: { id: typeof sp.tab; label: string; count: number }[] = [
-    { id: 'rag', label: 'RAG', count: rag.total },
+    ...(hasRag ? [{ id: 'rag' as const, label: 'RAG', count: rag.total }] : []),
     { id: 'organisers', label: 'Organisers', count: koCount },
     { id: 'flashcards', label: 'Flashcards', count: stats.total },
     { id: 'papers', label: 'Exam practice', count: paperCount },

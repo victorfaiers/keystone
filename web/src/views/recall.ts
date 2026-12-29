@@ -1,5 +1,6 @@
 import type { App } from '../app';
 import { activeCards, activeDecks, deckStats, isBuiltInCard, isBuiltInDeck, subjectIds, subjectInfo, tierFor } from '../derive';
+import { isChoiceCard } from '../choiceCards';
 import type { Card, Deck } from '../types';
 import { clozePreview, esc, fmtDateShort, icon, matchesSearch, plural, tint, truncate } from '../ui';
 import { sectionTabs } from './sectionTabs';
@@ -48,9 +49,11 @@ function cardRow(app: App, card: Card, now: number): string {
   const deck = activeDecks(app.ws).find((d) => d.id === card.deck_id);
   const subj = subjectInfo(app.catalog, card.subject_id);
   const frontText = card.card_type === 'cloze' ? clozePreview(card.front) : card.front;
+  const choice = isChoiceCard(card);
   const backText = card.card_type === 'cloze' ? card.explanation || 'Cloze deletion' : card.back;
+  const typeLabel = card.card_type === 'cloze' ? 'Cloze' : choice ? 'Multiple choice' : 'Q&A';
   return `<div class="lib-row">
-    <span class="lib-type ${card.card_type === 'cloze' ? 'is-cloze' : ''}">${card.card_type === 'cloze' ? 'Cloze' : 'Q&A'}</span>
+    <span class="lib-type ${card.card_type === 'cloze' ? 'is-cloze' : choice ? 'is-choice' : ''}">${typeLabel}</span>
     <div class="lib-main">
       <button type="button" class="lib-front" data-action="edit-card" data-id="${esc(card.id)}">${esc(truncate(frontText, 150))}</button>
       <span class="lib-back">${esc(truncate(backText.replace(/\n/g, ' '), 130))}</span>

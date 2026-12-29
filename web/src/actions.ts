@@ -9,6 +9,7 @@ import {
 import { buildFullBackup, clearPendingRestore, parseBackup, restoreDeviceExtras, savePendingRestore } from './backup';
 import { cardsToCsv, csvToTsv, hasUnquotedTab } from './csv';
 import { activeCards, activeDecks, activeNotes, subjectIds, subjectInfo } from './derive';
+import { choiceQuestion } from './choiceCards';
 import { handleCustomAction, handleCustomChange, handleCustomForm } from './actions-admin';
 import { composeNoteFolder, parseNoteFolder, subjectLabelForId, treeForFolder } from './noteTopics';
 import { mountIcons } from './icons';
@@ -221,6 +222,9 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         break;
 
       // ---------- subjects & profile ----------
+      case 'android-back':
+        app.androidBack();
+        break;
       case 'edit-subjects':
         app.ui.onboarding = profileToDraft(app.ws.profile, true);
         app.ui.modal = null;
@@ -402,6 +406,9 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       // ---------- study overlay ----------
       case 'study-reveal':
         revealStudy(app);
+        break;
+      case 'study-choice':
+        chooseStudy(app, Number(ds.index));
         break;
       case 'study-rate':
         rateStudy(app, Number(ds.rating));
@@ -1477,10 +1484,35 @@ async function addAiCards(app: App): Promise<void> {
 function revealStudy(app: App): void {
   const s = app.ui.study;
   if (!s || s.revealed || s.done) return;
+  const card = s.queue[s.index];
+  // Multiple-choice cards are answered by picking an option, not by revealing.
+  if (card && choiceQuestion(card)) return;
   s.revealed = true;
   s.ai = null;
   app.focusAfter = '.study-card';
   app.render();
+}
+
+/** Pick an option on a multiple-choice card. Reveals the answer and the rating buttons. */
+function chooseStudy(app: App, index: number): void {
+  const s = app.ui.study;
+  if (!s || s.revealed || s.done) return;
+  const card = s.queue[s.index];
+  if (!card) return;
+  const choice = choiceQuestion(card);
+  if (!choice || !Number.isInteger(index) || index < 0 || index >= choice.options.length) return;
+  s.choicePick = index;
+  s.revealed = true;
+  s.ai = null;
+  app.focusAfter = '[data-action="study-rate"]';
+  app.render();
+}
+
+/** Where keyboard focus should land on the next card of a study session. */
+function studyFocusTarget(s: NonNullable<App['ui']['study']>): string {
+  if (s.done || s.index >= s.queue.length) return '';
+  const next = s.queue[s.index];
+  return next && choiceQuestion(next) ? '[data-action="study-choice"]' : '[data-action="study-reveal"]';
 }
 
 async function rateStudy(app: App, rating: number): Promise<void> {
@@ -1495,13 +1527,14 @@ async function rateStudy(app: App, rating: number): Promise<void> {
     s.ratings.push(rating);
     s.index += 1;
     s.revealed = false;
+    s.choicePick = null;
     s.ai = null;
     s.previews = [];
     if (s.index >= s.queue.length) s.done = true;
     else app.loadStudyPreviews();
     app.refreshAnalytics();
     app.scheduleCloudSync();
-    if (!s.done) app.focusAfter = '[data-action="study-reveal"]';
+    if (!s.done) app.focusAfter = studyFocusTarget(s);
     app.render();
   } catch (error) {
     app.toast(errMsg(error), 'error');
@@ -1520,13 +1553,14 @@ async function undoStudy(app: App): Promise<void> {
     s.index = Math.max(0, s.index - 1);
     s.done = false;
     s.revealed = false;
+    s.choicePick = null;
     s.ai = null;
     s.previews = [];
     app.loadStudyPreviews();
     app.refreshAnalytics();
     app.scheduleCloudSync();
     app.toast('Previous review undone. The card is back.', 'info');
-    app.focusAfter = '[data-action="study-reveal"]';
+    app.focusAfter = studyFocusTarget(s);
     app.render();
   } catch (error) {
     app.toast(errMsg(error), 'error');
@@ -3180,7 +3214,17 @@ export function handleKeydown(app: App, event: KeyboardEvent): void {
     }
     if (!s.done) {
       const interactive = target && (target.tagName === 'BUTTON' || target.tagName === 'A' || isTypingTarget(target));
-      if (!s.revealed && (key === ' ' || key === 'Enter') && !interactive && !s.done) {
+      const currentCard = s.queue[s.index];
+      const currentChoice = currentCard ? choiceQuestion(currentCard) : null;
+      if (!s.revealed && currentChoice && !isTypingTarget(target) && ['1', '2', '3', '4', '5', '6'].includes(key)) {
+        const pick = Number(key) - 1;
+        if (pick < currentChoice.options.length) {
+          event.preventDefault();
+          chooseStudy(app, pick);
+          return;
+        }
+      }
+      if (!s.revealed && !currentChoice && (key === ' ' || key === 'Enter') && !interactive && !s.done) {
         event.preventDefault();
         revealStudy(app);
         return;

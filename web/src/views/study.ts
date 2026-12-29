@@ -1,4 +1,5 @@
 import type { App } from '../app';
+import { choiceQuestion } from '../choiceCards';
 import { subjectInfo } from '../derive';
 import { renderMusicMini } from './music';
 import { esc, fmtDuration, icon, renderCloze, renderMarkdown, tint } from '../ui';
@@ -9,6 +10,8 @@ const RATING_META = [
   { rating: 3, label: 'Good', key: '3', cls: 'rate-good', hint: 'Got it' },
   { rating: 4, label: 'Easy', key: '4', cls: 'rate-easy', hint: 'Too easy' },
 ];
+
+const CHOICE_KEYS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
 export function renderStudyOverlay(app: App): string {
   const s = app.ui.study;
@@ -54,10 +57,48 @@ export function renderStudyOverlay(app: App): string {
   const total = s.queue.length;
   const progress = Math.round((s.index / total) * 100);
   const isCloze = card.card_type === 'cloze';
+  const choice = choiceQuestion(card);
+  const pickedIndex = typeof s.choicePick === 'number' ? s.choicePick : null;
+  const pickedCorrect = choice !== null && pickedIndex !== null && pickedIndex === choice.correctIndex;
   const frontHtml = isCloze ? renderCloze(card.front, s.revealed) : esc(card.front).replace(/\n/g, '<br />');
   const answerHtml = isCloze
     ? `${card.back ? `<div class="study-answer-main">${esc(card.back).replace(/\n/g, '<br />')}</div>` : ''}`
     : `<div class="study-answer-main">${esc(card.back).replace(/\n/g, '<br />')}</div>`;
+  const whyText = choice ? choice.why : card.explanation;
+  const typeLabel = choice ? 'Multiple choice' : isCloze ? 'Cloze' : 'Basic';
+  const choiceHtml = choice
+    ? `<div class="study-choices" role="group" aria-label="Choose the correct answer">
+        ${choice.options.map((option, i) => {
+          let stateClass = '';
+          let mark = '';
+          if (s.revealed) {
+            if (i === choice.correctIndex) {
+              stateClass = 'is-right';
+              mark = icon('check');
+            } else if (i === pickedIndex) {
+              stateClass = 'is-wrong';
+              mark = icon('x');
+            } else {
+              stateClass = 'is-dim';
+            }
+          } else if (pickedIndex === i) {
+            stateClass = 'is-picked';
+          }
+          return `<button type="button" class="study-choice ${stateClass}" data-action="study-choice" data-index="${i}" ${s.revealed ? 'disabled' : ''}>
+            <span class="study-choice-key">${CHOICE_KEYS[i] || i + 1}</span>
+            <span class="study-choice-text">${esc(option)}</span>
+            ${mark ? `<span class="study-choice-mark">${mark}</span>` : ''}
+          </button>`;
+        }).join('')}
+      </div>`
+    : '';
+  const choiceResult = choice && s.revealed
+    ? `<p class="study-choice-result ${pickedCorrect ? 'is-right' : 'is-wrong'}" role="status">${pickedCorrect
+        ? `${icon('check')} Correct.`
+        : pickedIndex === null
+          ? `${icon('info')} The correct answer is “${esc(card.back)}”.`
+          : `${icon('x')} Not quite. The correct answer is “${esc(card.back)}”.`}</p>`
+    : '';
 
   return `<div class="study-overlay" role="dialog" aria-modal="true" aria-label="Study session">
     <header class="study-top">
@@ -72,16 +113,18 @@ export function renderStudyOverlay(app: App): string {
     <div class="study-progress" aria-hidden="true"><span style="width:${progress}%"></span></div>
 
     <main class="study-stage">
-      <div class="study-card ${s.revealed ? 'is-revealed' : ''}" tabindex="-1" style="--subj:${subj.color};--subj-tint:${tint(subj.color, 0.12)}">
+      <div class="study-card ${s.revealed ? 'is-revealed' : ''} ${choice ? 'is-choice' : ''}" tabindex="-1" style="--subj:${subj.color};--subj-tint:${tint(subj.color, 0.12)}">
         <div class="study-card-top">
           <span class="study-subject">${icon(subj.icon)} ${esc(subj.name)}${tier ? ` · ${tier === 'higher' ? 'Higher' : 'Foundation'}` : ''}</span>
-          <span class="study-type">${isCloze ? 'Cloze' : 'Basic'} · ${esc(card.state === 'new' ? 'New card' : card.state === 'review' ? 'Review' : card.state === 'learning' ? 'Learning' : 'Relearning')}</span>
+          <span class="study-type">${typeLabel} · ${esc(card.state === 'new' ? 'New card' : card.state === 'review' ? 'Review' : card.state === 'learning' ? 'Learning' : 'Relearning')}</span>
         </div>
         <div class="study-prompt ${isCloze ? 'is-cloze' : ''}">${frontHtml}</div>
+        ${choiceHtml}
         ${s.revealed ? `<div class="study-divider"><span>Answer</span></div>
+          ${choiceResult}
           ${isCloze ? `<div class="study-cloze-full">${renderCloze(card.front, true)}</div>` : ''}
           ${(isCloze && !card.back.trim()) ? '' : `<div class="study-answer">${answerHtml}</div>`}
-          ${card.explanation ? `<div class="study-explanation"><span class="explain-label">${icon('lightbulb')} Why it works</span><p>${esc(card.explanation).replace(/\n/g, '<br />')}</p></div>` : ''}
+          ${whyText ? `<div class="study-explanation"><span class="explain-label">${icon('lightbulb')} Why it works</span><p>${esc(whyText).replace(/\n/g, '<br />')}</p></div>` : ''}
           ${s.ai ? `<div class="study-ai">
             <div class="study-ai-head">${icon('sparkles')} <strong>Tutor explanation</strong>${s.ai.loading ? '<span class="typing-label">Thinking…</span>' : ''}</div>
             ${s.ai.error ? `<p class="study-ai-error">${esc(s.ai.error)}</p>` : s.ai.text ? `<div class="study-ai-body">${renderMarkdown(s.ai.text)}</div>` : ''}
@@ -98,13 +141,15 @@ export function renderStudyOverlay(app: App): string {
                 <small>${r.hint}</small>
               </button>`;
             }).join('')}
+          </div>` : choice ? `<div class="study-reveal study-choice-hint">
+            <p>${icon('mouse-pointer-click')} Choose the correct answer, then rate how well you knew it.</p>
           </div>` : `<div class="study-reveal">
             <button type="button" class="btn btn-primary btn-xl" data-action="study-reveal" data-autofocus>Show answer ${icon('corner-down-left')} <kbd>Space</kbd></button>
             <p>Say the answer out loud, then reveal it.</p>
           </div>`}
       </div>
       ${renderMusicMini()}
-      <p class="study-tip keyboard-only-hint">${icon('keyboard')} ${s.revealed ? 'Press 1–4 to rate · Space is disabled while choosing · U to undo' : 'Press Space or Enter to reveal'}</p>
+      <p class="study-tip keyboard-only-hint">${icon('keyboard')} ${s.revealed ? 'Press 1–4 to rate · Space is disabled while choosing · U to undo' : choice ? 'Press 1–4 to choose an answer · U to undo' : 'Press Space or Enter to reveal'}</p>
     </main>
   </div>`;
 }

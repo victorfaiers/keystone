@@ -2870,6 +2870,8 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/video/status", get(video::video_status))
         .route("/api/video/setup", post(video::video_setup))
         .route("/api/video/download", post(video::video_download))
+        .route("/api/video/file/{id}", get(video::video_file))
+        .route("/api/video/captions/{id}", get(video::video_captions))
         .route("/api/ai/chat", post(ai_chat))
         .route("/api/ws/{workspace}", get(ws_handler))
         .with_state(state)

@@ -1,27 +1,38 @@
-//! Built-in lite video downloader.
+//! Built-in lite video downloader and offline video library.
 //!
-//! One YouTube video in, one MP4 out. The heavy lifting is done by the free
-//! `yt-dlp` program on the server:
-//!   * `GET  /api/video/status`   — is yt-dlp (and ffmpeg) ready?
-//!   * `POST /api/video/setup`    — one-click install of the official yt-dlp binary into `<data_dir>/bin`
-//!   * `POST /api/video/download` — download one video and stream it back as an MP4 attachment
+//! One YouTube video in, one MP4 in the Keystone video library. The heavy
+//! lifting is done by the free `yt-dlp` and `ffmpeg` programs on the server:
+//!   * `GET  /api/video/status`          — are yt-dlp and ffmpeg ready?
+//!   * `POST /api/video/setup`           — one-click install of the official yt-dlp binary into `<data_dir>/bin`
+//!   * `POST /api/video/download`        — download one video (+ English captions) into `<data_dir>/videos/<id>/`
+//!   * `GET  /api/video/file/{id}`       — stream the saved MP4 (supports Range requests)
+//!   * `GET  /api/video/captions/{id}`   — the saved WebVTT captions
+//!
+//! The app then saves the MP4 and captions on the device so the video plays
+//! offline inside Keystone.
 //!
 //! yt-dlp is looked up in `KEYSTONE_YTDLP`, `<data_dir>/bin`, the current folder and `PATH`.
-//! ffmpeg is optional: with it the downloader merges the best video + audio up to 720p;
-//! without it, it picks the best ready-made MP4 (usually 360p with sound).
+//! ffmpeg is looked up in `KEYSTONE_FFMPEG`, `<data_dir>/bin`, the folder next to yt-dlp,
+//! the current folder, common install folders and `PATH`. With ffmpeg the downloader merges
+//! the best MP4 video + audio up to 720p; without it, it takes the best ready-made MP4
+//! (usually 360p with sound).
 
 use crate::AppState;
-use axum::body::Body;
-use axum::extract::State;
-use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::body::{Body, Bytes};
+use axum::extract::{Path as AxumPath, State};
+use axum::http::header::{
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use futures_util::stream::unfold;
 use serde::Deserialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
 
@@ -29,9 +40,11 @@ use tokio::sync::Semaphore;
 static DOWNLOAD_SLOTS: Semaphore = Semaphore::const_new(2);
 
 const META_TIMEOUT: Duration = Duration::from_secs(25);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(240);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_URL_LEN: usize = 500;
+/// Largest video Keystone will save (500 MB).
+const MAX_VIDEO_BYTES: u64 = 500 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 pub struct DownloadRequest {
@@ -59,9 +72,16 @@ fn bin_dir(state: &AppState) -> PathBuf {
 /// Find the yt-dlp program: env override, app-data bin folder, current folder, then PATH.
 fn find_ytdlp(state: &AppState) -> Option<PathBuf> {
     if let Ok(custom) = std::env::var("KEYSTONE_YTDLP") {
-        let path = PathBuf::from(custom.trim());
-        if path.is_file() {
-            return Some(path);
+        let raw = custom.trim();
+        if !raw.is_empty() {
+            let path = PathBuf::from(raw);
+            if path.is_file() {
+                return Some(path);
+            }
+            let in_dir = path.join(exe_name("yt-dlp"));
+            if in_dir.is_file() {
+                return Some(in_dir);
+            }
         }
     }
     let name = exe_name("yt-dlp");
@@ -85,15 +105,91 @@ fn find_ytdlp(state: &AppState) -> Option<PathBuf> {
     None
 }
 
-fn find_ffmpeg() -> bool {
+/// Every place ffmpeg may live, in priority order. A server started as a service often has
+/// a short PATH, so we also check the data folder, the yt-dlp folder and common install paths.
+fn ffmpeg_candidates(state: &AppState) -> Vec<PathBuf> {
+    let name = exe_name("ffmpeg");
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut push = |path: PathBuf| {
+        if !path.as_os_str().is_empty() && !out.iter().any(|p| p == &path) {
+            out.push(path);
+        }
+    };
     if let Ok(custom) = std::env::var("KEYSTONE_FFMPEG") {
-        if PathBuf::from(custom.trim()).is_file() {
-            return true;
+        let raw = custom.trim();
+        if !raw.is_empty() {
+            let path = PathBuf::from(raw);
+            if path.is_dir() {
+                push(path.join(&name));
+            } else {
+                push(path);
+            }
         }
     }
-    let name = exe_name("ffmpeg");
-    let Some(path_var) = std::env::var_os("PATH") else { return false };
-    std::env::split_paths(&path_var).any(|dir| dir.join(&name).is_file())
+    push(bin_dir(state).join(&name));
+    if let Some(ytdlp) = find_ytdlp(state) {
+        if let Some(dir) = ytdlp.parent() {
+            push(dir.join(&name));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        push(cwd.join(&name));
+        push(cwd.join("bin").join(&name));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            push(dir.join(&name));
+            push(dir.join("bin").join(&name));
+        }
+    }
+    if cfg!(target_os = "windows") {
+        push(PathBuf::from("C:\\ffmpeg\\bin\\ffmpeg.exe"));
+        push(PathBuf::from("C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe"));
+        push(PathBuf::from("C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe"));
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            push(PathBuf::from(&local).join("Microsoft\\WinGet\\Links\\ffmpeg.exe"));
+            push(PathBuf::from(&local).join("Microsoft\\WinGet\\Packages").join("ffmpeg.exe"));
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            push(PathBuf::from(&profile).join("scoop\\shims\\ffmpeg.exe"));
+        }
+    } else {
+        for dir in ["/usr/bin", "/usr/local/bin", "/bin", "/opt/homebrew/bin", "/opt/local/bin", "/snap/bin", "/data/data/com.termux/files/usr/bin"] {
+            push(PathBuf::from(dir).join(&name));
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            push(dir.join(&name));
+        }
+    }
+    out
+}
+
+fn find_ffmpeg(state: &AppState) -> Option<PathBuf> {
+    ffmpeg_candidates(state).into_iter().find(|p| p.is_file())
+}
+
+/// Check that the ffmpeg program really runs (not a broken link or a stub file).
+async fn ffmpeg_ready(state: &AppState) -> Option<PathBuf> {
+    for candidate in ffmpeg_candidates(state) {
+        if !candidate.is_file() {
+            continue;
+        }
+        let run = Command::new(&candidate)
+            .arg("-version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .status();
+        if let Ok(Ok(status)) = tokio::time::timeout(Duration::from_secs(5), run).await {
+            if status.success() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn setup_supported() -> bool {
@@ -158,17 +254,17 @@ fn platform_label() -> &'static str {
 /// GET /api/video/status — report whether the downloader is ready.
 pub async fn video_status(State(state): State<AppState>) -> Response {
     let ytdlp = find_ytdlp(&state);
-    let ffmpeg = find_ffmpeg();
+    let ffmpeg = ffmpeg_ready(&state).await;
     let (path, version) = match &ytdlp {
         Some(p) => (p.to_string_lossy().to_string(), tool_version(p).await),
         None => (String::new(), String::new()),
     };
     let available = ytdlp.is_some() && !version.is_empty();
     let message = if available {
-        let mut message = if ffmpeg {
-            "yt-dlp and ffmpeg are ready. Videos download as MP4 up to 720p with sound.".to_string()
+        let mut message = if ffmpeg.is_some() {
+            "yt-dlp and ffmpeg are ready. Videos download as MP4 up to 720p with sound, with English captions.".to_string()
         } else {
-            "yt-dlp is ready. ffmpeg was not found, so videos download in the best ready-made MP4 (usually 360p with sound).".to_string()
+            "yt-dlp is ready. ffmpeg was not found, so videos download in the best ready-made MP4 (usually 360p with sound). English captions are still saved.".to_string()
         };
         if !cookie_args().is_empty() {
             message.push_str(" A YouTube cookies file is in use.");
@@ -183,7 +279,8 @@ pub async fn video_status(State(state): State<AppState>) -> Response {
         "available": available,
         "path": path,
         "version": version,
-        "ffmpeg": ffmpeg,
+        "ffmpeg": ffmpeg.is_some(),
+        "ffmpeg_path": ffmpeg.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "can_setup": setup_supported(),
         "platform": platform_label(),
         "message": message,
@@ -193,7 +290,7 @@ pub async fn video_status(State(state): State<AppState>) -> Response {
 
 /// POST /api/video/setup — download the official yt-dlp program into `<data_dir>/bin`.
 pub async fn video_setup(State(state): State<AppState>) -> Response {
-    let ffmpeg = find_ffmpeg();
+    let ffmpeg = ffmpeg_ready(&state).await;
     if let Some(existing) = find_ytdlp(&state) {
         let version = tool_version(&existing).await;
         if !version.is_empty() {
@@ -202,7 +299,7 @@ pub async fn video_setup(State(state): State<AppState>) -> Response {
                 "available": true,
                 "path": existing.to_string_lossy(),
                 "version": version,
-                "ffmpeg": ffmpeg,
+                "ffmpeg": ffmpeg.is_some(),
                 "message": "The downloader is already ready.",
             }))
             .into_response();
@@ -252,17 +349,17 @@ pub async fn video_setup(State(state): State<AppState>) -> Response {
         let _ = std::fs::remove_file(&target);
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "setup_failed", "yt-dlp was downloaded but would not run on this server. Install yt-dlp manually and set KEYSTONE_YTDLP.");
     }
-    let message = if ffmpeg {
-        "Downloader ready. Videos download as MP4 up to 720p with sound.".to_string()
+    let message = if ffmpeg.is_some() {
+        "Downloader ready. Videos download as MP4 up to 720p with sound, with English captions."
     } else {
-        "Downloader ready. ffmpeg was not found, so videos download in the best ready-made MP4 (usually 360p with sound).".to_string()
+        "Downloader ready. ffmpeg was not found, so videos download in the best ready-made MP4 (usually 360p with sound). English captions are still saved."
     };
     Json(json!({
         "ok": true,
         "available": true,
         "path": target.to_string_lossy(),
         "version": version,
-        "ffmpeg": ffmpeg,
+        "ffmpeg": ffmpeg.is_some(),
         "message": message,
     }))
     .into_response()
@@ -348,13 +445,15 @@ fn format_selector(quality: Option<&str>, has_ffmpeg: bool) -> String {
         _ => 720,
     };
     if has_ffmpeg {
-        format!("bv*[ext=mp4][height<={height}]+ba[ext=m4a]/bv*[height<={height}]+ba/b[ext=mp4][height<={height}]/b[ext=mp4]/b")
+        format!(
+            "bv*[ext=mp4][vcodec^=avc1][height<={height}]+ba[ext=m4a][acodec^=mp4a]/bv*[ext=mp4][height<={height}]+ba[ext=m4a]/b[ext=mp4][height<={height}]/bv*[height<={height}]+ba/b[ext=mp4]/b"
+        )
     } else {
         format!("b[ext=mp4][height<={height}]/b[ext=mp4]/b")
     }
 }
 
-/// Make a safe ASCII download file name from a video title.
+/// Make a safe download file name from a video title.
 fn safe_filename(title: &str) -> String {
     let mut out = String::new();
     let mut last_space = false;
@@ -391,11 +490,14 @@ async fn fetch_title(ytdlp: &Path, url: &str) -> String {
 
 fn classify_failure(stderr: &str) -> (&'static str, &'static str) {
     let lower = stderr.to_ascii_lowercase();
-    if lower.contains("not a bot") || lower.contains("confirm you") {
+    // Age walls also say "Sign in to confirm your age", so check them before the bot wall.
+    if lower.contains("age-restricted") || lower.contains("confirm your age") || lower.contains("inappropriate for some users") || lower.contains("confirm your birth") {
+        ("unavailable", "YouTube has age-restricted this video, so the server cannot download it without a signed-in account. Try another video.")
+    } else if lower.contains("not a bot") || lower.contains("confirm you") || (lower.contains("sign in") && lower.contains("cookies")) {
         ("bot_check", "YouTube asked this server to confirm it is not a robot. This happens on cloud or VPN servers. Try again later, or run Keystone on a home network. If it keeps happening, save a YouTube cookies.txt file on the server and set KEYSTONE_YTDLP_COOKIES to its path.")
-    } else if lower.contains("private video") || lower.contains("sign in") || lower.contains("members-only") {
-        ("unavailable", "YouTube did not allow this video to be downloaded (it may be private, age-restricted or members-only). Try another video.")
-    } else if lower.contains("video unavailable") || lower.contains("not available") || lower.contains("removed") || lower.contains("copyright") {
+    } else if lower.contains("private video") || lower.contains("members-only") || lower.contains("join this channel") {
+        ("unavailable", "YouTube did not allow this video to be downloaded (it may be private or members-only). Try another video.")
+    } else if lower.contains("video unavailable") || lower.contains("not available") || lower.contains("removed") || lower.contains("copyright") || lower.contains("blocked it") || lower.contains("not made this video available") {
         ("unavailable", "This video is not available to download from YouTube (it may be removed, blocked or region-locked). Try another video.")
     } else if lower.contains("is not a valid url") || lower.contains("unsupported url") {
         ("invalid_url", "yt-dlp did not recognise that link as a YouTube video.")
@@ -453,9 +555,81 @@ fn find_downloaded_file(dir: &Path) -> Option<PathBuf> {
     best_mp4.or(best_any).map(|(_, p)| p)
 }
 
-/// POST /api/video/download — download one video and stream it back as an MP4 file.
+/// Find the English caption file yt-dlp wrote next to the video (WebVTT or SubRip).
+fn find_caption_file(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<(u8, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(file_name) = path.file_name() else { continue };
+        let name = file_name.to_string_lossy().to_lowercase();
+        if !name.starts_with("video.") {
+            continue;
+        }
+        let score = if name.ends_with(".en.vtt") || name.ends_with(".en-gb.vtt") || name.ends_with(".en-us.vtt") {
+            4
+        } else if name.ends_with(".vtt") && !name.contains("en-orig") {
+            3
+        } else if name.ends_with(".vtt") {
+            2
+        } else if name.ends_with(".en.srt") || name.ends_with(".srt") {
+            1
+        } else {
+            continue;
+        };
+        if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+            best = Some((score, path));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Convert simple SubRip captions to WebVTT so the app's <track> can load them.
+fn srt_to_vtt(text: &str) -> String {
+    let mut out = String::from("WEBVTT\n\n");
+    for line in text.replace("\r\n", "\n").replace('\r', "\n").lines() {
+        if line.contains("-->") {
+            out.push_str(&line.replace(',', "."));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn caption_text(path: &Path) -> String {
+    let raw = std::fs::read(path).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+    let trimmed = raw.trim_start_matches('\u{feff}');
+    if trimmed.starts_with("WEBVTT") {
+        trimmed.to_string()
+    } else {
+        srt_to_vtt(trimmed)
+    }
+}
+
+fn videos_root(state: &AppState) -> PathBuf {
+    state.data_dir.join("videos")
+}
+
+fn video_dir(state: &AppState, id: &str) -> Option<PathBuf> {
+    if !is_video_id(id) {
+        return None;
+    }
+    Some(videos_root(state).join(id))
+}
+
+fn json_ok<T: serde::Serialize>(value: T) -> Response {
+    (StatusCode::OK, Json(value)).into_response()
+}
+
+/// POST /api/video/download — download one video and its captions into the server library.
+/// The app then fetches the MP4 (with progress) and keeps it on the device for offline playback.
 pub async fn video_download(State(state): State<AppState>, Json(req): Json<DownloadRequest>) -> Response {
-    let (url, _video_id) = match clean_youtube_url(&req.url) {
+    let (url, video_id) = match clean_youtube_url(&req.url) {
         Ok(clean) => clean,
         Err((code, message)) => {
             let status = if code == "playlist" { StatusCode::UNPROCESSABLE_ENTITY } else { StatusCode::BAD_REQUEST };
@@ -465,7 +639,7 @@ pub async fn video_download(State(state): State<AppState>, Json(req): Json<Downl
     let Some(ytdlp) = find_ytdlp(&state) else {
         return json_error(StatusCode::SERVICE_UNAVAILABLE, "missing_ytdlp", "The downloader is not set up yet. Open Videos and press “Set up downloader”.");
     };
-    let ffmpeg = find_ffmpeg();
+    let ffmpeg = ffmpeg_ready(&state).await;
     let Ok(_permit) = DOWNLOAD_SLOTS.try_acquire() else {
         return json_error(StatusCode::TOO_MANY_REQUESTS, "busy", "The downloader is already saving two videos. Wait for one to finish, then try again.");
     };
@@ -481,7 +655,7 @@ pub async fn video_download(State(state): State<AppState>, Json(req): Json<Downl
 
     let title = fetch_title(&ytdlp, &url).await;
     let template = work.join("video.%(ext)s");
-    let format = format_selector(req.quality.as_deref(), ffmpeg);
+    let format = format_selector(req.quality.as_deref(), ffmpeg.is_some());
     let mut args: Vec<String> = vec![
         "--no-playlist".into(),
         "--no-warnings".into(),
@@ -498,10 +672,19 @@ pub async fn video_download(State(state): State<AppState>, Json(req): Json<Downl
         format,
         "-o".into(),
         template.to_string_lossy().to_string(),
+        // Save English captions (manual and auto-generated) when YouTube offers them.
+        "--write-subs".into(),
+        "--write-auto-subs".into(),
+        "--sub-langs".into(),
+        "en.*".into(),
+        "--sub-format".into(),
+        "vtt".into(),
     ];
-    if ffmpeg {
+    if let Some(ff) = &ffmpeg {
         args.push("--merge-output-format".into());
         args.push("mp4".into());
+        args.push("--ffmpeg-location".into());
+        args.push(ff.to_string_lossy().to_string());
     }
     for arg in cookie_args() {
         args.push(arg);
@@ -523,7 +706,7 @@ pub async fn video_download(State(state): State<AppState>, Json(req): Json<Downl
         }
         Err(_) => {
             let _ = std::fs::remove_dir_all(&work);
-            return json_error(StatusCode::GATEWAY_TIMEOUT, "timeout", "The video took too long to download (over 4 minutes). Try a shorter video or check the server's internet connection.");
+            return json_error(StatusCode::GATEWAY_TIMEOUT, "timeout", "The video took too long to download (over 5 minutes). Try a shorter video or check the server's internet connection.");
         }
     };
     if !output.status.success() {
@@ -546,36 +729,184 @@ pub async fn video_download(State(state): State<AppState>, Json(req): Json<Downl
         let _ = std::fs::remove_dir_all(&work);
         return json_error(StatusCode::BAD_GATEWAY, "download_failed", "YouTube only offered this video in a non-MP4 format. Install ffmpeg on the server so Keystone can convert it to MP4, then try again.");
     }
-    let bytes = match tokio::fs::read(&path).await {
-        Ok(b) => b,
+    let meta = match path.metadata() {
+        Ok(m) => m,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&work);
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not read the downloaded video: {e}"));
         }
     };
-    let _ = std::fs::remove_dir_all(&work);
-    if bytes.is_empty() {
+    if meta.len() == 0 {
+        let _ = std::fs::remove_dir_all(&work);
         return json_error(StatusCode::BAD_GATEWAY, "download_failed", "The downloaded video was empty. Try again.");
     }
-    let filename = safe_filename(&title);
-    let len = bytes.len();
-    let mut response = Response::builder()
-        .status(StatusCode::OK)
-        .header(CONTENT_TYPE, "video/mp4")
-        .header(CONTENT_DISPOSITION, format!("attachment; filename=\"{filename}\""))
-        .header(CACHE_CONTROL, "no-store")
-        .body(Body::from(bytes))
-        .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", "Could not send the video."));
-    if let Ok(value) = HeaderValue::from_str(&len.to_string()) {
-        response.headers_mut().insert(CONTENT_LENGTH, value);
+    if meta.len() > MAX_VIDEO_BYTES {
+        let _ = std::fs::remove_dir_all(&work);
+        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "That video is larger than 500 MB, which is too big to save in the app. Try a shorter video.");
     }
-    if !title.trim().is_empty() {
-        // Header values must be visible ASCII; titles with other characters simply omit this helper header.
-        if let Ok(value) = HeaderValue::from_str(&title.chars().take(180).collect::<String>()) {
-            response.headers_mut().insert("x-keystone-video-title", value);
+
+    // Move the finished video and captions into the persistent library folder.
+    let Some(target_dir) = video_dir(&state, &video_id) else {
+        let _ = std::fs::remove_dir_all(&work);
+        return json_error(StatusCode::BAD_REQUEST, "invalid_url", "That YouTube link has no valid video id in it.");
+    };
+    if target_dir.exists() {
+        let _ = std::fs::remove_dir_all(&target_dir);
+    }
+    if let Err(e) = std::fs::create_dir_all(&target_dir) {
+        let _ = std::fs::remove_dir_all(&work);
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not save the video library folder: {e}"));
+    }
+    let target_video = target_dir.join("video.mp4");
+    if let Err(e) = std::fs::rename(&path, &target_video).or_else(|_| std::fs::copy(&path, &target_video).map(|_| ())) {
+        let _ = std::fs::remove_dir_all(&work);
+        let _ = std::fs::remove_dir_all(&target_dir);
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not save the downloaded video: {e}"));
+    }
+    let mut has_captions = false;
+    if let Some(caption_path) = find_caption_file(&work) {
+        let text = caption_text(&caption_path);
+        if !text.trim().is_empty() {
+            has_captions = std::fs::write(target_dir.join("captions.vtt"), text).is_ok();
         }
     }
-    response
+    let clean_title = if title.trim().is_empty() {
+        format!("YouTube video {video_id}")
+    } else {
+        title.trim().to_string()
+    };
+    let size = meta.len();
+    let downloaded_at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let meta_json = json!({
+        "id": video_id,
+        "title": clean_title,
+        "filename": safe_filename(&clean_title),
+        "size": size,
+        "has_captions": has_captions,
+        "downloaded_at": downloaded_at,
+        "url": url,
+        "ffmpeg": ffmpeg.is_some(),
+    });
+    let _ = std::fs::write(target_dir.join("meta.json"), serde_json::to_vec(&meta_json).unwrap_or_default());
+    let _ = std::fs::remove_dir_all(&work);
+
+    json_ok(json!({
+        "ok": true,
+        "id": video_id,
+        "title": clean_title,
+        "filename": safe_filename(&clean_title),
+        "size": size,
+        "has_captions": has_captions,
+        "hasCaptions": has_captions,
+        "captionsUrl": format!("/api/video/captions/{video_id}"),
+        "fileUrl": format!("/api/video/file/{video_id}"),
+        "ffmpeg": ffmpeg.is_some(),
+    }))
+}
+
+fn stream_file(path: PathBuf, start: u64, end_inclusive: u64) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
+    let state = (path, start, end_inclusive.saturating_sub(start).saturating_add(1));
+    unfold(state, |(path, pos, remaining)| async move {
+        if remaining == 0 {
+            return None;
+        }
+        let mut file = match tokio::fs::File::open(&path).await {
+            Ok(file) => file,
+            Err(e) => return Some((Err(e), (path, pos, 0))),
+        };
+        if let Err(e) = file.seek(std::io::SeekFrom::Start(pos)).await {
+            return Some((Err(e), (path, pos, 0)));
+        }
+        let want = remaining.min(256 * 1024) as usize;
+        let mut buf = vec![0u8; want];
+        match file.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok(Bytes::from(buf)), (path, pos + n as u64, remaining - n as u64)))
+            }
+            Err(e) => Some((Err(e), (path, pos, 0))),
+        }
+    })
+}
+
+/// GET /api/video/file/{id} — stream the saved MP4, with Range support for video players.
+pub async fn video_file(State(state): State<AppState>, AxumPath(id): AxumPath<String>, headers: HeaderMap) -> Response {
+    let Some(dir) = video_dir(&state, &id) else {
+        return json_error(StatusCode::NOT_FOUND, "not_found", "That video is not in the library.");
+    };
+    let path = dir.join("video.mp4");
+    let meta = match tokio::fs::metadata(&path).await {
+        Ok(m) if m.len() > 0 => m,
+        _ => return json_error(StatusCode::NOT_FOUND, "not_found", "That video is not in the library."),
+    };
+    let size = meta.len();
+    let mut start = 0u64;
+    let mut end = size - 1;
+    let mut partial = false;
+    if let Some(range) = headers.get(RANGE).and_then(|v| v.to_str().ok()) {
+        if let Some(spec) = range.strip_prefix("bytes=") {
+            let first = spec.split(',').next().unwrap_or("").trim();
+            let (a, b) = first.split_once('-').unwrap_or((first, ""));
+            if a.is_empty() {
+                if let Ok(tail) = b.parse::<u64>() {
+                    start = size.saturating_sub(tail);
+                    partial = true;
+                }
+            } else if let Ok(from) = a.parse::<u64>() {
+                if from < size {
+                    start = from;
+                    if let Ok(to) = b.parse::<u64>() {
+                        end = to.min(size - 1);
+                    }
+                    partial = true;
+                }
+            }
+        }
+    }
+    if start > end {
+        start = 0;
+        end = size - 1;
+        partial = false;
+    }
+    let len = end - start + 1;
+    let status = if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
+    let body = Body::from_stream(stream_file(path, start, end));
+    let mut builder = Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, "video/mp4")
+        .header(CONTENT_LENGTH, len.to_string())
+        .header(ACCEPT_RANGES, "bytes")
+        .header(CACHE_CONTROL, "private, max-age=3600")
+        .header(CONTENT_DISPOSITION, "inline; filename=\"keystone-video.mp4\"");
+    if partial {
+        builder = builder.header(CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+    }
+    builder.body(body).unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", "Could not send the video."))
+}
+
+/// GET /api/video/captions/{id} — the saved WebVTT captions for a library video.
+pub async fn video_captions(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    let Some(dir) = video_dir(&state, &id) else {
+        return json_error(StatusCode::NOT_FOUND, "not_found", "That video is not in the library.");
+    };
+    let path = dir.join("captions.vtt");
+    match tokio::fs::read_to_string(&path).await {
+        Ok(text) if !text.trim().is_empty() => {
+            let len = text.len();
+            let mut response = Response::builder()
+                .status(StatusCode::OK)
+                .header(CONTENT_TYPE, "text/vtt; charset=utf-8")
+                .header(CACHE_CONTROL, "private, max-age=3600")
+                .body(Body::from(text))
+                .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "captions_failed", "Could not send the captions."));
+            if let Ok(value) = HeaderValue::from_str(&len.to_string()) {
+                response.headers_mut().insert(CONTENT_LENGTH, value);
+            }
+            response
+        }
+        _ => json_error(StatusCode::NOT_FOUND, "no_captions", "This video has no English captions."),
+    }
 }
 
 #[cfg(test)]
@@ -615,6 +946,8 @@ mod tests {
         let no_ffmpeg = format_selector(Some("720"), false);
         assert!(no_ffmpeg.starts_with("b[ext=mp4]"));
         assert!(!no_ffmpeg.starts_with("bv*"));
+        // A ready-made MP4 with sound is preferred before merged streams on phones.
+        assert!(format_selector(Some("720"), true).contains("avc1"));
     }
 
     #[test]
@@ -641,10 +974,36 @@ mod tests {
     }
 
     #[test]
+    fn finds_captions_and_converts_srt() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("video.en.srt"), b"1\n00:00:01,000 --> 00:00:02,000\nHello\n").unwrap();
+        std::fs::write(dir.path().join("video.en-orig.vtt"), b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nauto\n").unwrap();
+        std::fs::write(dir.path().join("video.en.vtt"), b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello class\n").unwrap();
+        let found = find_caption_file(dir.path()).unwrap();
+        assert_eq!(found.file_name().unwrap().to_string_lossy(), "video.en.vtt");
+        assert!(caption_text(&found).contains("Hello class"));
+        std::fs::remove_file(dir.path().join("video.en.vtt")).unwrap();
+        let srt = dir.path().join("srt-only.srt");
+        std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,500\nHello\n").unwrap();
+        let vtt = caption_text(&srt);
+        assert!(vtt.starts_with("WEBVTT"));
+        assert!(vtt.contains("00:00:01.000 --> 00:00:02.500"));
+        assert!(!vtt.contains("00:00:01,000"));
+    }
+
+    #[test]
     fn failure_messages_are_classified() {
         assert_eq!(classify_failure("ERROR: Private video. Sign in if you've been granted access").0, "unavailable");
         assert_eq!(classify_failure("ERROR: Video unavailable").0, "unavailable");
         assert_eq!(classify_failure("ERROR: [youtube] x: Sign in to confirm you’re not a bot.").0, "bot_check");
+        assert_eq!(classify_failure("ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users.").0, "unavailable");
         assert_eq!(classify_failure("ERROR: something strange").0, "download_failed");
+    }
+
+    #[test]
+    fn video_ids_are_safe() {
+        assert!(is_video_id("dQw4w9WgXcQ"));
+        assert!(!is_video_id("../secret"));
+        assert!(!is_video_id("short"));
     }
 }

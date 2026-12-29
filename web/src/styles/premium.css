@@ -1273,3 +1273,47 @@ html[data-theme='dark'] .cal-tray-head-copy .eyebrow, html[data-theme='contrast'
   .cal-plan, .cal-sessions { padding: 13px 12px; }
   .cal-tips-close { min-height: 30px; }
 }
+
+
+/* Edit revision timetable popup (subject priorities) and small calendar tips popup */
+.rev-plan-modal { width: min(680px, 100%); }
+.rev-plan-modal .modal-body { max-height: min(78vh, 760px); overflow-y: auto; }
+.rev-plan-modal .field-help { margin: 0 0 4px; }
+.rev-auto-note { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 13px; background: linear-gradient(120deg, #f4f9e8, #eef4ff); border: 1px solid rgba(39, 67, 227, 0.14); font-size: 13px; line-height: 1.45; color: var(--ink-soft); font-weight: 600; }
+.rev-auto-note .lucide { width: 16px; height: 16px; color: var(--cobalt); flex: none; margin-top: 2px; }
+.rev-auto-note strong { color: var(--ink); font-weight: 800; }
+.rev-presets { display: flex; flex-direction: column; gap: 6px; }
+.rev-preset-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.rev-preset-actions .chip { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.rev-preset-actions .chip .lucide { width: 14px; height: 14px; }
+.rev-priority-list { display: flex; flex-direction: column; gap: 7px; margin-top: 2px; }
+.rev-priority-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border-radius: 13px; border: 1px solid var(--line); background: rgba(248, 244, 236, 0.45); }
+.rev-priority-subject { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 700; color: var(--ink); min-width: 0; }
+.rev-priority-subject small { font-size: 11px; font-weight: 600; color: var(--muted); }
+.rev-priority-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c, var(--cobalt)); flex: none; }
+.rev-priority-opts { display: inline-flex; gap: 3px; padding: 3px; border-radius: 11px; background: rgba(20, 55, 42, 0.06); }
+.rev-priority-opt { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 700; color: var(--muted); cursor: pointer; transition: background 0.12s ease, color 0.12s ease; user-select: none; }
+.rev-priority-opt input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.rev-priority-opt:hover { color: var(--ink); }
+.rev-priority-opt:focus-within { outline: 2px solid var(--cobalt); outline-offset: 1px; }
+.rev-priority-opt.is-on { background: var(--card); color: var(--ink); box-shadow: var(--shadow-sm); }
+.rev-priority-opt.rev-priority-0.is-on { color: var(--muted); }
+.rev-priority-opt.rev-priority-1.is-on { color: #0f766e; }
+.rev-priority-opt.rev-priority-2.is-on { color: var(--cobalt); }
+.rev-priority-opt.rev-priority-3.is-on { color: #b45309; }
+html[data-theme='dark'] .rev-priority-opt.is-on, html[data-theme='contrast'] .rev-priority-opt.is-on { background: rgba(255, 255, 255, 0.14); color: #fff; }
+html[data-theme='dark'] .rev-priority-row, html[data-theme='contrast'] .rev-priority-row { background: rgba(255, 255, 255, 0.04); }
+html[data-theme='dark'] .rev-auto-note, html[data-theme='contrast'] .rev-auto-note { background: rgba(255, 255, 255, 0.06); }
+.cal-tips-modal { width: min(540px, 100%); }
+.cal-tips-modal .cal-tips { margin: 0; border: 0; box-shadow: none; padding: 0; background: transparent; }
+.cal-legend-count { font-weight: 650; color: var(--ink-soft); }
+.subjects-foot { display: flex; justify-content: center; margin: 26px 0 6px; }
+.subjects-edit-link { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 99px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 650; cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease; }
+.subjects-edit-link:hover { color: var(--ink-soft); border-color: var(--line); background: var(--card); }
+.subjects-edit-link:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 2px; }
+.subjects-edit-link .lucide { width: 14px; height: 14px; }
+@media (max-width: 560px) {
+  .rev-priority-row { align-items: flex-start; flex-direction: column; }
+  .rev-priority-opts { width: 100%; }
+  .rev-priority-opt { flex: 1; }
+}

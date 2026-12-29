@@ -987,6 +987,32 @@ export function revisionLoad(config: Pick<RevisionConfig, 'loads'> | null | unde
   return defaultLoadFor(subjectId);
 }
 
+/**
+ * Work out how many revision blocks a day should get from the subject priorities.
+ * Weights: Paused 0, Light 1, Normal 2, High 4. The average weight of the active
+ * subjects sets the school-day count (1–8); free days get two more (2–8).
+ * All Normal (the default) gives 2 blocks on school days and 4 on free days.
+ */
+export function autoBlocksForLoads(loads: Record<string, number> | undefined, pool: string[]): { school: number; holiday: number; active: number } {
+  const weights: number[] = [];
+  for (const id of pool) {
+    const load = revisionLoad({ loads }, id);
+    const weight = REVISION_LOAD_OPTIONS.find((o) => o.value === load)?.weight ?? 2;
+    if (weight > 0) weights.push(weight);
+  }
+  if (weights.length === 0) return { school: DEFAULT_SCHOOL_BLOCKS, holiday: DEFAULT_HOLIDAY_BLOCKS, active: 0 };
+  const average = weights.reduce((n, w) => n + w, 0) / weights.length;
+  const school = Math.max(1, Math.min(MAX_BLOCKS_PER_DAY, Math.round(average)));
+  const holiday = Math.max(2, Math.min(MAX_BLOCKS_PER_DAY, school + 2));
+  return { school, holiday, active: weights.length };
+}
+
+/** Planned revision blocks per day for a saved config (calendar header and popup preview). */
+export function weeklyBlockTargets(config: Pick<RevisionConfig, 'loads' | 'subjects'> | null | undefined): { school: number; holiday: number } {
+  const auto = autoBlocksForLoads(config?.loads, config?.subjects || []);
+  return { school: auto.school, holiday: auto.holiday };
+}
+
 /** Session length for one subject in minutes (10–90, default 20). */
 export function revisionMinutes(config: Pick<RevisionConfig, 'minutes'> | null | undefined, subjectId: string): number {
   const raw = Number(config?.minutes?.[subjectId]);
@@ -1152,9 +1178,10 @@ function subjectSequence(pool: string[], total: number, seed: number, loads?: Re
 
 /**
  * Build one week of school events and revision blocks.
- * Blocks never overlap school events. School weeks use `schoolBlocks` per day;
- * holiday weeks use `holidayBlocks` per day. Without an imported calendar,
- * weekdays use the school count (after 16:30) and weekends use the holiday count.
+ * Blocks never overlap school events. The number of blocks per day comes from
+ * the subject priorities (see `autoBlocksForLoads`): school weeks use the school
+ * count, holiday weeks use the free-day count. Without an imported calendar,
+ * weekdays use the school count (after 16:30) and weekends use the free-day count.
  */
 export function buildWeekPlan(
   mondayMs: number,
@@ -1173,10 +1200,12 @@ export function buildWeekPlan(
   // Paused subjects (load 0) are left out of the timetable. If every subject is paused, use the list as typed.
   const activePool = config.subjects.filter((id) => revisionLoad(config, id) > 0);
   const subjects = activePool.length > 0 ? activePool : config.subjects;
+  // Subject priorities decide how much revision fills each day.
+  const targets = weeklyBlockTargets(config);
   const counts = dateKeys.map((_, i) => {
     if (subjects.length === 0) return 0;
-    if (active) return kind === 'school' ? config.schoolBlocks : config.holidayBlocks;
-    return i <= 4 ? config.schoolBlocks : config.holidayBlocks;
+    if (active) return kind === 'school' ? targets.school : targets.holiday;
+    return i <= 4 ? targets.school : targets.holiday;
   });
   const total = counts.reduce((n, c) => n + c, 0);
   const sequence = subjectSequence(subjects, total, weekSeed(mondayMs, config.seed), config.loads);
