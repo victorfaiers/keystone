@@ -2,6 +2,7 @@ import type { App } from '../app';
 import { defaultMobileServer, getCloudMeta, isOnline } from '../core';
 import type { VaultPlan } from '../types';
 import { esc, fmtRelative, icon, initials, plural } from '../ui';
+import { avatarContent, localProfile, roleChip } from '../profileStore';
 import { browserCanPickFolder, getVaultInfo, isMobileShell, isTauri, vaultEmbedded } from '../vault';
 
 /** Text typed into the sign-in / create-account form, so an error does not clear it. */
@@ -120,16 +121,22 @@ function accountTab(app: App): string {
                 ? `Last synced ${fmtRelative(meta.lastSyncAt)}. Press Sync now to check again.`
                 : 'Your work is saved on this device. Press Sync now to save it to your account.';
   const statusIcon = !online || !cloudOn || unreachable ? 'cloud-off' : status === 'syncing' ? 'loader-circle' : status === 'synced' ? 'cloud-upload' : status === 'error' ? 'circle-alert' : connected ? 'cloud' : 'cloud-off';
+  const pic = localProfile(app).avatar || account.profile?.avatar || '';
   const badges = [
     account.user.username ? `@${esc(account.user.username)}` : '',
-    account.is_owner ? 'Owner' : account.role === 'admin' ? 'Admin' : '',
-    ...(account.tags || []).map((t) => esc(t)),
-  ].filter(Boolean).map((b) => `<span class="chip-soft">${b}</span>`).join('');
+    roleChip(account.role),
+    ...(account.tags || []).map((t) => `<span class="chip-soft">${esc(t)}</span>`),
+  ].filter(Boolean).join(' ');
   const del = app.ui.deleteAccount;
   return `<div class="account-card">
-      <span class="account-avatar">${esc(initials(account.user.name || account.user.email || 'K'))}</span>
-      <div class="account-card-copy"><strong>${esc(account.user.name || 'Signed in')} ${badges}</strong><span>${esc(account.user.email)}</span></div>
+      <span class="account-avatar">${avatarContent(account.user.name || account.user.email || 'K', pic)}</span>
+      <div class="account-card-copy"><strong>${esc(account.user.name || 'Signed in')} <span class="account-badges-inline">${badges}</span></strong><span>${esc(account.user.email)}</span></div>
       <button type="button" class="btn btn-ghost btn-sm" data-action="account-signout">${icon('log-out')} Sign out</button>
+    </div>
+    <div class="account-quick-links">
+      <button type="button" class="btn btn-secondary btn-sm" data-action="open-settings" data-tab="profile">${icon('user-round')} Edit profile, picture &amp; badges</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="open-friends">${icon('users')} Friends</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="open-settings" data-tab="notifications">${icon('bell')} Notifications</button>
     </div>
     <div class="sync-status-card status-${!online || !cloudOn || unreachable ? 'offline' : status}">
       <span class="sync-status-icon">${icon(statusIcon, status === 'syncing' ? 'spin' : '')}</span>

@@ -11,6 +11,7 @@ import './styles/tasks.css';
 import './styles/customisation.css';
 import './styles/sheets.css';
 import './styles/mobile.css';
+import './styles/profile.css';
 import { App } from './app';
 import { isMobileShell } from './core';
 

@@ -10,7 +10,7 @@ import init, {
 } from './wasm/keystone_wasm.js';
 import { DEFAULT_SERVER_URL, GITHUB_REPO, LEGACY_SERVER_URLS } from './serverConfig';
 import type {
-  AccountPayload, AccountState, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, ServerInfo, ServerUpdateStatus, Subject,
+  AccountPayload, AccountState, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, OwnAiKey, PlanInfo, ServerInfo, ServerUpdateStatus, SocialPayload, Subject,
   SyncRecord, VaultFile, VaultPlan, Workspace,
 } from './types';
 import { generateDeviceId, loadJson, randomNonceHex, saveJson, uid } from './ui';
@@ -28,6 +28,8 @@ export const STORAGE = {
   account: 'keystone.account.v1',
   /** Last rendered screen, shown for an instant first paint before the app starts. */
   snapshot: 'keystone.snapshot.v1',
+  /** The student's own AI provider key. Stays on this device. */
+  ownAi: 'keystone.ai.own.v1',
 } as const;
 
 const BACKUP_PREFIX = 'keystone.backup.v1.';
@@ -414,6 +416,8 @@ export function saveAccountCache(payload: AccountPayload | AccountState | null |
     role: payload.role,
     tags: payload.tags || [],
     permissions: payload.permissions || [],
+    profile: payload.profile,
+    plan: payload.plan,
   };
   try {
     localStorage.setItem(STORAGE.account, JSON.stringify({ savedAt: Date.now(), payload: clean }));
@@ -441,6 +445,8 @@ export function loadAccountCache(): AccountPayload | null {
       role: p.role,
       tags: p.tags || [],
       permissions: p.permissions || [],
+      profile: p.profile,
+      plan: p.plan,
     };
   } catch {
     return null;
@@ -613,6 +619,200 @@ export async function adminRequest<T = Record<string, unknown>>(path: string, bo
   return data as unknown as T;
 }
 
+/** Save profile fields (name, username, bio, picture, tags, badges, privacy) for the signed-in account. */
+export async function updateAccountProfile(patch: Record<string, unknown>): Promise<AccountPayload> {
+  let res: Response;
+  try {
+    res = await apiFetch('/api/account/profile', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+  } catch {
+    throw new Error('Could not reach the Keystone server. Check your connection and try again.');
+  }
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not save your profile.'));
+  return data as unknown as AccountPayload;
+}
+
+/** Read the signed-in account's friends, requests and own weekly study time. */
+export async function fetchSocial(): Promise<SocialPayload> {
+  const res = await apiFetch('/api/social', { cache: 'no-store' });
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not load your friends.'));
+  return data as unknown as SocialPayload;
+}
+
+async function socialPost(path: string, body: unknown): Promise<SocialPayload> {
+  const res = await apiFetch(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not update your friends.'));
+  return data as unknown as SocialPayload;
+}
+
+/** Send a friend request by friend code or @username. */
+export function socialRequest(query: string): Promise<SocialPayload> {
+  return socialPost('/api/social/request', { query });
+}
+
+/** Accept or decline a friend request. */
+export function socialRespond(id: string, accept: boolean): Promise<SocialPayload> {
+  return socialPost('/api/social/respond', { id, accept });
+}
+
+/** Remove a friend, or cancel a request you sent. */
+export function socialRemove(id: string): Promise<SocialPayload> {
+  return socialPost('/api/social/remove', { id });
+}
+
+/** Share this week's focus minutes with friends. */
+export function pushStudyActivity(minutes: number): Promise<{ study_minutes: number; week_key: string }> {
+  return socialPost('/api/social/activity', { minutes }).then((p) => ({ study_minutes: p.me?.study_minutes ?? minutes, week_key: p.week_key }));
+}
+
+/** Read the server AI limits for this account (or the Free Plan when signed out). */
+export async function fetchAiPlan(): Promise<PlanInfo | null> {
+  try {
+    const res = await apiFetch('/api/ai/plan', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { plan?: PlanInfo };
+    return data.plan || null;
+  } catch {
+    return null;
+  }
+}
+
+// ----------------------------- own AI key -----------------------------
+
+const EMPTY_OWN_AI: OwnAiKey = { enabled: false, provider: 'openai', base_url: '', model: '', api_key: '' };
+
+/** Read the own AI provider settings saved on this device. */
+export function loadOwnAiKey(): OwnAiKey {
+  try {
+    const raw = localStorage.getItem(STORAGE.ownAi);
+    if (!raw) return { ...EMPTY_OWN_AI };
+    const p = JSON.parse(raw) as Partial<OwnAiKey>;
+    return {
+      enabled: Boolean(p.enabled),
+      provider: typeof p.provider === 'string' && p.provider ? p.provider : 'openai',
+      base_url: typeof p.base_url === 'string' ? p.base_url : '',
+      model: typeof p.model === 'string' ? p.model : '',
+      api_key: typeof p.api_key === 'string' ? p.api_key : '',
+    };
+  } catch {
+    return { ...EMPTY_OWN_AI };
+  }
+}
+
+/** Save own AI provider settings on this device only. They are never sent to the Keystone server. */
+export function saveOwnAiKey(value: OwnAiKey): void {
+  try {
+    localStorage.setItem(STORAGE.ownAi, JSON.stringify(value));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** True when a complete own AI key is switched on, so AI calls go straight to that provider. */
+export function ownAiKeyActive(): boolean {
+  const own = loadOwnAiKey();
+  return Boolean(own.enabled && own.api_key.trim() && own.base_url.trim() && own.model.trim());
+}
+
+function ownAiUrl(base: string): string {
+  const clean = base.trim().replace(/\/+$/, '');
+  return clean.endsWith('/chat/completions') ? clean : `${clean}/chat/completions`;
+}
+
+async function ownAiChat(messages: ChatMsg[], options: AiChatOptions, own: OwnAiKey): Promise<string> {
+  const wantsStream = Boolean(options.onDelta);
+  let response: Response;
+  try {
+    response = await fetch(ownAiUrl(own.base_url), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${own.api_key.trim()}` },
+      body: JSON.stringify({
+        model: own.model.trim(),
+        messages: messages.map((m) => ({ role: m.role, content: m.content })),
+        stream: wantsStream,
+      }),
+      signal: options.signal,
+    });
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    if (!isOnline()) throw new AiRequestError('You are offline. AI features need a connection — notes, cards, Smart Mix and tasks still work.', 'offline');
+    throw new AiRequestError('Could not reach your AI provider. Check its base URL and your connection.', 'own_network');
+  }
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (response.ok && wantsStream && contentType.includes('text/event-stream') && response.body) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let full = '';
+    const consume = (block: string) => {
+      for (const rawLine of block.split('\n')) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        try {
+          const evt = JSON.parse(data) as { choices?: { delta?: { content?: string }; message?: { content?: string } }[] };
+          const piece = evt.choices?.[0]?.delta?.content ?? evt.choices?.[0]?.message?.content ?? '';
+          if (piece) {
+            full += piece;
+            options.onDelta?.(piece);
+          }
+        } catch {
+          /* ignore keep-alives */
+        }
+      }
+    };
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx = buffer.indexOf('\n\n');
+        while (idx >= 0) {
+          consume(buffer.slice(0, idx));
+          buffer = buffer.slice(idx + 2);
+          idx = buffer.indexOf('\n\n');
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) consume(buffer);
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      throw new AiRequestError('The connection to your AI provider dropped. Try again.', 'stream_error');
+    }
+    if (!full.trim()) throw new AiRequestError('Your AI provider returned an empty answer.', 'empty');
+    return full;
+  }
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = (await response.json()) as Record<string, unknown>;
+  } catch {
+    /* handled below */
+  }
+  if (!response.ok) {
+    const message = typeof payload.message === 'string' ? payload.message : '';
+    if (response.status === 401 || response.status === 403) {
+      throw new AiRequestError('Your AI provider rejected the key. Check the key in Settings → AI.', 'own_key');
+    }
+    if (response.status === 429) throw new AiRequestError('Your AI provider is rate limiting requests. Wait a moment and try again.', 'own_rate');
+    throw new AiRequestError(message || `Your AI provider returned ${response.status}. Check the model name and key.`, `own_http_${response.status}`);
+  }
+  const content = payload as { choices?: { message?: { content?: string } }[]; content?: string };
+  const text = content.choices?.[0]?.message?.content ?? (typeof content.content === 'string' ? content.content : '');
+  if (!text) throw new AiRequestError('Your AI provider returned an empty answer.', 'empty');
+  return text;
+}
+
 // ----------------------------- AI -----------------------------
 
 export class AiRequestError extends Error {
@@ -637,14 +837,24 @@ export function isAbortError(error: unknown): boolean {
 
 function friendlyAiError(status: number, payload: Record<string, unknown>): string {
   const message = typeof payload.message === 'string' ? payload.message : '';
+  const code = typeof payload.error === 'string' ? payload.error : '';
+  if (code === 'sign_in_required') return message || 'Sign in to use the Keystone AI. You can also add your own API key in Settings → AI.';
+  if (code === 'ai_limit_reached' || code === 'plan_limit') return message || 'You reached your plan limit for the server AI. Add your own API key or try again later.';
   if (status === 401 || status === 403) return 'The AI service rejected the server key. AI will work again once the server AI settings are fixed.';
   if (status === 429) return 'The AI service is busy or you reached its rate limit. Wait a moment and try again.';
   if (status === 502 || status === 503 || status === 504) return message || 'The AI service is not reachable right now. Check your connection and try again in a moment.';
   return message || 'The AI request failed. Try again.';
 }
 
-/** Call the Keystone AI proxy. The server's ai.config.json supplies the provider, key and model. */
+/**
+ * Call AI. With an own key switched on, the request goes straight from this device to the
+ * student's provider. Otherwise it uses the Keystone server proxy and the account's plan.
+ */
 export async function aiChat(messages: ChatMsg[], options: AiChatOptions = {}): Promise<string> {
+  const own = loadOwnAiKey();
+  if (own.enabled && own.api_key.trim() && own.base_url.trim() && own.model.trim()) {
+    return ownAiChat(messages, options, own);
+  }
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   const wantsStream = Boolean(options.onDelta);
   let response: Response;

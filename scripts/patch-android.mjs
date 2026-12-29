@@ -12,7 +12,9 @@
 //      layouts, drawables, metadata and manifest receivers).
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
+const scriptDir = dirname(fileURLToPath(import.meta.url));
 const project = process.argv[2] || 'apps/keystone-app/src-tauri/gen/android';
 const appDir = join(project, 'app');
 const manifestPath = join(appDir, 'src/main/AndroidManifest.xml');
@@ -57,7 +59,7 @@ if (existsSync(gradlePath)) {
 // ---------------------------------------------------------------- Manifest
 if (existsSync(manifestPath)) {
   let manifest = read(manifestPath);
-  const permissions = ['ACCESS_NETWORK_STATE', 'ACCESS_LOCAL_NETWORK', 'REQUEST_INSTALL_PACKAGES', 'RECEIVE_BOOT_COMPLETED', 'VIBRATE'];
+  const permissions = ['ACCESS_NETWORK_STATE', 'ACCESS_LOCAL_NETWORK', 'REQUEST_INSTALL_PACKAGES', 'RECEIVE_BOOT_COMPLETED', 'VIBRATE', 'POST_NOTIFICATIONS'];
   for (const perm of permissions) {
     if (manifest.includes(`android.permission.${perm}`)) continue;
     const line = `    <uses-permission android:name="android.permission.${perm}" />`;
@@ -115,6 +117,21 @@ if (existsSync(manifestPath)) {
       '        </receiver>',
     ].join('\n');
     manifest = manifest.replace('</application>', `${receiver}\n    </application>`);
+  }
+  // One lightweight receiver for the daily task reminder and for rescheduling after reboot or clock changes.
+  if (!manifest.includes('uk.keystone.study.NotificationReceiver')) {
+    const notifyReceiver = [
+      '        <receiver',
+      '            android:name="uk.keystone.study.NotificationReceiver"',
+      '            android:exported="false">',
+      '            <intent-filter>',
+      '                <action android:name="android.intent.action.BOOT_COMPLETED" />',
+      '                <action android:name="android.intent.action.TIME_SET" />',
+      '                <action android:name="android.intent.action.TIMEZONE_CHANGED" />',
+      '            </intent-filter>',
+      '        </receiver>',
+    ].join('\n');
+    manifest = manifest.replace('</application>', `${notifyReceiver}\n    </application>`);
   }
   writeIfChanged(manifestPath, manifest);
 }
@@ -1540,5 +1557,13 @@ object WidgetRenderer {
 }
 `;
 writeIfChanged(join(kotlinDir, 'WidgetRenderer.kt'), widgetRenderer);
+
+// ------------------------------------------------------------- Notifications
+// Smart, battery-friendly notifications: NotificationPlugin.kt posts notifications sent by
+// the web app while it runs, and ONE inexact repeating alarm posts the daily task digest.
+// No foreground service, no polling and no wake-locks. The Kotlin source lives in
+// scripts/android/next to this script so it stays easy to read.
+writeIfChanged(join(resDir, 'drawable/ic_stat_keystone.xml'), read(join(scriptDir, 'android/ic_stat_keystone.xml')));
+writeIfChanged(join(kotlinDir, 'NotificationPlugin.kt'), read(join(scriptDir, 'android/NotificationPlugin.kt')));
 
 console.log('Android project patches applied.');

@@ -1,0 +1,521 @@
+// Actions, forms and changes for the profile, badges, friends, notifications and own AI key.
+import type { App } from './app';
+import { AI_PROVIDER_PRESETS } from './actions-admin';
+import { checkBadges } from './badges';
+import {
+  fetchAiPlan, isOnline, loadOwnAiKey, saveOwnAiKey, saveAccountCache, socialRemove, socialRequest, socialRespond, updateAccountProfile,
+} from './core';
+import { mountIcons } from './icons';
+import {
+  checkAdminAlerts, checkTaskDigest, clearNotifyHistory, getNotify, markAllRead, markNotifyRead,
+  pushNotification, refreshNotifyDots, requestNotifyPermission, saveNotifySettings, syncNativeSchedule,
+} from './notifications';
+import {
+  CURATED_TAGS, afterAccountLoaded, clearSocialCache, loadSocialCache, localProfile, pushLocalProfile, refreshSocial, saveLocalProfile, saveSocialCache, syncStudyActivity,
+} from './profileStore';
+import type { Route, SocialPayload } from './types';
+import { copyText, icon } from './ui';
+
+const MAX_TAGS = 5;
+const PROFILE_TOGGLES = ['social_enabled', 'allow_friends', 'share_study_time', 'show_badges'] as const;
+const NOTIFY_TOGGLES = ['enabled', 'updates', 'tasks', 'study', 'social', 'admin'] as const;
+
+function msg(error: unknown): string {
+  return error instanceof Error ? error.message : String(error ?? 'Something went wrong.');
+}
+
+function field(form: HTMLFormElement, selector: string): string {
+  const el = form.querySelector(selector) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
+  return el ? el.value : '';
+}
+
+function showIdentityError(message: string): void {
+  const el = document.getElementById('profile-identity-error');
+  if (!el) return;
+  el.hidden = false;
+  el.innerHTML = `${icon('circle-alert')} ${message.replace(/[<>&]/g, '')}`;
+  mountIcons();
+}
+
+function applySocial(app: App, payload: SocialPayload, fallback = ''): void {
+  saveSocialCache(payload);
+  const ui = app.ui.friends;
+  ui.busy = false;
+  ui.error = '';
+  ui.loading = false;
+  ui.online = true;
+  ui.loaded = true;
+  ui.message = payload.message || fallback;
+  app.render();
+  refreshNotifyDots();
+}
+
+function failSocial(app: App, error: unknown): void {
+  const ui = app.ui.friends;
+  ui.busy = false;
+  ui.loading = false;
+  ui.error = msg(error);
+  app.ui.friends.message = '';
+  app.render();
+}
+
+/** Compress a chosen picture to a small square JPEG so avatars use very little storage. */
+async function resizeAvatar(file: File): Promise<string> {
+  if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) throw new Error('Choose a JPG, PNG or WebP image.');
+  if (file.size > 12 * 1024 * 1024) throw new Error('That picture is larger than 12 MB. Choose a smaller one.');
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('Could not read that picture. Try a different image.'));
+      image.src = url;
+    });
+    const size = 192;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('This device cannot resize pictures.');
+    const side = Math.min(img.naturalWidth || size, img.naturalHeight || size);
+    ctx.drawImage(img, ((img.naturalWidth || side) - side) / 2, ((img.naturalHeight || side) - side) / 2, side, side, 0, 0, size, size);
+    for (const quality of [0.85, 0.7, 0.55, 0.45]) {
+      const out = canvas.toDataURL('image/jpeg', quality);
+      if (out.length <= 150000) return out;
+    }
+    return canvas.toDataURL('image/jpeg', 0.4);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** Open the in-app destination attached to a notification (route or admin panel). */
+function openNotifyTarget(app: App, route: string): void {
+  const target = route.trim();
+  if (!target) {
+    app.render();
+    return;
+  }
+  if (target === 'admin') {
+    if (!app.ui.account?.is_admin) return;
+    app.ui.modal = 'admin';
+    app.render();
+    void import('./actions-admin').then((m) => m.loadAdmin(app));
+    return;
+  }
+  if (target === 'settings') {
+    app.ui.modal = 'settings';
+    app.ui.settingsTab = 'profile';
+    app.render();
+    return;
+  }
+  if (target === 'friends') {
+    app.ui.modal = 'friends';
+    app.render();
+    void refreshSocial(app);
+    return;
+  }
+  const routes: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'notes', 'tasks', 'focus', 'videos', 'answers'];
+  if (routes.includes(target as Route)) app.go(target as Route);
+  else app.render();
+}
+
+// ----------------------------- actions -----------------------------
+
+export async function handleProfileAction(app: App, action: string, target: HTMLElement): Promise<boolean> {
+  const ds = target.dataset;
+  const id = ds.id || '';
+  const ui = app.ui.friends;
+  switch (action) {
+    case 'open-friends': {
+      ui.message = '';
+      ui.error = '';
+      app.ui.modal = 'friends';
+      app.render();
+      if (app.ui.account && localProfile(app).social_enabled) {
+        void syncStudyActivity(app);
+        void refreshSocial(app);
+      }
+      return true;
+    }
+    case 'friends-refresh':
+      void refreshSocial(app);
+      return true;
+    case 'social-enable': {
+      saveLocalProfile(app, { social_enabled: true });
+      app.toast('Friends are on again. Share your friend code to get started.', 'success');
+      app.render();
+      void refreshSocial(app);
+      return true;
+    }
+    case 'friend-accept': {
+      if (!id) return true;
+      ui.busy = true;
+      ui.error = '';
+      ui.message = '';
+      app.render();
+      try {
+        applySocial(app, await socialRespond(id, true));
+      } catch (error) {
+        failSocial(app, error);
+      }
+      return true;
+    }
+    case 'friend-decline': {
+      if (!id) return true;
+      ui.busy = true;
+      ui.error = '';
+      ui.message = '';
+      app.render();
+      try {
+        applySocial(app, await socialRespond(id, false));
+      } catch (error) {
+        failSocial(app, error);
+      }
+      return true;
+    }
+    case 'friend-cancel':
+    case 'friend-remove': {
+      if (!id) return true;
+      if (action === 'friend-remove' && !window.confirm('Remove this friend? They will no longer see your shared study time or badges.')) return true;
+      ui.busy = true;
+      ui.error = '';
+      ui.message = '';
+      app.render();
+      try {
+        applySocial(app, await socialRemove(id));
+      } catch (error) {
+        failSocial(app, error);
+      }
+      return true;
+    }
+    case 'copy-friend-code': {
+      const code = ds.code || loadSocialCache()?.me.friend_code || app.ui.account?.profile?.friend_code || '';
+      if (!code) {
+        app.toast('Your friend code appears once you are signed in and online.', 'info');
+        return true;
+      }
+      const ok = await copyText(code);
+      app.toast(ok ? 'Friend code copied. Share it with a classmate.' : 'Could not copy automatically — select the code and copy it.', ok ? 'success' : 'error');
+      return true;
+    }
+    case 'profile-avatar-pick': {
+      const input = document.getElementById('profile-avatar-input') as HTMLInputElement | null;
+      input?.click();
+      return true;
+    }
+    case 'profile-avatar-clear': {
+      saveLocalProfile(app, { avatar: '' });
+      app.toast('Profile picture removed.', 'info');
+      app.render();
+      return true;
+    }
+    case 'profile-tag-toggle': {
+      const tag = ds.tag || '';
+      if (!CURATED_TAGS.includes(tag)) return true;
+      const current = localProfile(app).tags;
+      let next: string[];
+      if (current.includes(tag)) next = current.filter((t) => t !== tag);
+      else if (current.length >= MAX_TAGS) {
+        app.toast(`Choose up to ${MAX_TAGS} profile tags. Tap a selected tag to remove it first.`, 'info');
+        return true;
+      } else next = [...current, tag];
+      saveLocalProfile(app, { tags: next });
+      app.render();
+      return true;
+    }
+    case 'ai-own-key-clear': {
+      saveOwnAiKey({ enabled: false, provider: 'openai', base_url: '', model: '', api_key: '' });
+      app.toast('Own key removed. AI uses the Keystone server again.', 'info');
+      app.render();
+      return true;
+    }
+    case 'notifications-open': {
+      app.ui.modal = 'notifications';
+      app.render();
+      return true;
+    }
+    case 'open-notify-settings': {
+      app.ui.modal = 'settings';
+      app.ui.settingsTab = 'notifications';
+      app.render();
+      return true;
+    }
+    case 'notify-mark-read': {
+      markAllRead();
+      app.render();
+      refreshNotifyDots();
+      return true;
+    }
+    case 'notify-clear': {
+      clearNotifyHistory();
+      app.toast('Notification history cleared.', 'info');
+      app.render();
+      refreshNotifyDots();
+      return true;
+    }
+    case 'notify-test': {
+      const granted = await requestNotifyPermission();
+      const ok = await pushNotification(
+        app,
+        'tasks',
+        { title: 'Keystone notifications are on', body: 'This is a test. Task reminders, updates, study nudges and friend requests look like this.', route: 'home', tag: 'test' },
+        { force: true },
+      );
+      app.toast(ok ? (granted ? 'Test notification sent.' : 'Test saved in your inbox. Allow notifications on this device to see it outside the app.') : 'Could not send the test.', ok ? 'success' : 'error');
+      app.render();
+      refreshNotifyDots();
+      return true;
+    }
+    case 'notify-permission': {
+      const granted = await requestNotifyPermission();
+      app.toast(granted ? 'Notifications allowed on this device.' : 'Permission was not given. You can allow notifications in your device settings.', granted ? 'success' : 'info');
+      void syncNativeSchedule();
+      app.render();
+      return true;
+    }
+    case 'notify-open-item': {
+      const item = getNotify(id);
+      if (id) markNotifyRead(id);
+      const route = ds.route || item?.route || '';
+      refreshNotifyDots();
+      openNotifyTarget(app, route);
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+// ----------------------------- changes -----------------------------
+
+export async function handleProfileChange(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): Promise<boolean> {
+  const target = el as HTMLInputElement;
+  const kind = target.dataset.change || '';
+  if (kind === 'profile-toggle') {
+    const key = target.dataset.key || '';
+    if (!(PROFILE_TOGGLES as readonly string[]).includes(key)) return true;
+    const value = target.checked;
+    saveLocalProfile(app, { [key]: value });
+    if (key === 'social_enabled') {
+      app.toast(value ? 'Friends and study sharing are on.' : 'Friends and study sharing are off. Nobody can add you or see your study time.', 'info');
+      if (value) void refreshSocial(app);
+      else {
+        clearSocialCache();
+        if (app.ui.modal === 'friends') app.ui.modal = 'settings';
+      }
+    } else if (key === 'share_study_time') {
+      app.toast(value ? 'Friends can see your weekly focus time.' : 'Your weekly focus time is hidden from friends.', 'info');
+      if (value) void syncStudyActivity(app);
+    } else if (key === 'allow_friends') {
+      app.toast(value ? 'Others can send you friend requests.' : 'Friend requests are off. Nobody can add you right now.', 'info');
+    }
+    app.render();
+    return true;
+  }
+  if (kind === 'notify-toggle') {
+    const key = target.dataset.key || '';
+    if (!(NOTIFY_TOGGLES as readonly string[]).includes(key)) return true;
+    const value = target.checked;
+    saveNotifySettings({ [key]: value });
+    if (key === 'enabled' && value) void requestNotifyPermission();
+    if (key === 'admin' && value) void checkAdminAlerts(app, { force: true });
+    void syncNativeSchedule();
+    app.render();
+    return true;
+  }
+  if (kind === 'notify-hour') {
+    const key = target.dataset.key || '';
+    const hour = Math.min(23, Math.max(0, Math.round(Number(target.value) || 0)));
+    if (key === 'quietStart' || key === 'quietEnd' || key === 'taskHour') {
+      saveNotifySettings({ [key]: hour });
+      void syncNativeSchedule();
+      app.render();
+    }
+    return true;
+  }
+  if (kind === 'ai-own-key-enabled' || kind === 'ai-own-provider') return true; // handled in handleProfileInput
+  return false;
+}
+
+/** Live handling for the own-key switch and provider picker (selects fire both input and change). */
+export function handleProfileInput(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean {
+  const kind = (el as HTMLInputElement).dataset?.change || '';
+  if (kind === 'ai-own-key-enabled' && el instanceof HTMLInputElement) {
+    const enabled = el.checked;
+    const own = loadOwnAiKey();
+    saveOwnAiKey({ ...own, enabled });
+    const complete = Boolean(own.api_key.trim() && own.base_url.trim() && own.model.trim());
+    if (enabled) {
+      app.toast(complete ? 'AI now uses your own API key on this device.' : 'Add your provider, base URL, model and key below to start using your own key.', complete ? 'success' : 'info');
+    } else {
+      app.toast(complete ? 'Using the Keystone server AI again.' : 'Own key switched off. Add your provider details and turn it on when ready.', 'info');
+    }
+    app.render();
+    return true;
+  }
+  if (kind === 'ai-own-provider' && el instanceof HTMLSelectElement) {
+    const own = loadOwnAiKey();
+    const preset = AI_PROVIDER_PRESETS.find((p) => p.key === el.value);
+    const form = el.closest('form');
+    const url = form?.querySelector('#own-ai-url') as HTMLInputElement | null;
+    const model = form?.querySelector('#own-ai-model') as HTMLInputElement | null;
+    if (preset && preset.key !== 'custom') {
+      if (url) url.value = preset.base_url;
+      if (model) model.value = preset.model;
+    }
+    saveOwnAiKey({ ...own, provider: el.value || 'custom', base_url: url?.value ?? own.base_url, model: model?.value ?? own.model });
+    return true;
+  }
+  return false;
+}
+
+// ----------------------------- forms -----------------------------
+
+export async function handleProfileForm(app: App, form: HTMLFormElement): Promise<boolean> {
+  const which = form.dataset.form || '';
+  const ui = app.ui.friends;
+  if (which === 'friends-add') {
+    if (!app.ui.account) {
+      app.toast('Sign in or create an account to add friends.', 'info');
+      return true;
+    }
+    const input = form.querySelector('#friend-add-input') as HTMLInputElement | null;
+    const query = (input?.value || ui.query || '').trim();
+    ui.query = query;
+    if (!query) {
+      ui.error = 'Enter a friend code or @username first.';
+      ui.message = '';
+      app.render();
+      return true;
+    }
+    if (!isOnline()) {
+      ui.error = 'You are offline. Friend requests need a connection — try again when you reconnect.';
+      ui.message = '';
+      app.render();
+      return true;
+    }
+    ui.busy = true;
+    ui.error = '';
+    ui.message = '';
+    app.render();
+    try {
+      const payload = await socialRequest(query);
+      ui.query = '';
+      applySocial(app, payload);
+      app.toast(payload.message || 'Friend request sent.', 'success');
+    } catch (error) {
+      failSocial(app, error);
+      app.toast(msg(error), 'error');
+    }
+    return true;
+  }
+  if (which === 'profile-identity') {
+    const errEl = document.getElementById('profile-identity-error');
+    if (errEl) errEl.hidden = true;
+    const bio = field(form, '#profile-bio-input').trim().slice(0, 160);
+    const name = field(form, '#profile-name-input').trim();
+    const username = field(form, '#profile-username-input').trim().replace(/^@/, '');
+    const account = app.ui.account;
+    if (!account) {
+      saveLocalProfile(app, { bio });
+      app.toast(bio ? 'Bio saved on this device.' : 'Profile saved.', 'success');
+      app.render();
+      return true;
+    }
+    if (!name) {
+      showIdentityError('Enter a display name.');
+      return true;
+    }
+    if (!/^[A-Za-z0-9_.-]{3,24}$/.test(username)) {
+      showIdentityError('Usernames use 3–24 letters, numbers, dots, dashes or underscores.');
+      return true;
+    }
+    // Save locally first so the bio and picture stay consistent even offline.
+    saveLocalProfile(app, { bio });
+    if (!isOnline()) {
+      app.toast('You are offline. Your bio is saved on this device. Name and username changes need a connection.', 'info');
+      app.render();
+      return true;
+    }
+    try {
+      const payload = await updateAccountProfile({ name, username, bio });
+      saveAccountCache(payload);
+      app.applyAccountPayload({ ...payload, token: undefined });
+      app.toast('Profile saved.', 'success');
+      app.render();
+    } catch (error) {
+      showIdentityError(msg(error));
+    }
+    return true;
+  }
+  if (which === 'profile-ai-key') {
+    const own = loadOwnAiKey();
+    const provider = field(form, '#own-ai-provider') || own.provider || 'custom';
+    const baseUrl = field(form, '#own-ai-url').trim();
+    const model = field(form, '#own-ai-model').trim();
+    const apiKey = field(form, '#own-ai-key').trim();
+    if (!baseUrl || !model || !apiKey) {
+      app.toast('Add the base URL, model and API key, or turn the switch off to use the Keystone server AI.', 'error');
+      return true;
+    }
+    if (!/^https?:\/\//i.test(baseUrl)) {
+      app.toast('The base URL must start with https:// (or http:// for a local server).', 'error');
+      return true;
+    }
+    saveOwnAiKey({ enabled: true, provider, base_url: baseUrl, model, api_key: apiKey });
+    app.toast('Own API key saved on this device. AI requests now go straight to your provider.', 'success');
+    app.render();
+    return true;
+  }
+  return false;
+}
+
+/** Hidden avatar file input change handler (called from handleChange for #profile-avatar-input). */
+export async function handleAvatarFile(app: App, file: File): Promise<void> {
+  try {
+    const dataUrl = await resizeAvatar(file);
+    saveLocalProfile(app, { avatar: dataUrl });
+    app.toast('Profile picture updated.', 'success');
+  } catch (error) {
+    app.toast(msg(error), 'error');
+  }
+  app.render();
+}
+
+// ----------------------------- boot helpers -----------------------------
+
+/** After boot or sign-in: sync badges, queued profile edits, study time and friends. */
+export async function profileBoot(app: App): Promise<void> {
+  if (!app.ws.profile || app.ui.onboarding || app.ui.authGate) return;
+  checkBadges(app);
+  if (!app.ui.account) {
+    if (app.ui.modal === 'friends' || app.ui.modal === 'settings') app.render();
+    return;
+  }
+  await afterAccountLoaded(app);
+  const plan = await fetchAiPlan();
+  if (plan && app.ui.account) {
+    app.ui.account.plan = plan;
+    if (app.ui.modal === 'settings' && app.ui.settingsTab === 'ai' && !app.isTyping()) app.render();
+  }
+}
+
+/** After reconnecting: push offline profile edits and refresh the social snapshot. */
+export function profileOnReconnect(app: App): void {
+  if (!app.ws.profile || app.ui.onboarding || app.ui.authGate) return;
+  checkBadges(app);
+  if (!app.ui.account) return;
+  void pushLocalProfile(app);
+  void syncStudyActivity(app);
+  void refreshSocial(app);
+  void checkAdminAlerts(app);
+}
+
+/** Runs when the app returns to the foreground: lightweight task reminder catch-up. */
+export function notificationsOnForeground(app: App): void {
+  void checkTaskDigest(app);
+  if (app.ui.modal === 'notifications' || app.ui.modal === 'settings') app.render();
+  refreshNotifyDots();
+}
+

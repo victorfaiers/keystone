@@ -68,6 +68,11 @@ import {
 import { clampConfig, formatTimer, loadPomo } from './pomodoro';
 import { buildKnowledgeContext, retrieveKnowledge, sourceLabels } from './retrieval';
 import { buildWidgetSnapshot, takeWidgetLaunchRoute } from './androidWidgets';
+import { renderFriendsModal } from './views/friends';
+import { renderNotificationsModal } from './views/notificationInbox';
+import { applyServerProfile, avatarContent, profileAvatar, refreshSocial } from './profileStore';
+import { checkStudyBlocks, initNotifications, notificationsOnResume, notifyUpdateAvailable, unreadCount } from './notifications';
+import { profileBoot, profileOnReconnect } from './actions-profile';
 
 const ROUTES: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'notes', 'tasks', 'focus', 'videos', 'answers'];
 
@@ -121,7 +126,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.36';
+  version = '0.1.37';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -291,11 +296,14 @@ export class App {
       // Installed app (Windows or Android): check for a newer build in the background and offer it.
       if (isAppShell()) window.setTimeout(() => void maybeAutoCheckAppUpdate(this), 1400);
     }
+    // Notification loop (one quiet timer) and profile/friend sync start once the account is known.
+    initNotifications(this);
     // Server health and the signed-in account load together in the background.
     const [serverInfo] = await Promise.all([
       fetchServerInfo().catch(() => null),
       this.loadAccount().catch(() => undefined),
     ]);
+    void profileBoot(this);
     if (serverInfo) {
       this.serverInfo = serverInfo;
       if (serverInfo.version !== this.version) {
@@ -310,6 +318,7 @@ export class App {
               : `This app is v${this.version} but the server is v${serverInfo.version}. Reload the page after the server updates to get the matching version.`,
             'info',
           );
+          if (serverNewer) void notifyUpdateAvailable(this, serverInfo.version);
         }
       }
       if (this.ui.modal === 'settings' || this.ui.route === 'tutor') {
@@ -367,6 +376,8 @@ export class App {
       }
       if (!this.ws.profile || this.ui.onboarding) return;
       void this.consumeWidgetRoute();
+      notificationsOnResume(this);
+      profileOnReconnect(this);
       void this.autoVaultSync('focus');
       const meta = getCloudMeta();
       if (meta.connected && meta.code && isOnline() && !this.cloudSyncing) void this.syncCloud(false);
@@ -553,6 +564,7 @@ export class App {
       guestSync: { code: '', active: false, message: '', error: '' },
       deleteAccount: { open: false, error: '', busy: false },
       feedback: { kind: 'idea', message: '', busy: false, error: '', sent: false },
+      friends: { loading: false, busy: false, error: '', message: '', query: '', online: false, loaded: false },
       importErrorSettings: '',
       noteLinks: null,
       handoffMessage: '',
@@ -872,6 +884,10 @@ export class App {
     switch (this.ui.modal) {
       case 'settings':
         return renderSettingsModal(this);
+      case 'friends':
+        return renderFriendsModal(this);
+      case 'notifications':
+        return renderNotificationsModal(this);
       case 'sync':
         return renderSyncModal(this);
       case 'admin':
@@ -918,6 +934,12 @@ export class App {
   }
 
   /** Compact timer chip in the top bar while a block is running or a target is set. */
+  /** Bell button with the unread notification count. */
+  bellButtonHtml(cls = 'icon-btn bordered'): string {
+    const unread = unreadCount();
+    return `<button type="button" class="${cls} notify-bell-btn" data-action="notifications-open" aria-label="Notifications${unread ? `, ${unread} unread` : ''}" title="Notifications">${icon('bell')}<span class="notify-dot" data-notify-dot ${unread ? '' : 'hidden'}>${unread > 9 ? '9+' : unread || ''}</span></button>`;
+  }
+
   timerChipHtml(): string {
     const f = this.ui.focus;
     const target = pomoTargetText(this);
@@ -1041,7 +1063,7 @@ export class App {
         <div class="sidebar-spacer"></div>
         <button type="button" class="sync-pill" data-action="open-sync" data-sync-pill aria-label="Open account and sync">${this.syncPillHtml()}</button>
         <button type="button" class="profile-mini" data-action="open-settings">
-          <span class="avatar">${esc(initials(profile.name))}</span>
+          <span class="avatar">${avatarContent(profile.name, profileAvatar(this))}</span>
           <span class="profile-mini-text"><strong>${esc(profile.name)}</strong><small>${esc(profile.year_group)} · ${esc(profile.exam_date.slice(0, 4))}</small></span>
           ${icon('settings', 'profile-mini-gear')}
         </button>
@@ -1058,8 +1080,9 @@ export class App {
             ${this.timerChipHtml()}
             <button type="button" class="topbar-date" data-action="go" data-route="timetable" aria-label="Open calendar" title="Open calendar">${icon('calendar-days')} <span>${esc(dateKey(Date.now()) === todayKey() ? new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date()) : '')}</span></button>
             <button type="button" class="icon-btn bordered mobile-sync-btn" data-action="open-sync" data-sync-pill-icon aria-label="Sync status">${icon(this.syncPillIconName())}</button>
+            ${this.bellButtonHtml()}
             <button type="button" class="icon-btn bordered desktop-menu-btn" data-action="open-menu" aria-label="Menu and account" title="Menu and account">${icon('menu')}</button>
-            <button type="button" class="topbar-avatar" data-action="open-settings" aria-label="Open settings">${esc(initials(profile.name))}</button>
+            <button type="button" class="topbar-avatar" data-action="open-settings" aria-label="Open settings">${avatarContent(profile.name, profileAvatar(this))}</button>
           </div>
         </header>
         <main class="main" id="main-scroll">${renderNotices(this)}${view}</main>
@@ -1127,7 +1150,8 @@ export class App {
           ${this.ui.appUpdate.available ? `<button type="button" class="icon-btn bordered" data-action="open-app-update" aria-label="Update Keystone to version ${esc(this.ui.appUpdate.latestVersion)}" title="Update Keystone">${icon('download')}</button>` : ''}
           ${this.timerChipHtml()}
           <button type="button" class="icon-btn bordered" data-action="open-sync" data-sync-pill-icon aria-label="Sync status">${icon(this.syncPillIconName(), this.ui.cloudStatus === 'syncing' ? 'spin' : '')}</button>
-          <button type="button" class="android-avatar" data-action="open-settings" aria-label="Open settings">${esc(initials(profile.name))}</button>
+          ${this.bellButtonHtml()}
+          <button type="button" class="android-avatar" data-action="open-settings" aria-label="Open settings">${avatarContent(profile.name, profileAvatar(this))}</button>
         </div>
       </header>
       <main class="main android-main" id="main-scroll">${renderNotices(this)}${view}</main>
@@ -1236,10 +1260,29 @@ export class App {
   async consumeWidgetRoute(): Promise<void> {
     if (!isMobileShell() || !this.ws?.profile || this.ui.onboarding) return;
     try {
-      const route = (await takeWidgetLaunchRoute()) as Route;
-      if (!route || !ROUTES.includes(route)) return;
+      const route = (await takeWidgetLaunchRoute()) as string;
+      if (!route) return;
+      if (route === 'admin' && this.ui.account?.is_admin) {
+        this.ui.modal = 'admin';
+        this.render();
+        void import('./actions-admin').then((m) => m.loadAdmin(this));
+        return;
+      }
+      if (route === 'friends') {
+        this.ui.modal = 'friends';
+        this.render();
+        void refreshSocial(this);
+        return;
+      }
+      if (route === 'settings') {
+        this.ui.modal = 'settings';
+        this.ui.settingsTab = 'profile';
+        this.render();
+        return;
+      }
+      if (!ROUTES.includes(route as Route)) return;
       if (route === this.ui.route && this.ui.modal === null && !this.ui.study) return;
-      this.go(route);
+      this.go(route as Route);
     } catch (error) {
       console.warn('Could not read the widget launch route', error);
     }
@@ -1654,6 +1697,8 @@ export class App {
       // Validate the saved session first. The app may have opened offline (so the account was
       // restored from the local cache), or the server session may have ended while away.
       if (!isGuestMode()) await this.loadAccount().catch(() => undefined);
+      profileOnReconnect(this);
+      notificationsOnResume(this);
       const meta = getCloudMeta();
       if (rerender) this.render();
       else this.refreshSyncPillDom();
@@ -1825,6 +1870,7 @@ export class App {
     }
     updatePaperTimer(this);
     updateCoverTimer(this);
+    void checkStudyBlocks(this);
   }
 
   /** Read the signed-in account from the website server, when Keystone is served over HTTP. */
@@ -1872,7 +1918,7 @@ export class App {
   }
 
   /** Apply an account reply to the UI state. Also used to restore the offline account cache. */
-  private applyAccountPayload(data: AccountPayload): void {
+  applyAccountPayload(data: AccountPayload): void {
     const cloudSync = data.settings?.cloud_sync !== false;
     this.ui.account = {
       authenticated: true,
@@ -1885,7 +1931,10 @@ export class App {
       role: data.role,
       tags: data.tags || [],
       permissions: data.permissions || [],
+      profile: data.profile,
+      plan: data.plan,
     };
+    if (data.profile) applyServerProfile(this, data);
     this.ui.authGate = false;
   }
 

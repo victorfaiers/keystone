@@ -4,7 +4,7 @@ pub mod backup;
 pub mod db;
 pub mod video;
 
-use crate::db::{Account, AuthError, Db, SESSION_COOKIE};
+use crate::db::{Account, AuthError, Db, FriendshipRow, Profile, SESSION_COOKIE};
 use axum::body::Body;
 use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -180,6 +180,8 @@ pub struct AppState {
     updating_since: Arc<StdMutex<Option<Instant>>>,
     /// When this server process started (for the admin overview uptime).
     started: Instant,
+    /// Server AI requests used today per account: (UTC day key, count). Kept in memory.
+    ai_usage: Arc<StdMutex<HashMap<String, (String, u32)>>>,
 }
 
 impl AppState {
@@ -210,6 +212,7 @@ impl AppState {
             app_dir: std::env::current_dir().unwrap_or_default(),
             updating_since: Arc::new(StdMutex::new(None)),
             started: Instant::now(),
+            ai_usage: Arc::new(StdMutex::new(HashMap::new())),
         }
     }
 
@@ -478,10 +481,114 @@ fn can_admin(state: &AppState, account: &Account) -> bool {
 fn effective_role(state: &AppState, account: &Account) -> &'static str {
     if is_owner_account(state, account) {
         "owner"
-    } else if account.role == "admin" {
-        "admin"
     } else {
-        "user"
+        match account.role.as_str() {
+            "admin" => "admin",
+            "vip" => "vip",
+            "pro" => "pro",
+            _ => "free",
+        }
+    }
+}
+
+/// What each role gets from the server AI. VIP, Owner and Admin are unrestricted; PRO is
+/// lightly limited; the Free Plan gets a small daily taster. Own API keys never touch this.
+#[derive(Clone, Copy)]
+struct PlanLimits {
+    label: &'static str,
+    daily_requests: Option<u32>,
+    max_output_tokens: u32,
+    max_input_chars: usize,
+    max_messages: usize,
+}
+
+fn plan_for_role(role: &str) -> PlanLimits {
+    match role {
+        "owner" | "admin" | "vip" => PlanLimits {
+            label: match role { "owner" => "Owner", "admin" => "Admin", _ => "VIP" },
+            daily_requests: None,
+            max_output_tokens: 8192,
+            max_input_chars: 80_000,
+            max_messages: 40,
+        },
+        "pro" => PlanLimits { label: "PRO", daily_requests: Some(120), max_output_tokens: 3072, max_input_chars: 36_000, max_messages: 24 },
+        _ => PlanLimits { label: "Free Plan", daily_requests: Some(15), max_output_tokens: 1024, max_input_chars: 12_000, max_messages: 12 },
+    }
+}
+
+fn utc_day() -> String {
+    chrono::Utc::now().format("%Y-%m-%d").to_string()
+}
+
+fn ai_used_today(state: &AppState, account_id: &str) -> u32 {
+    let day = utc_day();
+    state
+        .ai_usage
+        .lock()
+        .ok()
+        .and_then(|map| map.get(account_id).filter(|(d, _)| *d == day).map(|(_, n)| *n))
+        .unwrap_or(0)
+}
+
+fn bump_ai_use(state: &AppState, account_id: &str) -> u32 {
+    let day = utc_day();
+    let Ok(mut map) = state.ai_usage.lock() else { return 0 };
+    // Keep the map small: drop entries from earlier days now and then.
+    if map.len() > 512 {
+        map.retain(|_, (d, _)| *d == day);
+    }
+    let entry = map.entry(account_id.to_string()).or_insert((day, 0));
+    entry.1 = entry.1.saturating_add(1);
+    entry.1
+}
+
+fn plan_json(state: &AppState, account: Option<&Account>) -> Value {
+    let role = account.map(|a| effective_role(state, a)).unwrap_or("free");
+    let limits = plan_for_role(role);
+    let used = account.map(|a| ai_used_today(state, &a.id)).unwrap_or(0);
+    json!({
+        "signed_in": account.is_some(),
+        "role": role,
+        "label": limits.label,
+        "daily_limit": limits.daily_requests,
+        "used": used,
+        "remaining": limits.daily_requests.map(|l| l.saturating_sub(used)),
+        "max_output_tokens": limits.max_output_tokens,
+        "max_messages": limits.max_messages,
+        "max_input_chars": limits.max_input_chars,
+        "resets": "daily_utc",
+        "own_key_supported": true,
+    })
+}
+
+fn profile_json(p: &Profile) -> Value {
+    json!({
+        "friend_code": p.friend_code,
+        "bio": p.bio,
+        "avatar": p.avatar,
+        "tags": p.profile_tags,
+        "badges": p.badges,
+        "show_badges": p.show_badges,
+        "share_study_time": p.share_study_time,
+        "allow_friends": p.allow_friends,
+        "study_week": p.study_week,
+        "study_minutes": p.study_minutes,
+    })
+}
+
+fn empty_profile(user_id: &str) -> Profile {
+    Profile {
+        user_id: user_id.to_string(),
+        friend_code: String::new(),
+        bio: String::new(),
+        avatar: String::new(),
+        profile_tags: Vec::new(),
+        badges: Vec::new(),
+        show_badges: true,
+        share_study_time: true,
+        allow_friends: true,
+        study_week: String::new(),
+        study_minutes: 0,
     }
 }
 
@@ -742,14 +849,28 @@ fn extract_ai_content(value: &Value) -> Result<String, String> {
     Err("The AI service returned no text.".into())
 }
 
-/// OpenAI-compatible AI proxy. Always uses the server's `ai.config.json` (or environment fallback),
-/// so every signed-in user gets AI without entering keys or URLs. Caller headers are ignored.
+/// OpenAI-compatible AI proxy. Uses the server's AI key and enforces the plan limits:
+/// Free Plan gets a small daily taster, PRO is lightly limited, VIP/Owner/Admin are unlimited.
+/// Callers can skip the server key entirely by using their own API key directly in the app.
 pub async fn ai_chat(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<AiChatRequest>,
 ) -> Result<Response, Response> {
-    if req.messages.is_empty() || req.messages.len() > 40 {
-        return Err(error_json(StatusCode::BAD_REQUEST, "invalid_messages", "Send between 1 and 40 messages."));
+    let account = require_account(&state, &headers).map_err(|_| {
+        error_json(
+            StatusCode::UNAUTHORIZED,
+            "sign_in_required",
+            "Sign in to your Keystone account to use the server AI, or add your own API key in Settings → AI.",
+        )
+    })?;
+    let limits = plan_for_role(effective_role(&state, &account));
+    if req.messages.is_empty() || req.messages.len() > limits.max_messages {
+        return Err(error_json(
+            StatusCode::BAD_REQUEST,
+            "invalid_messages",
+            format!("Send between 1 and {} messages.", limits.max_messages),
+        ));
     }
     let mut total_chars = 0usize;
     for msg in &req.messages {
@@ -761,8 +882,27 @@ pub async fn ai_chat(
         }
         total_chars += msg.content.chars().count();
     }
-    if total_chars > 80_000 {
-        return Err(error_json(StatusCode::PAYLOAD_TOO_LARGE, "prompt_too_large", "This conversation is too long. Start a new chat."));
+    if total_chars > limits.max_input_chars {
+        let message = match limits.daily_requests {
+            None => "This conversation is too long. Start a new chat.".to_string(),
+            Some(_) => format!(
+                "This conversation is too long for the {} ({} characters per request). Start a new chat, or add your own API key in Settings → AI for longer prompts.",
+                limits.label, limits.max_input_chars
+            ),
+        };
+        return Err(error_json(StatusCode::PAYLOAD_TOO_LARGE, "plan_limit", message));
+    }
+    if let Some(limit) = limits.daily_requests {
+        if ai_used_today(&state, &account.id) >= limit {
+            return Err(error_json(
+                StatusCode::TOO_MANY_REQUESTS,
+                "ai_limit_reached",
+                format!(
+                    "Today's {} AI limit is used up ({limit} requests a day). It resets tomorrow. For unlimited AI now, add your own API key in Settings → AI, or ask the owner for PRO or VIP.",
+                    limits.label
+                ),
+            ));
+        }
     }
 
     // SECURITY: the server's key is only ever sent to the server-configured base URL.
@@ -776,7 +916,7 @@ pub async fn ai_chat(
         return Err(error_json(
             StatusCode::SERVICE_UNAVAILABLE,
             "omniroute_not_configured",
-            format!("{label} is not connected. Add your API key to ai.config.json on the Keystone server."),
+            format!("{label} is not connected. Add your API key to ai.config.json on the Keystone server, or use your own API key in Settings → AI."),
         ));
     }
     if !(base.starts_with("http://") || base.starts_with("https://")) {
@@ -794,9 +934,9 @@ pub async fn ai_chat(
         "temperature": req.temperature.unwrap_or(0.4).clamp(0.0, 2.0),
         "stream": req.stream.unwrap_or(false),
     });
-    if let Some(max_tokens) = req.max_tokens {
-        body["max_tokens"] = json!(max_tokens.clamp(64, 8192));
-    }
+    // The plan caps answer length; a caller can ask for fewer tokens, never more.
+    let max_tokens = req.max_tokens.unwrap_or(limits.max_output_tokens).clamp(64, limits.max_output_tokens);
+    body["max_tokens"] = json!(max_tokens);
 
     let upstream = state
         .http
@@ -832,6 +972,7 @@ pub async fn ai_chat(
     // Pass an upstream event stream straight through without buffering. Providers that ignore
     // `stream` (or return JSON errors) fall through to the normal JSON handling below.
     if status.is_success() && req.stream.unwrap_or(false) && upstream_type.contains("text/event-stream") {
+        bump_ai_use(&state, &account.id);
         let stream = res
             .bytes_stream()
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e));
@@ -840,6 +981,7 @@ pub async fn ai_chat(
             .header("content-type", "text/event-stream; charset=utf-8")
             .header("cache-control", "no-cache, no-transform")
             .header("x-accel-buffering", "no")
+            .header("x-ai-plan", limits.label)
             .body(Body::from_stream(stream))
             .map_err(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "stream_failed", "Could not start the answer stream."));
     }
@@ -870,12 +1012,22 @@ pub async fn ai_chat(
         Ok(c) => c,
         Err(e) => return Err(error_json(StatusCode::BAD_GATEWAY, "omniroute_empty", e)),
     };
+    bump_ai_use(&state, &account.id);
     Ok(Json(json!({
         "content": content,
         "model": payload.get("model").and_then(|v| v.as_str()).unwrap_or(&model),
         "usage": payload.get("usage").cloned().unwrap_or(Value::Null),
+        "plan": plan_json(&state, Some(&account)),
     }))
     .into_response())
+}
+
+/// Plan and today's usage for the signed-in account (or the Free Plan when signed out).
+pub async fn ai_plan(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    match require_account(&state, &headers) {
+        Ok(account) => Json(json!({ "ok": true, "plan": plan_json(&state, Some(&account)) })).into_response(),
+        Err(_) => Json(json!({ "ok": true, "plan": plan_json(&state, None) })).into_response(),
+    }
 }
 
 // ----------------------------- accounts (website login) -----------------------------
@@ -964,6 +1116,7 @@ fn clear_cookie(headers: &HeaderMap) -> String {
 fn auth_payload(state: &AppState, account: &Account) -> Value {
     let role = effective_role(state, account);
     let permissions: Vec<String> = if role == "owner" { vec!["*".to_string()] } else { account.permissions.clone() };
+    let profile = state.db.profile_of(&account.id).unwrap_or_else(|_| empty_profile(&account.id));
     json!({
         "authenticated": true,
         "user": {
@@ -977,11 +1130,13 @@ fn auth_payload(state: &AppState, account: &Account) -> Value {
         "code": account.code,
         "workspace": account.workspace,
         "settings": { "cloud_sync": account.cloud_sync },
-        "is_admin": role != "user",
-        "is_owner": role == "owner",
+        "is_admin": can_admin(state, account),
+        "is_owner": is_owner_account(state, account),
         "role": role,
         "tags": account.tags,
         "permissions": permissions,
+        "profile": profile_json(&profile),
+        "plan": plan_json(state, Some(account)),
         "restored_from_delete": account.restored_from_delete,
         "delete_grace_days": crate::db::DELETE_GRACE_DAYS,
     })
@@ -1163,6 +1318,426 @@ pub async fn account_restore(
         "cursor": log.cursor,
         "restored": log.records.len(),
         "settings": { "cloud_sync": true },
+    }))
+    .into_response()
+}
+
+// ----------------------------- profile -----------------------------
+
+#[derive(Deserialize, Default)]
+pub struct ProfileUpdateRequest {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    bio: Option<String>,
+    #[serde(default)]
+    avatar: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    badges: Option<Vec<String>>,
+    #[serde(default)]
+    show_badges: Option<bool>,
+    #[serde(default)]
+    share_study_time: Option<bool>,
+    #[serde(default)]
+    allow_friends: Option<bool>,
+}
+
+/// Save the signed-in account's profile: picture, bio, tags, achievements and privacy toggles.
+pub async fn account_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ProfileUpdateRequest>,
+) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let mut profile = match state.db.profile_of(&account.id) {
+        Ok(p) => p,
+        Err(e) => return auth_error(e),
+    };
+    let mut name_update: Option<String> = None;
+    let mut username_update: Option<String> = None;
+    if let Some(raw) = &req.name {
+        let clean: String = raw.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+        if clean.is_empty() {
+            return error_json(StatusCode::BAD_REQUEST, "invalid_name", "Enter your name.");
+        }
+        if clean != account.name {
+            name_update = Some(clean);
+        }
+    }
+    if let Some(raw) = &req.username {
+        let clean = raw.trim().trim_start_matches('@').to_string();
+        let ok_len = (3..=24).contains(&clean.chars().count());
+        let ok_chars = clean.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+        if !ok_len || !ok_chars {
+            return error_json(StatusCode::BAD_REQUEST, "invalid_username", "Usernames use 3–24 letters, numbers, dots, dashes or underscores.");
+        }
+        let reserved = ["admin", "owner", "keystone", "support", "moderator"];
+        if reserved.contains(&clean.to_lowercase().as_str()) && clean.to_lowercase() != account.username.to_lowercase() {
+            return error_json(StatusCode::BAD_REQUEST, "invalid_username", "That username is kept for Keystone. Choose another.");
+        }
+        match state.db.username_taken(&clean, &account.id) {
+            Ok(true) => return error_json(StatusCode::CONFLICT, "username_taken", "That username is already taken. Try another."),
+            Err(e) => return auth_error(e),
+            Ok(false) => {}
+        }
+        if clean != account.username {
+            username_update = Some(clean);
+        }
+    }
+    if let Some(raw) = &req.bio {
+        profile.bio = raw.trim().chars().filter(|c| !c.is_control() || *c == '\n').take(160).collect();
+    }
+    if let Some(raw) = &req.avatar {
+        let a = raw.trim();
+        if !a.is_empty() {
+            let prefix_ok = ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,"].iter().any(|p| a.starts_with(p));
+            if !prefix_ok || a.len() > 220_000 {
+                return error_json(StatusCode::BAD_REQUEST, "invalid_avatar", "That picture is not a small PNG, JPG or WebP image.");
+            }
+        }
+        profile.avatar = a.to_string();
+    }
+    if let Some(tags) = &req.tags {
+        let mut clean: Vec<String> = Vec::new();
+        for raw in tags {
+            let t: String = raw.trim().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '&' | '-' | '+')).take(24).collect();
+            let t = t.trim().to_string();
+            if t.is_empty() || clean.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
+                continue;
+            }
+            clean.push(t);
+            if clean.len() >= 5 {
+                break;
+            }
+        }
+        profile.profile_tags = clean;
+    }
+    if let Some(badges) = &req.badges {
+        let mut clean: Vec<String> = Vec::new();
+        for raw in badges {
+            let id = raw.trim().to_lowercase();
+            if id.is_empty() || id.len() > 32 || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+                continue;
+            }
+            if !clean.contains(&id) {
+                clean.push(id);
+            }
+            if clean.len() >= 40 {
+                break;
+            }
+        }
+        profile.badges = clean;
+    }
+    if let Some(v) = req.show_badges {
+        profile.show_badges = v;
+    }
+    if let Some(v) = req.share_study_time {
+        profile.share_study_time = v;
+    }
+    if let Some(v) = req.allow_friends {
+        profile.allow_friends = v;
+    }
+    if let Err(e) = state.db.save_profile(&profile) {
+        return auth_error(e);
+    }
+    if name_update.is_some() || username_update.is_some() {
+        if let Err(e) = state.db.update_identity(&account.id, name_update.as_deref(), username_update.as_deref()) {
+            return auth_error(e);
+        }
+    }
+    let fresh = match state.db.account_by_id(&account.id) {
+        Ok(Some(a)) => a,
+        _ => account,
+    };
+    Json(auth_payload(&state, &fresh)).into_response()
+}
+
+// ----------------------------- friends -----------------------------
+
+fn week_key_now() -> String {
+    chrono::Utc::now().format("%G-W%V").to_string()
+}
+
+/// What a friend sees about an account. Hiding switches are applied here, on the server.
+fn social_person(state: &AppState, account: &Account) -> Value {
+    let role = effective_role(state, account);
+    let profile = state.db.profile_of(&account.id).unwrap_or_else(|_| empty_profile(&account.id));
+    let week = week_key_now();
+    let minutes = if profile.share_study_time {
+        json!(if profile.study_week == week { profile.study_minutes.max(0) } else { 0 })
+    } else {
+        Value::Null
+    };
+    json!({
+        "id": account.id,
+        "name": account.name,
+        "username": account.username,
+        "role": role,
+        "avatar": profile.avatar,
+        "badges": if profile.show_badges { json!(profile.badges) } else { json!([]) },
+        "badges_hidden": !profile.show_badges,
+        "week_minutes": minutes,
+        "sharing": profile.share_study_time,
+    })
+}
+
+fn social_payload(state: &AppState, account: &Account) -> Result<Value, AuthError> {
+    let me_profile = state.db.profile_of(&account.id)?;
+    let rows: Vec<FriendshipRow> = state.db.list_friendships(&account.id)?;
+    let week = week_key_now();
+    let mut friends: Vec<Value> = Vec::new();
+    let mut incoming: Vec<Value> = Vec::new();
+    let mut outgoing: Vec<Value> = Vec::new();
+    for row in rows {
+        let other_id = if row.requester == account.id { &row.addressee } else { &row.requester };
+        let Some(other) = state.db.account_by_id(other_id)? else { continue };
+        if other.deleted_at.is_some() {
+            continue;
+        }
+        let mut person = social_person(state, &other);
+        if row.status == "accepted" {
+            person["friendship_id"] = json!(row.id);
+            friends.push(person);
+        } else if row.addressee == account.id {
+            person["request_id"] = json!(row.id);
+            incoming.push(person);
+        } else {
+            person["request_id"] = json!(row.id);
+            outgoing.push(person);
+        }
+    }
+    friends.sort_by(|a, b| {
+        let am = a["week_minutes"].as_i64().unwrap_or(-1);
+        let bm = b["week_minutes"].as_i64().unwrap_or(-1);
+        bm.cmp(&am).then_with(|| {
+            a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
+        })
+    });
+    Ok(json!({
+        "ok": true,
+        "week_key": week,
+        "me": {
+            "friend_code": me_profile.friend_code,
+            "study_minutes": if me_profile.study_week == week { me_profile.study_minutes.max(0) } else { 0 },
+            "share_study_time": me_profile.share_study_time,
+            "allow_friends": me_profile.allow_friends,
+        },
+        "friends": friends,
+        "incoming": incoming,
+        "outgoing": outgoing,
+    }))
+}
+
+fn social_reply(state: &AppState, account: &Account, message: String) -> Response {
+    match social_payload(state, account) {
+        Ok(mut value) => {
+            value["message"] = json!(message);
+            Json(value).into_response()
+        }
+        Err(e) => auth_error(e),
+    }
+}
+
+/// The signed-in account's friends, requests and own weekly study time.
+pub async fn social_state(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    match social_payload(&state, &account) {
+        Ok(value) => Json(value).into_response(),
+        Err(e) => auth_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SocialRequestBody {
+    query: String,
+}
+
+/// Send a friend request by friend code or @username. If they already asked you, accept instead.
+pub async fn social_request(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<SocialRequestBody>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let query = req.query.trim();
+    if query.is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "invalid_request", "Enter a friend code or @username.");
+    }
+    let target_id = match state.db.find_account_by_handle(query) {
+        Ok(Some(id)) => id,
+        Ok(None) => return error_json(StatusCode::NOT_FOUND, "friend_not_found", "No account matches that friend code or username."),
+        Err(e) => return auth_error(e),
+    };
+    if target_id == account.id {
+        return error_json(StatusCode::BAD_REQUEST, "self_friend", "That is your own code. Share it with a friend so they can add you.");
+    }
+    let target = match state.db.account_by_id(&target_id) {
+        Ok(Some(a)) if a.deleted_at.is_none() => a,
+        Ok(_) => return error_json(StatusCode::NOT_FOUND, "friend_not_found", "No account matches that friend code or username."),
+        Err(e) => return auth_error(e),
+    };
+    let target_profile = match state.db.profile_of(&target.id) {
+        Ok(p) => p,
+        Err(e) => return auth_error(e),
+    };
+    match state.db.friendship_with(&account.id, &target.id) {
+        Ok(Some(row)) if row.status == "accepted" => {
+            return error_json(StatusCode::CONFLICT, "already_friends", format!("You and @{} are already friends.", target.username));
+        }
+        Ok(Some(row)) if row.requester == account.id => {
+            return error_json(StatusCode::CONFLICT, "request_sent", format!("You already sent @{} a friend request.", target.username));
+        }
+        Ok(Some(row)) => {
+            if let Err(e) = state.db.accept_friendship(&row.id) {
+                return auth_error(e);
+            }
+            return social_reply(&state, &account, format!("You are now friends with @{}.", target.username));
+        }
+        Ok(None) => {}
+        Err(e) => return auth_error(e),
+    }
+    if !target_profile.allow_friends {
+        return error_json(StatusCode::FORBIDDEN, "friends_off", format!("@{} does not accept friend requests right now.", target.username));
+    }
+    if let Err(e) = state.db.insert_friendship(&account.id, &target.id) {
+        return auth_error(e);
+    }
+    social_reply(&state, &account, format!("Friend request sent to @{}.", target.username))
+}
+
+#[derive(Deserialize)]
+pub struct SocialRespondBody {
+    id: String,
+    #[serde(default)]
+    accept: bool,
+}
+
+/// Accept or decline a friend request sent to the signed-in account.
+pub async fn social_respond(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<SocialRespondBody>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let row = match state.db.friendship_by_id(&req.id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return error_json(StatusCode::BAD_REQUEST, "request_missing", "That friend request no longer exists."),
+        Err(e) => return auth_error(e),
+    };
+    if row.addressee != account.id || row.status != "pending" {
+        return error_json(StatusCode::FORBIDDEN, "not_yours", "That friend request is not yours to answer.");
+    }
+    let other = match state.db.account_by_id(&row.requester) {
+        Ok(Some(a)) => a,
+        _ => return error_json(StatusCode::BAD_REQUEST, "request_missing", "That account no longer exists."),
+    };
+    let message = if req.accept {
+        if let Err(e) = state.db.accept_friendship(&row.id) {
+            return auth_error(e);
+        }
+        format!("You are now friends with @{}.", other.username)
+    } else {
+        if let Err(e) = state.db.delete_friendship(&row.id) {
+            return auth_error(e);
+        }
+        format!("Friend request from @{} declined.", other.username)
+    };
+    social_reply(&state, &account, message)
+}
+
+#[derive(Deserialize)]
+pub struct SocialRemoveBody {
+    id: String,
+}
+
+/// Remove a friend, or cancel a request you sent. `id` can be a friendship id or account id.
+pub async fn social_remove(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<SocialRemoveBody>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let target = req.id.trim();
+    if target.is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "invalid_request", "Choose a friend first.");
+    }
+    let row = match state.db.friendship_by_id(target) {
+        Ok(Some(r)) => Some(r),
+        Ok(None) => match state.db.friendship_with(&account.id, target) {
+            Ok(r) => r,
+            Err(e) => return auth_error(e),
+        },
+        Err(e) => return auth_error(e),
+    };
+    let Some(row) = row else {
+        return error_json(StatusCode::BAD_REQUEST, "friend_missing", "That friend could not be found.");
+    };
+    if row.requester != account.id && row.addressee != account.id {
+        return error_json(StatusCode::FORBIDDEN, "not_yours", "That friendship is not yours.");
+    }
+    if let Err(e) = state.db.delete_friendship(&row.id) {
+        return auth_error(e);
+    }
+    social_reply(&state, &account, "Removed.".to_string())
+}
+
+#[derive(Deserialize)]
+pub struct SocialActivityBody {
+    #[serde(default)]
+    minutes: i64,
+}
+
+/// Share this week's focus minutes. The server always uses its own current ISO week key.
+pub async fn social_activity(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<SocialActivityBody>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let week = week_key_now();
+    let minutes = req.minutes.clamp(0, 7 * 24 * 60);
+    if let Err(e) = state.db.set_study_activity(&account.id, &week, minutes) {
+        return auth_error(e);
+    }
+    let profile = state.db.profile_of(&account.id).ok();
+    let visible = profile.as_ref().map(|p| p.share_study_time).unwrap_or(true);
+    Json(json!({ "ok": true, "week_key": week, "study_minutes": minutes, "visible_to_friends": visible })).into_response()
+}
+
+/// Admin-only alerts: new feedback and server updates. Normal accounts get 403.
+pub async fn admin_notifications(State(state): State<AppState>, headers: HeaderMap, Query(params): Query<HashMap<String, String>>) -> Response {
+    let account = match require_panel(&state, &headers, None) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let since = params.get("since").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0).max(0);
+    let (open_feedback, new_feedback) = if has_permission(&state, &account, "feedback") {
+        state.db.feedback_counts(since).unwrap_or((0, 0))
+    } else {
+        (0, 0)
+    };
+    let update_available = if has_permission(&state, &account, "server") {
+        tokio::task::spawn_blocking({
+            let state = state.clone();
+            move || admin_repo_status(&state).get("update_available").and_then(|v| v.as_bool()).unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false)
+    } else {
+        false
+    };
+    Json(json!({
+        "ok": true,
+        "open_feedback": open_feedback,
+        "new_feedback": new_feedback,
+        "update_available": update_available,
+        "time": chrono::Utc::now().to_rfc3339(),
     }))
     .into_response()
 }
@@ -2846,8 +3421,15 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/account/sync-settings", post(account_sync_settings))
         .route("/api/account/restore", post(account_restore))
         .route("/api/account/delete", post(account_delete))
+        .route("/api/account/profile", post(account_profile))
+        .route("/api/social", get(social_state))
+        .route("/api/social/request", post(social_request))
+        .route("/api/social/respond", post(social_respond))
+        .route("/api/social/remove", post(social_remove))
+        .route("/api/social/activity", post(social_activity))
         .route("/api/feedback", post(feedback_submit))
         .route("/api/admin/overview", get(admin_overview))
+        .route("/api/admin/notifications", get(admin_notifications))
         .route("/api/admin/accounts", get(admin_accounts_list))
         .route("/api/admin/accounts/create-admin", post(admin_accounts_create))
         .route("/api/admin/accounts/update", post(admin_accounts_update))
@@ -2872,6 +3454,7 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/video/download", post(video::video_download))
         .route("/api/video/file/{id}", get(video::video_file))
         .route("/api/video/captions/{id}", get(video::video_captions))
+        .route("/api/ai/plan", get(ai_plan))
         .route("/api/ai/chat", post(ai_chat))
         .route("/api/ws/{workspace}", get(ws_handler))
         .with_state(state)

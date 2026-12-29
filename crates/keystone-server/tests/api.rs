@@ -36,6 +36,29 @@ fn post_json(path: &str, body: Value) -> axum::http::Request<axum::body::Body> {
         .unwrap()
 }
 
+async fn auth_token(app: &Router, email: &str) -> String {
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/auth/register")
+        .header("content-type", "application/json")
+        .header("x-keystone-token", "1")
+        .body(axum::body::Body::from(json!({ "name": "AI Tester", "email": email, "password": "longenough1" }).to_string()))
+        .unwrap();
+    let (status, body) = send(app, req).await;
+    assert_eq!(status, StatusCode::OK, "register failed: {body}");
+    body["token"].as_str().expect("token").to_string()
+}
+
+fn post_auth(path: &str, body: Value, token: &str) -> axum::http::Request<axum::body::Body> {
+    axum::http::Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap()
+}
+
 fn get(path: &str) -> axum::http::Request<axum::body::Body> {
     axum::http::Request::builder().method("GET").uri(path).body(axum::body::Body::empty()).unwrap()
 }
@@ -194,9 +217,20 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
     let state = app_state(&dir, AiConfig::new(&base, "good-key", "auto", 5));
     let app = build_router(state);
 
+    // The server AI is for signed-in accounts: without a session it asks the caller to sign in.
     let (status, body) = send(
         &app,
-        post_json("/api/ai/chat", json!({ "messages": [{ "role": "system", "content": "Be a tutor." }, { "role": "user", "content": "What is 2+2?" }] })),
+        post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], "sign_in_required");
+    assert!(calls.lock().await.is_empty());
+
+    let token = auth_token(&app, "ai-tester@example.com").await;
+    let (status, body) = send(
+        &app,
+        post_auth("/api/ai/chat", json!({ "messages": [{ "role": "system", "content": "Be a tutor." }, { "role": "user", "content": "What is 2+2?" }] }), &token),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -212,16 +246,17 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
     }
 
     // Invalid requests are rejected before reaching the upstream.
-    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [] }))).await;
+    let (status, body) = send(&app, post_auth("/api/ai/chat", json!({ "messages": [] }), &token)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "invalid_messages");
-    let (status, _) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "hacker", "content": "x" }] }))).await;
+    let (status, _) = send(&app, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "hacker", "content": "x" }] }), &token)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // Unconfigured server: helpful 503 and no upstream call.
     let dir2 = TempDir::new().unwrap();
     let app_no_key = build_router(app_state(&dir2, AiConfig::new(&base, "", "auto", 5)));
-    let (status, body) = send(&app_no_key, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let no_key_token = auth_token(&app_no_key, "ai-tester@example.com").await;
+    let (status, body) = send(&app_no_key, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &no_key_token)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "omniroute_not_configured");
     assert!(body["message"].as_str().unwrap().contains("Omniroute"));
@@ -231,6 +266,7 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
         .method("POST")
         .uri("/api/ai/chat")
         .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {no_key_token}"))
         .header("x-omniroute-key", "good-key")
         .header("x-omniroute-model", "cc/test-model")
         .body(axum::body::Body::from(json!({ "messages": [{ "role": "user", "content": "Hi" }] }).to_string()))
@@ -242,7 +278,8 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
 
     // Bad key upstream -> friendly 502 without leaking the key.
     let app_bad_key = build_router(app_state_state_key(&base, "secret-wrong-key"));
-    let (status, body) = send(&app_bad_key, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let bad_key_token = auth_token(&app_bad_key, "ai-tester@example.com").await;
+    let (status, body) = send(&app_bad_key, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &bad_key_token)).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body["error"], "omniroute_error");
     let message = body["message"].as_str().unwrap();
@@ -251,7 +288,8 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
 
     // A non-HTTP base URL in the server config is rejected before any request leaves.
     let bad_base = build_router(app_state(&TempDir::new().unwrap(), AiConfig::new("file:///etc/passwd", "good-key", "auto", 5)));
-    let (status, body) = send(&bad_base, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let bad_base_token = auth_token(&bad_base, "ai-tester@example.com").await;
+    let (status, body) = send(&bad_base, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &bad_base_token)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "invalid_base_url");
 }
@@ -270,12 +308,14 @@ async fn ai_proxy_never_sends_server_key_to_caller_chosen_url() {
     let dir = TempDir::new().unwrap();
     // The server has a key and points at an unreachable base of its own (port 9).
     let app = build_router(app_state(&dir, AiConfig::new("http://127.0.0.1:9/v1", "good-key", "server-model", 5)));
+    let token = auth_token(&app, "attacker@example.com").await;
 
     // A caller without a key tries to redirect the server key to its own URL via headers.
     let request = axum::http::Request::builder()
         .method("POST")
         .uri("/api/ai/chat")
         .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
         .header("x-omniroute-base-url", &attacker_base)
         .header("x-omniroute-model", "attacker/model")
         .body(axum::body::Body::from(json!({ "messages": [{ "role": "user", "content": "Hi" }] }).to_string()))
@@ -293,6 +333,7 @@ async fn ai_proxy_never_sends_server_key_to_caller_chosen_url() {
         .method("POST")
         .uri("/api/ai/chat")
         .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
         .header("x-omniroute-key", "caller-key")
         .header("x-omniroute-base-url", &attacker_base)
         .header("x-omniroute-model", "cc/test-model")
@@ -339,6 +380,7 @@ async fn ai_config_file_is_used_and_reloads_on_change() {
     .unwrap();
     let state = AppState::new(dir.path().join("data"), dir.path().join("web"), no_ai()).with_ai_config_file(&config_path);
     let app = build_router(state);
+    let token = auth_token(&app, "ai-tester@example.com").await;
 
     let (status, body) = send(&app, get("/api/health")).await;
     assert_eq!(status, StatusCode::OK);
@@ -346,7 +388,7 @@ async fn ai_config_file_is_used_and_reloads_on_change() {
     assert_eq!(body["ai_provider"], "custom");
     assert_eq!(body["ai_model"], "first-model");
 
-    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let (status, body) = send(&app, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &token)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(calls.lock().await[0]["model"], "first-model");
 
@@ -357,7 +399,7 @@ async fn ai_config_file_is_used_and_reloads_on_change() {
         json!({ "provider": "custom", "base_url": base, "api_key": "good-key", "model": "second-model" }).to_string(),
     )
     .unwrap();
-    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let (status, body) = send(&app, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &token)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["model"], "second-model");
     assert_eq!(calls.lock().await[1]["model"], "second-model");
@@ -365,7 +407,7 @@ async fn ai_config_file_is_used_and_reloads_on_change() {
     // A broken edit keeps the last good settings working.
     std::thread::sleep(std::time::Duration::from_millis(40));
     std::fs::write(&config_path, "{ broken").unwrap();
-    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let (status, body) = send(&app, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &token)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["model"], "second-model");
 }
@@ -375,7 +417,8 @@ async fn ai_proxy_reports_unreachable_omniroute() {
     let dir = TempDir::new().unwrap();
     let state = app_state(&dir, AiConfig::new("http://127.0.0.1:9/v1", "some-key", "auto", 5));
     let app = build_router(state);
-    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let token = auth_token(&app, "ai-tester@example.com").await;
+    let (status, body) = send(&app, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &token)).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body["error"], "omniroute_unreachable");
     assert!(!body["message"].as_str().unwrap().contains("some-key"));

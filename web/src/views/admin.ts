@@ -4,6 +4,7 @@ import type { AdminTab } from '../uistate';
 import { AI_PROVIDER_PRESETS, adminCan, adminTabAllowed, permissionLabel, providerKeyFor } from '../actions-admin';
 import { esc, fmtRelative, icon, plural } from '../ui';
 import { modalHeader } from './sync';
+import { roleChip, roleInfo } from '../profileStore';
 
 const TABS: { id: AdminTab; label: string; icon: string; perm: string }[] = [
   { id: 'overview', label: 'Overview & health', icon: 'shield-check', perm: '' },
@@ -100,13 +101,13 @@ function accountCard(app: App, a: AdminAccount): string {
     ? `<span class="admin-owner-badge">${icon('shield-check')} Owner</span>`
     : a.role === 'admin'
       ? `<span class="admin-owner-badge is-admin">${icon('key-round')} Admin</span>`
-      : `<span class="admin-tag">User</span>`;
+      : roleChip(a.role);
   const tags = (a.tags || []).map((t) => `<span class="admin-tag ${t.toLowerCase() === 'owner' ? 'is-owner' : ''}">${esc(t)}</span>`).join('');
   const permText = isOwner
     ? 'All admin permissions'
     : a.role === 'admin'
       ? (a.permissions.includes('*') ? 'All admin permissions' : a.permissions.map(permissionLabel).join(', ') || 'No panel permissions')
-      : 'No admin access';
+      : `${roleInfo(a.role).label} · no admin access`;
   const busy = ui.busy === 'accounts';
   const editForm = editing
     ? `<form class="admin-edit-grid" data-form="admin-account">
@@ -114,8 +115,10 @@ function accountCard(app: App, a: AdminAccount): string {
         <div class="field"><label class="field-label" for="adm-user-${esc(a.id)}">Username</label><input class="input" id="adm-user-${esc(a.id)}" name="username" type="text" maxlength="40" value="${esc(a.username)}" ${busy ? 'disabled' : ''} /></div>
         <div class="field"><label class="field-label" for="adm-role-${esc(a.id)}">Role</label>
           ${isOwner ? `<input class="input" type="text" value="Owner (cannot be changed)" disabled />` : `<select class="select" id="adm-role-${esc(a.id)}" name="role" ${busy ? 'disabled' : ''}>
-            <option value="user" ${a.role === 'user' ? 'selected' : ''}>User</option>
-            <option value="admin" ${a.role === 'admin' ? 'selected' : ''}>Admin (can open this panel)</option>
+            <option value="free" ${a.role === 'free' ? 'selected' : ''}>Free Plan (default)</option>
+            <option value="pro" ${a.role === 'pro' ? 'selected' : ''}>PRO — 120 AI requests a day, longer answers</option>
+            <option value="vip" ${a.role === 'vip' ? 'selected' : ''}>VIP — unlimited AI requests</option>
+            <option value="admin" ${a.role === 'admin' ? 'selected' : ''}>Admin — can open this panel</option>
           </select>`}
         </div>
         <div class="field"><label class="field-label" for="adm-tags-${esc(a.id)}">Tags <small>comma separated</small></label><input class="input" id="adm-tags-${esc(a.id)}" name="tags" type="text" placeholder="Year 11, Prefect" value="${esc((a.tags || []).filter((t) => !(isOwner && t.toLowerCase() === 'owner')).join(', '))}" ${busy ? 'disabled' : ''} /></div>
@@ -134,9 +137,9 @@ function accountCard(app: App, a: AdminAccount): string {
         </div>
         <div class="admin-card-tags">${roleBadge}${tags}</div>
       </div>
-      <div class="admin-backup-meta">${icon('key-round')} ${esc(permText)}</div>
+      <div class="admin-backup-meta">${icon(a.role === 'vip' ? 'gem' : a.role === 'pro' ? 'star' : a.role === 'free' ? 'user-round' : 'key-round')} ${esc(permText)}</div>
       ${editing ? editForm : `<div class="admin-card-actions">
-        ${!a.deleted ? `<button type="button" class="btn btn-secondary btn-sm" data-action="admin-account-edit" data-id="${esc(a.id)}" ${busy ? 'disabled' : ''}>${icon('pencil')} Edit username, tags &amp; permissions</button>` : ''}
+        ${!a.deleted ? `<button type="button" class="btn btn-secondary btn-sm" data-action="admin-account-edit" data-id="${esc(a.id)}" ${busy ? 'disabled' : ''}>${icon('pencil')} Edit role, tags &amp; permissions</button>` : ''}
         ${a.deleted ? `<button type="button" class="btn btn-primary btn-sm" data-action="admin-account-restore" data-id="${esc(a.id)}" ${busy ? 'disabled' : ''}>${icon('rotate-ccw')} Restore account</button>` : ''}
         ${!isOwner && !isSelf ? `<button type="button" class="btn btn-ghost btn-sm danger-text" data-action="admin-account-delete" data-id="${esc(a.id)}" ${busy ? 'disabled' : ''}>${icon('trash-2')} Delete</button>` : ''}
       </div>`}
@@ -174,7 +177,7 @@ function accountsHtml(app: App): string {
       <h4 class="field-label" style="margin:0">Active accounts</h4>
       ${active.length ? active.map((a) => accountCard(app, a)).join('') : '<div class="empty-soft"><p>No active accounts yet.</p></div>'}
     </div>
-    <p class="field-help">${icon('info')} <span>Deleting an account from this panel signs it out everywhere and keeps it for 3 days so you can restore it above. After 3 days it is permanently removed with its stored work. Tags and usernames show in the app next to the account. The owner account cannot be deleted or demoted.</span></p>`;
+    <p class="field-help">${icon('info')} <span><strong>Plans:</strong> every new account starts on the Free Plan (15 AI requests a day). Give PRO (120 a day) or VIP (unlimited) to unlock more server AI. Admin opens this panel; Owner is the server founder. Plans also give a rank badge on the profile. Deleting an account signs it out everywhere and keeps it for 3 days so you can restore it above. The owner account cannot be deleted or demoted.</span></p>`;
 }
 
 // ----------------------------- backups -----------------------------

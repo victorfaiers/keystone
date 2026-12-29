@@ -381,8 +381,20 @@ export interface ServerAdminUi {
   ok: boolean | null;
 }
 
+export interface FriendsUi {
+  loading: boolean;
+  busy: boolean;
+  error: string;
+  message: string;
+  query: string;
+  online: boolean;
+  loaded: boolean;
+}
+
 export type ModalKind =
   | 'settings'
+  | 'friends'
+  | 'notifications'
   | 'sync'
   | 'vault'
   | 'card'
@@ -411,7 +423,7 @@ export interface UIState {
   authGate: boolean;
   onboarding: OnboardingDraft | null;
   modal: ModalKind | null;
-  settingsTab: 'profile' | 'ai' | 'timetable' | 'data' | 'about';
+  settingsTab: 'profile' | 'notifications' | 'ai' | 'timetable' | 'data' | 'about';
   syncTab: SyncTab;
   subjectModalId: string | null;
   syncDraft: SyncDraft;
@@ -517,6 +529,8 @@ export interface UIState {
   deleteAccount: DeleteAccountUi;
   /** Feedback form. */
   feedback: FeedbackDraft;
+  /** Friends modal: request form, messages and loading state. */
+  friends: FriendsUi;
   importErrorSettings: string;
   noteLinks: NoteLinks | null;
   handoffMessage: string;

@@ -182,7 +182,72 @@ export interface RagMark {
   deleted: boolean;
 }
 
-export type AccountRole = 'user' | 'admin' | 'owner';
+/** Plan roles. Everyone starts on `free`; the owner can give PRO or VIP in the admin panel. */
+export type AccountRole = 'free' | 'pro' | 'vip' | 'admin' | 'owner';
+
+/** Profile settings saved with the account (and cached for offline use). */
+export interface UserProfile {
+  friend_code: string;
+  bio: string;
+  /** Small data-URL picture (PNG, JPG or WebP). Empty when the avatar is initials. */
+  avatar: string;
+  /** Up to five chosen profile tags. */
+  tags: string[];
+  /** Achievement ids earned and shared with friends. */
+  badges: string[];
+  show_badges: boolean;
+  share_study_time: boolean;
+  allow_friends: boolean;
+}
+
+/** Limits of the server AI for the signed-in account's plan. */
+export interface PlanInfo {
+  role: AccountRole;
+  label: string;
+  signed_in?: boolean;
+  /** Requests per UTC day, or null for unlimited. */
+  daily_limit: number | null;
+  used_today: number;
+  remaining: number | null;
+  max_output_tokens: number;
+  max_messages: number;
+  max_input_chars: number;
+}
+
+export interface SocialPerson {
+  id: string;
+  name: string;
+  username: string;
+  role: AccountRole;
+  avatar: string;
+  badges: string[];
+  badges_hidden?: boolean;
+  /** Focus minutes this week, or null when the friend does not share study time. */
+  week_minutes: number | null;
+  sharing: boolean;
+  friendship_id?: string;
+  request_id?: string;
+}
+
+export interface SocialPayload {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  week_key: string;
+  me: { friend_code: string; study_minutes: number; share_study_time: boolean; allow_friends: boolean };
+  friends: SocialPerson[];
+  incoming: SocialPerson[];
+  outgoing: SocialPerson[];
+}
+
+/** A key the student saved on this device to use their own AI provider. */
+export interface OwnAiKey {
+  enabled: boolean;
+  provider: string;
+  base_url: string;
+  model: string;
+  api_key: string;
+}
 
 export interface AuthUser {
   id: string;
@@ -213,6 +278,8 @@ export interface AccountState {
   tags?: string[];
   /** Admin panel permissions: backups, accounts, health, ai, server, feedback, or * for everything. */
   permissions?: string[];
+  profile?: UserProfile;
+  plan?: PlanInfo;
 }
 
 /** Reply from /api/auth/register, /api/auth/login and /api/auth/me. */
@@ -228,6 +295,8 @@ export interface AccountPayload {
   role?: AccountRole;
   tags?: string[];
   permissions?: string[];
+  profile?: UserProfile;
+  plan?: PlanInfo;
   /** True when this sign-in just restored a deleted account inside its 3-day window. */
   restored_from_delete?: boolean;
   delete_grace_days?: number;

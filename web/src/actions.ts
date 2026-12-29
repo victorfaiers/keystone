@@ -11,6 +11,8 @@ import { cardsToCsv, csvToTsv, hasUnquotedTab } from './csv';
 import { activeCards, activeDecks, activeNotes, subjectIds, subjectInfo } from './derive';
 import { choiceQuestion } from './choiceCards';
 import { handleCustomAction, handleCustomChange, handleCustomForm } from './actions-admin';
+import { handleAvatarFile, handleProfileAction, handleProfileChange, handleProfileForm, handleProfileInput } from './actions-profile';
+import { notifyUpdateAvailable } from './notifications';
 import { composeNoteFolder, parseNoteFolder, subjectLabelForId, treeForFolder } from './noteTopics';
 import { mountIcons } from './icons';
 import type {
@@ -96,6 +98,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
   const ds = target.dataset;
   const id = ds.id || '';
   try {
+    if (await handleProfileAction(app, action, target)) return;
     if (await handleCustomAction(app, action, target)) return;
     switch (action) {
       // ---------- shell & modals ----------
@@ -120,11 +123,13 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       case 'open-sync':
         openSync(app);
         break;
-      case 'open-settings':
+      case 'open-settings': {
+        const tab = ds.tab;
         app.ui.modal = 'settings';
-        app.ui.settingsTab = 'profile';
+        app.ui.settingsTab = tab === 'ai' || tab === 'data' || tab === 'timetable' || tab === 'about' || tab === 'notifications' ? tab : 'profile';
         app.render();
         break;
+      }
       case 'open-ai-settings':
         app.ui.modal = 'settings';
         app.ui.settingsTab = 'ai';
@@ -2427,6 +2432,8 @@ export async function checkAppUpdate(app: App, options: { manual?: boolean } = {
     };
     try { localStorage.setItem(UPDATE_CHECKED_KEY, String(checkedAt)); } catch { /* ignore */ }
     if (available) {
+      // Also record a notification once per version, so the bell and native tray show it.
+      void notifyUpdateAvailable(app, info.latest_version);
       const dismissed = app.ui.appUpdate.dismissedVersion === info.latest_version;
       const canOpen = app.ui.modal === null || app.ui.modal === 'app-update' || app.ui.modal === 'settings';
       if (!dismissed && canOpen && !app.ui.onboarding) {
@@ -2791,6 +2798,7 @@ async function performReset(app: App): Promise<void> {
 export async function handleForm(app: App, form: HTMLFormElement): Promise<void> {
   const name = form.dataset.form || '';
   try {
+    if (await handleProfileForm(app, form)) return;
     if (await handleCustomForm(app, form)) return;
     switch (name) {
       case 'onboarding': await submitOnboarding(app, form); break;
@@ -2827,6 +2835,7 @@ export async function handleForm(app: App, form: HTMLFormElement): Promise<void>
 
 export function handleInput(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): void {
   const target = el as HTMLInputElement;
+  if (handleProfileInput(app, el)) return;
   const ob = target.dataset.ob;
   if (ob !== undefined && target.type !== 'checkbox') {
     const d = app.ui.onboarding;
@@ -2915,6 +2924,13 @@ export function handleInput(app: App, el: HTMLInputElement | HTMLTextAreaElement
 export async function handleChange(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): Promise<void> {
   const target = el as HTMLInputElement;
   try {
+    if (target.id === 'profile-avatar-input') {
+      const file = target.files?.[0];
+      target.value = '';
+      if (file) await handleAvatarFile(app, file);
+      return;
+    }
+    if (await handleProfileChange(app, target)) return;
     if (handleCustomChange(app, target)) return;
     const noteLevel = target.dataset.change || '';
     if (noteLevel === 'note-subject' || noteLevel === 'note-topic' || noteLevel === 'note-subtopic') {

@@ -24,6 +24,8 @@ use keystone_server::{api_router, AiConfig, AppState};
 use tauri::Manager;
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 
+mod notifications;
+
 fn real_now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -378,8 +380,13 @@ async fn widget_pin(app: tauri::AppHandle, name: String) -> Result<serde_json::V
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_notification::init());
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(android_update::init()).plugin(android_widget::init());
+    let builder = builder
+        .plugin(android_update::init())
+        .plugin(android_widget::init())
+        .plugin(notifications::android_plugin());
     builder.invoke_handler(tauri::generate_handler![
         sync_vault_folder,
         preview_vault_folder,
@@ -388,6 +395,9 @@ pub fn run() {
         widget_save,
         widget_launch_route,
         widget_pin,
+        notifications::notify_send,
+        notifications::notify_permission,
+        notifications::notify_schedule,
         native_state_load,
         native_state_save,
         native_state_clear

@@ -8,6 +8,7 @@ import { ACCENTS, loadPrefs } from '../examStore';
 import { isMobileShell, isTauri, isTouchUI } from '../vault';
 import { modalHeader } from './sync';
 import { feedbackButton } from './feedback';
+import { aiPlanPanel, notificationsPanel, profileIdentityPanel, profileSocialPanel } from './profileSettings';
 
 /** One-line summary of the admin update check for the server admin card. */
 function serverAdminSummary(app: App): { text: string; tone: 'ok' | 'info' | 'error' } {
@@ -49,6 +50,7 @@ function profilePanel(app: App): string {
       </div>
       <button type="button" class="btn btn-secondary btn-sm" data-action="edit-subjects">${icon('sliders-horizontal')} Edit profile</button>
     </div>
+    ${profileIdentityPanel(app)}
     <form class="settings-block profile-name-form" data-form="profile-name">
       <div class="settings-block-head"><h3>Your name</h3><span>Shown on your dashboard and profile</span></div>
       <div class="daily-goal-row">
@@ -141,6 +143,7 @@ function profilePanel(app: App): string {
         <button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save course preferences</button>
       </div>
     </form>
+    ${profileSocialPanel(app)}
     <div class="settings-shortcuts">
       <button type="button" class="btn btn-secondary" data-action="open-help" data-topic="start">${icon('circle-help')} Open help</button>
       <button type="button" class="btn btn-secondary" data-action="open-sync">${icon('user-round')} Open account</button>
@@ -218,8 +221,9 @@ function aiPanel(app: App): string {
   return `<div class="settings-section">
     <div class="settings-intro">
       <h3>${icon('sparkles')} AI</h3>
-      <p>The tutor, flashcards, answer explanations, essay coach, hints and strict AI marking all use the AI provider set on your Keystone server. No keys are stored in your browser.</p>
+      <p>The tutor, flashcards, answer explanations, essay coach, hints and strict AI marking use the AI provider set on your Keystone server, or your own API key if you add one below.</p>
     </div>
+    ${aiPlanPanel(app)}
     <div class="ai-config-status ${ready ? 'is-on' : ''}">
       <span class="chat-status-dot ${ready ? 'is-online' : ''}"></span>
       <div>
@@ -389,6 +393,7 @@ export function renderSettingsModal(app: App): string {
   const tab = app.ui.settingsTab;
   const tabs: { id: typeof tab; label: string; icon: string }[] = [
     { id: 'profile', label: 'Profile & subjects', icon: 'user-round' },
+    { id: 'notifications', label: 'Notifications', icon: 'bell' },
     { id: 'timetable', label: 'Timetable', icon: 'calendar-days' },
     { id: 'ai', label: 'AI', icon: 'sparkles' },
     { id: 'data', label: 'Data & updates', icon: 'database' },
@@ -403,7 +408,7 @@ export function renderSettingsModal(app: App): string {
           <div class="settings-nav-foot">${icon('shield-check')}<span>Your data stays on your device unless you sign in and keep cloud sync on.</span></div>
         </nav>
         <div class="settings-content">
-          ${tab === 'profile' ? profilePanel(app) : tab === 'timetable' ? timetablePanel(app) : tab === 'ai' ? aiPanel(app) : tab === 'data' ? dataPanel(app) : aboutPanel(app)}
+          ${tab === 'profile' ? profilePanel(app) : tab === 'notifications' ? notificationsPanel(app) : tab === 'timetable' ? timetablePanel(app) : tab === 'ai' ? aiPanel(app) : tab === 'data' ? dataPanel(app) : aboutPanel(app)}
         </div>
       </div>
     </div>

@@ -50,6 +50,14 @@ fn generate_sync_code() -> String {
     chars.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-")
 }
 
+/// Public friend code: XXXX-XXXX, no ambiguous characters. Shown in the profile to share.
+fn generate_friend_code() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let bytes = random_bytes(8);
+    let chars: Vec<char> = bytes.iter().map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char).collect();
+    format!("{}-{}", chars[..4].iter().collect::<String>(), chars[4..].iter().collect::<String>())
+}
+
 // ----------------------------- password hashing -----------------------------
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
@@ -150,7 +158,7 @@ pub struct Account {
     pub cloud_sync: bool,
     /// Account creation time (ms since the Unix epoch).
     pub created_at: i64,
-    /// "user", "admin" or "owner".
+    /// "free" (the default), "pro", "vip", "admin" or "owner".
     pub role: String,
     /// Free-form labels set by an admin (for example "Year 11", "Beta tester").
     pub tags: Vec<String>,
@@ -160,6 +168,38 @@ pub struct Account {
     pub deleted_at: Option<i64>,
     /// True only on the login reply that just restored a deleted account.
     pub restored_from_delete: bool,
+}
+
+/// Extra profile information kept apart from the login row: public friend code, picture,
+/// bio, self-chosen tags, achievements, privacy toggles and this week's shared study time.
+#[derive(Debug, Clone, Serialize)]
+pub struct Profile {
+    pub user_id: String,
+    /// Short public code friends can type to add this account (never the secret sync code).
+    pub friend_code: String,
+    pub bio: String,
+    /// Small square picture as a data URL (empty = initials).
+    pub avatar: String,
+    /// Self-chosen tags from the curated list in the app.
+    pub profile_tags: Vec<String>,
+    /// Unlocked achievement ids.
+    pub badges: Vec<String>,
+    pub show_badges: bool,
+    pub share_study_time: bool,
+    pub allow_friends: bool,
+    /// ISO week key (YYYY-Www) and focus minutes for that week.
+    pub study_week: String,
+    pub study_minutes: i64,
+}
+
+/// One row of the friendships table (pending or accepted).
+#[derive(Debug, Clone)]
+pub struct FriendshipRow {
+    pub id: String,
+    pub requester: String,
+    pub addressee: String,
+    pub status: String,
+    pub created_at: i64,
 }
 
 fn parse_list(raw: &str) -> Vec<String> {
@@ -202,8 +242,55 @@ fn normalize_role(raw: &str) -> String {
     match raw.trim().to_lowercase().as_str() {
         "admin" => "admin".into(),
         "owner" => "owner".into(),
-        _ => "user".into(),
+        "vip" => "vip".into(),
+        "pro" => "pro".into(),
+        _ => "free".into(),
     }
+}
+
+/// Create an empty profile row for an account when it does not have one yet.
+fn ensure_profile_row(conn: &Connection, user_id: &str) -> Result<(), AuthError> {
+    let exists: Option<String> = conn
+        .query_row("SELECT user_id FROM profiles WHERE user_id = ?1", params![user_id], |r| r.get(0))
+        .optional()
+        .map_err(|e| AuthError::Internal(format!("Could not read the profile: {e}")))?;
+    if exists.is_some() {
+        return Ok(());
+    }
+    let now = now_ms() as i64;
+    for _ in 0..8 {
+        let code = generate_friend_code();
+        match conn.execute(
+            "INSERT OR IGNORE INTO profiles (user_id, friend_code, updated_at) VALUES (?1, ?2, ?3)",
+            params![user_id, code, now],
+        ) {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                // Extremely rare: friend code clash. Try another code.
+                if e.to_string().contains("UNIQUE") {
+                    continue;
+                }
+                return Err(AuthError::Internal(format!("Could not create the profile: {e}")));
+            }
+        }
+    }
+    Err(AuthError::Internal("Could not create a unique friend code.".into()))
+}
+
+fn profile_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
+    Ok(Profile {
+        user_id: r.get(0)?,
+        friend_code: r.get(1)?,
+        bio: r.get(2)?,
+        avatar: r.get(3)?,
+        profile_tags: parse_list(&r.get::<_, String>(4)?),
+        badges: parse_list(&r.get::<_, String>(5)?),
+        show_badges: r.get::<_, i64>(6)? != 0,
+        share_study_time: r.get::<_, i64>(7)? != 0,
+        allow_friends: r.get::<_, i64>(8)? != 0,
+        study_week: r.get(9)?,
+        study_minutes: r.get(10)?,
+    })
 }
 
 fn default_username(name: &str, email: &str) -> String {
@@ -355,6 +442,29 @@ impl Db {
                log TEXT NOT NULL,
                updated_at INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS profiles (
+               user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+               friend_code TEXT NOT NULL UNIQUE,
+               bio TEXT NOT NULL DEFAULT '',
+               avatar TEXT NOT NULL DEFAULT '',
+               profile_tags TEXT NOT NULL DEFAULT '[]',
+               badges TEXT NOT NULL DEFAULT '[]',
+               show_badges INTEGER NOT NULL DEFAULT 1,
+               share_study_time INTEGER NOT NULL DEFAULT 1,
+               allow_friends INTEGER NOT NULL DEFAULT 1,
+               study_week TEXT NOT NULL DEFAULT '',
+               study_minutes INTEGER NOT NULL DEFAULT 0,
+               updated_at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS friendships (
+               id TEXT PRIMARY KEY,
+               requester TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               addressee TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               status TEXT NOT NULL DEFAULT 'pending',
+               created_at INTEGER NOT NULL,
+               accepted_at INTEGER,
+               UNIQUE(requester, addressee)
+             );
              CREATE TABLE IF NOT EXISTS feedback (
                id TEXT PRIMARY KEY,
                user_id TEXT NOT NULL DEFAULT '',
@@ -404,6 +514,21 @@ impl Db {
             let workspace = derive_workspace_id(&code);
             let _ = conn.execute("UPDATE users SET workspace = ?1 WHERE id = ?2", params![workspace, id]);
         }
+        // Older accounts were "user"; the Free Plan is the same thing with a clearer name.
+        let _ = conn.execute("UPDATE users SET role = 'free' WHERE role IS NULL OR role = '' OR role = 'user'", []);
+        // Every account gets a profile row (friend code, privacy toggles) the first time it is seen.
+        let ids: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT id FROM users")
+                .map_err(|e| format!("Could not read accounts: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| format!("Could not read accounts: {e}"))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        for id in ids {
+            let _ = ensure_profile_row(&conn, &id);
+        }
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -441,6 +566,7 @@ impl Db {
             params![id, display_name, email, pass_hash, salt, code, created, workspace, username, role, list_json(&perms)],
         )
         .map_err(|e| AuthError::Internal(format!("Could not create the account: {e}")))?;
+        ensure_profile_row(&conn, &id)?;
         Ok(Account {
             id,
             name: name_or_default(name, &email),
@@ -766,7 +892,7 @@ impl Db {
                 }
                 "owner".into()
             }
-            Some(r) if r == "owner" => return Err(AuthError::BadRequest("Only the configured owner account can have the owner role. Make the account an admin instead.".into())),
+            Some(r) if r == "owner" => return Err(AuthError::BadRequest("Only the configured owner account can have the owner role. Give VIP, PRO or Admin instead.".into())),
             Some(r) => r,
         };
         let next_username = match username {
@@ -806,6 +932,185 @@ impl Db {
         .map_err(|e| AuthError::Internal(format!("Could not save the account: {e}")))?;
         drop(conn);
         self.account_by_id(id)?.ok_or_else(|| AuthError::Internal("The account could not be read after saving.".into()))
+    }
+
+    // ----------------------------- profile -----------------------------
+
+    /// Read the profile of an account. Missing rows are created on demand.
+    pub fn profile_of(&self, user_id: &str) -> Result<Profile, AuthError> {
+        let conn = self.lock()?;
+        ensure_profile_row(&conn, user_id)?;
+        conn.query_row(
+            "SELECT user_id, friend_code, bio, avatar, profile_tags, badges, show_badges, share_study_time, allow_friends, study_week, study_minutes FROM profiles WHERE user_id = ?1",
+            params![user_id],
+            profile_from_row,
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not read the profile: {e}")))
+    }
+
+    /// Save every field of a profile row.
+    pub fn save_profile(&self, p: &Profile) -> Result<(), AuthError> {
+        let conn = self.lock()?;
+        ensure_profile_row(&conn, &p.user_id)?;
+        conn.execute(
+            "UPDATE profiles SET bio = ?1, avatar = ?2, profile_tags = ?3, badges = ?4, show_badges = ?5, share_study_time = ?6, allow_friends = ?7, updated_at = ?8 WHERE user_id = ?9",
+            params![
+                p.bio,
+                p.avatar,
+                list_json(&p.profile_tags),
+                list_json(&p.badges),
+                if p.show_badges { 1 } else { 0 },
+                if p.share_study_time { 1 } else { 0 },
+                if p.allow_friends { 1 } else { 0 },
+                now_ms() as i64,
+                p.user_id,
+            ],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not save the profile: {e}")))?;
+        Ok(())
+    }
+
+    /// Store this week's focus minutes for an account (shown to friends when sharing is on).
+    pub fn set_study_activity(&self, user_id: &str, week: &str, minutes: i64) -> Result<(), AuthError> {
+        let conn = self.lock()?;
+        ensure_profile_row(&conn, user_id)?;
+        conn.execute(
+            "UPDATE profiles SET study_week = ?1, study_minutes = ?2, updated_at = ?3 WHERE user_id = ?4",
+            params![week, minutes.clamp(0, 7 * 24 * 60), now_ms() as i64, user_id],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not save the study time: {e}")))?;
+        Ok(())
+    }
+
+    /// True when another account already uses this username (case-insensitive).
+    pub fn username_taken(&self, username: &str, except_user_id: &str) -> Result<bool, AuthError> {
+        let conn = self.lock()?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM users WHERE LOWER(username) = LOWER(?1) AND id != ?2",
+                params![username, except_user_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| AuthError::Internal(format!("Could not check the username: {e}")))?;
+        Ok(count > 0)
+    }
+
+    /// Change the display name or username of an account (profile settings).
+    pub fn update_identity(&self, user_id: &str, name: Option<&str>, username: Option<&str>) -> Result<(), AuthError> {
+        let conn = self.lock()?;
+        if let Some(name) = name {
+            conn.execute("UPDATE users SET name = ?1 WHERE id = ?2", params![name, user_id])
+                .map_err(|e| AuthError::Internal(format!("Could not save your name: {e}")))?;
+        }
+        if let Some(username) = username {
+            conn.execute("UPDATE users SET username = ?1 WHERE id = ?2", params![username, user_id])
+                .map_err(|e| AuthError::Internal(format!("Could not save your username: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// Find an account to add as a friend by public friend code or @username.
+    pub fn find_account_by_handle(&self, raw: &str) -> Result<Option<String>, AuthError> {
+        let handle = raw.trim().trim_start_matches('@').trim();
+        if handle.is_empty() {
+            return Ok(None);
+        }
+        let code_key: String = handle.to_uppercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT u.id FROM users u JOIN profiles p ON p.user_id = u.id
+                 WHERE u.deleted_at IS NULL AND (
+                   (LENGTH(?1) >= 6 AND REPLACE(UPPER(p.friend_code), '-', '') = ?1)
+                   OR LOWER(u.username) = LOWER(?2)
+                 )
+                 ORDER BY u.created_at ASC LIMIT 1",
+            )
+            .map_err(|e| AuthError::Internal(format!("Could not search accounts: {e}")))?;
+        stmt.query_row(params![code_key, handle], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(|e| AuthError::Internal(format!("Could not search accounts: {e}")))
+    }
+
+    // ----------------------------- friends -----------------------------
+
+    pub fn friendship_by_id(&self, id: &str) -> Result<Option<FriendshipRow>, AuthError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, requester, addressee, status, created_at FROM friendships WHERE id = ?1",
+            params![id],
+            |r| Ok(FriendshipRow { id: r.get(0)?, requester: r.get(1)?, addressee: r.get(2)?, status: r.get(3)?, created_at: r.get(4)? }),
+        )
+        .optional()
+        .map_err(|e| AuthError::Internal(format!("Could not read the friend request: {e}")))
+    }
+
+    pub fn friendship_with(&self, a: &str, b: &str) -> Result<Option<FriendshipRow>, AuthError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, requester, addressee, status, created_at FROM friendships
+             WHERE (requester = ?1 AND addressee = ?2) OR (requester = ?2 AND addressee = ?1) LIMIT 1",
+            params![a, b],
+            |r| Ok(FriendshipRow { id: r.get(0)?, requester: r.get(1)?, addressee: r.get(2)?, status: r.get(3)?, created_at: r.get(4)? }),
+        )
+        .optional()
+        .map_err(|e| AuthError::Internal(format!("Could not read the friendship: {e}")))
+    }
+
+    /// Every friendship row where this account is either side.
+    pub fn list_friendships(&self, user_id: &str) -> Result<Vec<FriendshipRow>, AuthError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, requester, addressee, status, created_at FROM friendships
+                 WHERE requester = ?1 OR addressee = ?1 ORDER BY created_at ASC",
+            )
+            .map_err(|e| AuthError::Internal(format!("Could not read friends: {e}")))?;
+        let rows = stmt
+            .query_map(params![user_id], |r| {
+                Ok(FriendshipRow { id: r.get(0)?, requester: r.get(1)?, addressee: r.get(2)?, status: r.get(3)?, created_at: r.get(4)? })
+            })
+            .map_err(|e| AuthError::Internal(format!("Could not read friends: {e}")))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn insert_friendship(&self, requester: &str, addressee: &str) -> Result<FriendshipRow, AuthError> {
+        let conn = self.lock()?;
+        let id = format!("fr-{}", hex(&random_bytes(10)));
+        let now = now_ms() as i64;
+        conn.execute(
+            "INSERT INTO friendships (id, requester, addressee, status, created_at) VALUES (?1, ?2, ?3, 'pending', ?4)",
+            params![id, requester, addressee, now],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not send the friend request: {e}")))?;
+        Ok(FriendshipRow { id, requester: requester.to_string(), addressee: addressee.to_string(), status: "pending".into(), created_at: now })
+    }
+
+    pub fn accept_friendship(&self, id: &str) -> Result<(), AuthError> {
+        let conn = self.lock()?;
+        conn.execute("UPDATE friendships SET status = 'accepted', accepted_at = ?1 WHERE id = ?2", params![now_ms() as i64, id])
+            .map_err(|e| AuthError::Internal(format!("Could not accept the friend request: {e}")))?;
+        Ok(())
+    }
+
+    pub fn delete_friendship(&self, id: &str) -> Result<bool, AuthError> {
+        let conn = self.lock()?;
+        let removed = conn
+            .execute("DELETE FROM friendships WHERE id = ?1", params![id])
+            .map_err(|e| AuthError::Internal(format!("Could not remove the friend: {e}")))?;
+        Ok(removed > 0)
+    }
+
+    /// Feedback counts for admin alerts: (open total, new since the given time).
+    pub fn feedback_counts(&self, since_ms: i64) -> Result<(i64, i64), AuthError> {
+        let conn = self.lock()?;
+        let open: i64 = conn
+            .query_row("SELECT COUNT(*) FROM feedback WHERE status != 'done'", [], |r| r.get(0))
+            .map_err(|e| AuthError::Internal(format!("Could not count feedback: {e}")))?;
+        let new: i64 = conn
+            .query_row("SELECT COUNT(*) FROM feedback WHERE created_at >= ?1", params![since_ms], |r| r.get(0))
+            .map_err(|e| AuthError::Internal(format!("Could not count feedback: {e}")))?;
+        Ok((open, new))
     }
 
     /// Counts for the admin overview: active accounts, deleted accounts and stored workspaces.
