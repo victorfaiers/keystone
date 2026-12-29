@@ -1,0 +1,13 @@
+{
+  "identifier": "notifications",
+  "description": "Windows device notifications for the Keystone desktop app. Android notifications use the bundled NotificationPlugin.kt instead.",
+  "windows": [
+    "main"
+  ],
+  "platforms": [
+    "windows"
+  ],
+  "permissions": [
+    "notification:default"
+  ]
+}
