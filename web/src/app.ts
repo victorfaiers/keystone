@@ -105,7 +105,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.32';
+  version = '0.1.33';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -405,6 +405,7 @@ export class App {
         sheetId: null,
         sheetEdit: null,
         sheetAi: { kind: null, loading: false, text: '', error: '', blurt: '' },
+        sheetCards: false,
       },
       videos: {
         subjectId: 'all',

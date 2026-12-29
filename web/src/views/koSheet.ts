@@ -212,6 +212,28 @@ function editorHtml(app: App, entry: KnowledgeEntry): string {
   </form>`;
 }
 
+function cardPickerHtml(entry: KnowledgeEntry): string {
+  const sections = sheetSections(entry);
+  const terms = sheetTerms(entry);
+  const formulas = entry.formulas || [];
+  return `<form class="kos-cardpick no-print" data-form="ko-cards-add" data-id="${esc(entry.id)}">
+    <div class="kos-cardpick-head">
+      <strong>${icon('layers')} Make flashcards from this sheet</strong>
+      <button type="button" class="icon-btn subtle" data-action="ko-cards-close" aria-label="Close flashcard picker">${icon('x')}</button>
+    </div>
+    <p>Tick the parts you want to learn. Each fact becomes a fill-the-gap card, each key term a question card and each equation a formula card. Cards you already have are skipped, and edited sheets use your version.</p>
+    <div class="kos-cardpick-grid">
+      ${sections.map((s, i) => `<label><input type="checkbox" name="sec_${i}" checked /><span>${esc(s.heading)}<small>${plural(s.bullets.length, 'fact')}</small></span></label>`).join('')}
+      ${terms.length ? `<label><input type="checkbox" name="terms" checked /><span>Key terms<small>${plural(terms.length, 'term')}</small></span></label>` : ''}
+      ${formulas.length ? `<label><input type="checkbox" name="formulas" checked /><span>Equations and rules<small>${plural(formulas.length, 'formula')}</small></span></label>` : ''}
+    </div>
+    <div class="kos-cardpick-actions">
+      <button type="submit" class="btn btn-primary btn-sm">${icon('layers')} Add ticked parts to my deck</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="ko-cards-close">Cancel</button>
+    </div>
+  </form>`;
+}
+
 /** Render the whole sheet page (toolbar, modes, AI panel, paper or editor). */
 export function renderKoSheet(app: App, entry: KnowledgeEntry): string {
   const state = app.ui.knowledge;
@@ -269,6 +291,7 @@ export function renderKoSheet(app: App, entry: KnowledgeEntry): string {
   return `<div class="kos-wrap" style="--subj:${meta.color};--subj-tint:${tint(meta.color, 0.09)}">
     ${toolbar}
     ${editedBanner}
+    ${state.sheetCards ? cardPickerHtml(entry) : ''}
     ${aiBlock}
     ${renderSheetPaper(app, entry)}
   </div>`;

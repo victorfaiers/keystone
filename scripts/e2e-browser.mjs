@@ -951,7 +951,7 @@ async function main() {
     await page.waitForSelector('.subject-page');
     await page.waitForTimeout(180);
     const tabs = await page.$$eval('.sp-tabs .seg-tab', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
-    check('subject page has RAG, Organisers, Flashcards, Exam practice and Notes tabs', JSON.stringify(tabs) === JSON.stringify(['RAG301', 'Organisers31', 'Flashcards13', 'Exam practice107', 'Notes2']), tabs.join(' | '));
+    check('subject page has RAG, Organisers, Flashcards, Exam practice and Notes tabs', JSON.stringify(tabs) === JSON.stringify(['RAG301', 'Organisers31', 'Flashcards26', 'Exam practice107', 'Notes2']), tabs.join(' | '));
     const ragView = await page.evaluate(() => ({
       sheets: Array.from(document.querySelectorAll('.sp-sheet-title')).map((el) => el.textContent.trim()),
       rows: document.querySelectorAll('.sp-rag .rag-row').length,
@@ -988,7 +988,7 @@ async function main() {
       cards: document.querySelectorAll('.sp-card-list .lib-row').length,
       due: document.querySelector('.sp-cards-stats .chip-soft b')?.textContent.trim(),
     }));
-    check('subject Flashcards tab lists the subject deck', fc.cards === 13 && fc.due === '13', JSON.stringify(fc));
+    check('subject Flashcards tab lists the subject deck', fc.cards === 26 && fc.due === '26', JSON.stringify(fc));
     await page.click('.sp-tabs [data-tab="notes"]');
     await page.waitForTimeout(240);
     const notesTab = await page.evaluate(() => ({
@@ -1077,7 +1077,7 @@ async function main() {
       firstFront: document.querySelector('.sp-card-list .lib-front')?.textContent.trim() || '',
       tags: JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').cards.find((c) => !c.deleted && c.front === 'What is an ionic bond?')?.tags || [],
     }));
-    check('Add flashcard prefills the subtopic context and saves into the subject deck', /Use chemical symbols/.test(draftCard.context) && /compounds/.test(draftCard.tags) && draftCard.front === '' && !afterCard.modal && /^Flashcards/.test(afterCard.tab) && afterCard.count === 14 && afterCard.firstFront === 'What is an ionic bond?' && afterCard.tags.includes('combined-science'), `${draftCard.context.slice(0, 48)}; tab ${afterCard.tab}; ${afterCard.count} cards; tags ${afterCard.tags.join(',')}`);
+    check('Add flashcard prefills the subtopic context and saves into the subject deck', /Use chemical symbols/.test(draftCard.context) && /compounds/.test(draftCard.tags) && draftCard.front === '' && !afterCard.modal && /^Flashcards/.test(afterCard.tab) && afterCard.count === 27 && afterCard.firstFront === 'What is an ionic bond?' && afterCard.tags.includes('combined-science'), `${draftCard.context.slice(0, 48)}; tab ${afterCard.tab}; ${afterCard.count} cards; tags ${afterCard.tags.join(',')}`);
 
     await page.click('.nav-item[data-route="study"]');
     await page.waitForSelector('.study-hub');

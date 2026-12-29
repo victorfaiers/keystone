@@ -332,7 +332,7 @@ when a server binary exists. Install Playwright with
 - Current content totals: 48 subjects, 1,610 RAG subtopics, 283 topics, 300
   knowledge organisers (99 of them with designed full-page sheets and diagrams),
   433 practice questions, 56 official paper links, 20 Grade 9 model answers and
-  107 curated YouTube videos/playlists.
+  105 curated YouTube videos/playlists.
 - Full-page sheets: `web/src/data/ko-sheets-*.ts` hold the designed sheet for the
   existing organisers; `ko-history-extra.ts` and `ko-core-extra.ts` hold the new
   exam-skills and Grade 9 toolkit organisers. Each sheet has sections, key terms,

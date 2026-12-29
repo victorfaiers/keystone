@@ -3,6 +3,7 @@
 // and past-paper results). Works signed in or not.
 
 import { command } from './core';
+import { refreshKoEditsCache } from './koTools';
 import type { AccountState, SyncRecord, Workspace } from './types';
 
 export const BACKUP_FORMAT = 'keystone-backup';
@@ -25,6 +26,7 @@ export const DEVICE_KEYS = {
   coverChecks: 'keystone.papers.cover.v1',
   prefs: 'keystone.ui.prefs.v1',
   notices: 'keystone.ui.notices.v1',
+  koEdits: 'keystone.ko.edits.v1',
 } as const;
 
 export type DeviceKey = keyof typeof DEVICE_KEYS;
@@ -152,4 +154,5 @@ export function restoreDeviceExtras(device: DeviceExtras): void {
       /* skip anything that cannot be stored */
     }
   }
+  refreshKoEditsCache();
 }

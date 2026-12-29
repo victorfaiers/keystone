@@ -48,7 +48,7 @@ function downloaderPanel(app: App): string {
   if (v.statusLoading) {
     statusHtml = `<p class="vid-status is-checking">${icon('loader-circle', 'spin')} Checking the downloader on your server…</p>`;
   } else if (v.statusError) {
-    statusHtml = `<p class="vid-status is-error">${icon('circle-alert')} ${esc(v.statusError)}</p>`;
+    statusHtml = `<p class="vid-status is-error">${icon('circle-alert')} ${esc(v.statusError)}</p><div class="vid-setup-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="video-status">${icon('refresh-cw')} Check again</button></div>`;
   } else if (st?.available) {
     statusHtml = `<p class="vid-status is-ready">${icon('circle-check')} Downloader ready${st.version ? ` · yt-dlp ${esc(st.version)}` : ''} · ${st.ffmpeg ? 'MP4 up to 720p with sound' : 'MP4 in the best single-file quality (up to 360p with sound)'}</p>${st.ffmpeg ? '' : `<p class="vid-status-hint">${icon('info')} For 720p video with sound, ask the server admin to install ffmpeg. Without it, the downloader picks the best ready-made MP4 (usually 360p).</p>`}`;
   } else {

@@ -620,17 +620,6 @@ export const MORE_VIDEOS: RevisionVideo[] = [
     koId: 'ko-hist-p2-origins',
   },
   {
-    id: 'primrosekitten-weimar',
-    subjectId: 'history',
-    title: 'Weimar and Nazi Germany, 1918–39 - Edexcel GCSE History Paper 3',
-    channel: 'Primrose Kitten',
-    url: 'https://www.youtube.com/playlist?list=PL7O6CcKg0HaHgfdMbpCHPh6PR4ffyK2Cx',
-    kind: 'playlist',
-    topic: 'Weimar Republic, 1918–1928',
-    note: 'A revision series for the whole of Paper 3, Option 31.',
-    koId: 'ko-hist-p3-weimar',
-  },
-  {
     id: 'petejackson-germany',
     subjectId: 'history',
     title: 'Edexcel GCSE History - Germany 1918-1939 - Revision Playlist',

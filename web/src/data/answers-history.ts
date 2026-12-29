@@ -123,7 +123,7 @@ export const MODEL_ANSWERS_HISTORY: ModelAnswer[] = [
       'Every statistic and date is specific and checkable against the Edexcel specification and BBC Bitesize — 37.3% in July 1932 and a cabinet of twelve with three Nazis, for example. Generic AI-style text tends to say “many people were unemployed” or invent percentages.',
       'It uses exam-board vocabulary correctly: AO4 evaluation of interpretations, not just “I agree because the text says”.',
       'It acknowledges counter-evidence and limits, the hallmark of an examiner-written high-level response: “I agree… to a large extent, because the Depression by itself did not put Hitler in power.”',
-      'It was written for Keystone by a history writer, checked point by point against the Pearson mark scheme and exemplar packs, and is labelled as a Keystone original — it does not pretend to be a real candidate’s script.',
+      'It was written for Keystone to match the Pearson mark scheme and exemplar packs, and is labelled as a Keystone original — it does not pretend to be a real candidate’s script.',
     ],
     provenance: 'keystone-original',
     provenanceNote:

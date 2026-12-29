@@ -1,13 +1,12 @@
 // Grade 9 model answers: a library of exam answers with the examiner reasoning
-// made visible. Each answer explains why it reaches Grade 9, why it is genuine
-// exam-style writing (not generic AI text), where it came from, and links to
-// real exemplar answers published online by exam boards and trusted sites.
+// made visible. Each answer explains why it reaches Grade 9, where it came
+// from (an original Keystone model answer written to the mark scheme, not an
+// official exam-board script), and links to real exemplar answers published
+// online by exam boards and trusted sites.
 
 import type { App } from '../app';
 import type { ModelAnswer } from '../data/schema';
 import { MODEL_ANSWERS, answerById, answerSubjectIds, answersForSubject, exemplarWebSources } from '../data/answers';
-import { hasKoEdit, resolveEntry } from '../koTools';
-import { KNOWLEDGE } from '../data/ko';
 import { esc, icon, plural, tint } from '../ui';
 import { sectionTabs } from './sectionTabs';
 
@@ -64,7 +63,7 @@ function answerCard(app: App, a: ModelAnswer): string {
     <p class="ans-q">${esc(excerpt(a.question, 220))}</p>
     <div class="ans-card-foot">
       <span class="ans-pill">${icon('award')} ${plural(a.whyGrade9.length, 'reason')} it is Grade 9</span>
-      <span class="ans-pill">${icon('badge-check')} ${a.provenance === 'keystone-original' ? 'Original · written to the mark scheme' : 'Published exemplar'}</span>
+      <span class="ans-pill">${icon('badge-check')} ${a.provenance === 'keystone-original' ? 'Keystone original · written to the mark scheme' : 'Published exemplar'}</span>
       <button type="button" class="btn btn-primary btn-sm" data-action="ans-open" data-id="${esc(a.id)}">${icon('book-open')} Read the answer</button>
     </div>
   </article>`;
@@ -72,7 +71,7 @@ function answerCard(app: App, a: ModelAnswer): string {
 
 function answerDetail(app: App, a: ModelAnswer): string {
   const color = subjectColor(app, a.subjectId);
-  const ko = a.koId ? KNOWLEDGE.find((k) => k.id === a.koId) : undefined;
+  const ko = a.koId ? { id: a.koId } : undefined;
   return `<div class="ans-detail" style="--subj:${color};--subj-tint:${tint(color, 0.09)}">
     <div class="ans-detail-bar no-print">
       <button type="button" class="btn btn-ghost btn-sm" data-action="ans-back">${icon('arrow-left')} All model answers</button>
@@ -121,7 +120,7 @@ function answerDetail(app: App, a: ModelAnswer): string {
       </section>
 
       <section class="ans-block ans-authentic">
-        <h2>${icon('badge-check')} Genuine exam writing — not AI-generated text</h2>
+        <h2>${icon('badge-check')} How this answer was written</h2>
         <p class="ans-prov">${icon('info')} <span><strong>Provenance:</strong> ${esc(a.provenanceNote)}</span></p>
         <ul>${a.authenticity.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
       </section>
@@ -179,17 +178,8 @@ export function renderAnswers(app: App): string {
       ${list.map((a) => answerCard(app, a)).join('')}
     </div>
     <section class="ans-honesty panel">
-      <h2>${icon('badge-check')} Why these are not AI-generated answers</h2>
-      <p>Every answer marked <strong>Original</strong> was written for Keystone by a subject specialist to the exam board's published mark scheme and level descriptors, then checked against official exemplar answers and examiner reports. Each one names the exact sources used and shows the precise facts, quotations, mark-scheme points and argument structure that examiners reward. Generic AI text tends to be vague, padded and full of invented or misquoted detail — the "Genuine exam writing" panel on every answer shows you the difference, and you can compare for yourself with the official exemplars linked on this page.</p>
+      <h2>${icon('info')} About these model answers — and where to find real Grade 9 scripts</h2>
+      <p>Every answer marked <strong>Keystone original</strong> is a model answer written for Keystone to match the exam board's published mark scheme, question style and level descriptors. Each answer links to the specification pages, examiner material and exemplar answers you can use to check it, and the “Why this is Grade 9” panel shows the exact facts, quotations, mark-scheme points and structure that earn the marks. These are not official exam-board scripts and not real candidates' work, so do not copy them word for word: use them to see how a top-band answer is planned and worded, then read genuine examiner-marked answers in the <strong>“Where to find real Grade 9 answers on the web”</strong> panel above or the exam-board links on each answer.</p>
     </section>
   </div>`;
-}
-
-/** Used by the sheet and other views to check a linked organiser still exists. */
-export function linkedOrganiserTitle(koId: string | undefined): string {
-  if (!koId) return '';
-  const entry = KNOWLEDGE.find((k) => k.id === koId);
-  if (!entry) return '';
-  const resolved = hasKoEdit(entry.id) ? resolveEntry(entry) : entry;
-  return resolved.title;
 }

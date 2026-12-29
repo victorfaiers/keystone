@@ -10,7 +10,7 @@ use crate::util::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -996,6 +996,8 @@ impl Workspace {
                 None => continue,
             };
             let has_deck = self.decks.iter().any(|d| !d.deleted && d.subject_id.as_deref() == Some(subject_id.as_str()));
+            // "fresh" is true for a new deck; false when topping up an existing starter deck.
+            let mut target_deck: Option<(String, bool)> = None;
             if !has_deck {
                 let deck_id = self.next_id("deck", now_ms);
                 let rev = self.tick(now_ms);
@@ -1010,7 +1012,35 @@ impl Workspace {
                     rev,
                     deleted: false,
                 });
+                target_deck = Some((deck_id, true));
+            } else if let Some(deck) = self
+                .decks
+                .iter()
+                .filter(|d| !d.deleted && d.subject_id.as_deref() == Some(subject_id.as_str()))
+                .min_by_key(|d| d.created_at)
+            {
+                // Add newly shipped starter cards to an existing starter deck. Decks without any
+                // starter cards (for example a deck the student made) are left alone.
+                let has_starter = self.cards.iter().any(|c| c.deck_id == deck.id && c.tags.iter().any(|t| t == "starter"));
+                if has_starter {
+                    target_deck = Some((deck.id.clone(), false));
+                }
+            }
+            if let Some((deck_id, fresh)) = target_deck {
+                // Top-ups never bring back cards the student already has, including ones they deleted.
+                let known: HashSet<String> = if fresh {
+                    HashSet::new()
+                } else {
+                    self.cards
+                        .iter()
+                        .filter(|c| c.deck_id == deck_id)
+                        .map(|c| c.front.trim().to_lowercase())
+                        .collect()
+                };
                 for seed in starter::starter_cards(&subject.id) {
+                    if !fresh && known.contains(&seed.front.trim().to_lowercase()) {
+                        continue;
+                    }
                     let card_id = self.next_id("card", now_ms);
                     let rev = self.tick(now_ms);
                     let device = self.clock.node.clone();
@@ -1906,6 +1936,33 @@ mod tests {
         ws.complete_onboarding(&demo_input(), 2_000_000).unwrap();
         assert_eq!(ws.cards.len(), cards_before);
         assert_eq!(ws.decks.len(), 7);
+    }
+
+    #[test]
+    fn existing_starter_deck_gets_new_built_in_cards() {
+        let mut ws = Workspace::new("test-device", 1_000_000);
+        ws.complete_onboarding(&demo_input(), 1_000_000).unwrap();
+        let deck = ws.decks.iter().find(|d| d.subject_id.as_deref() == Some("combined-science")).unwrap().clone();
+        let combined = |ws: &Workspace| ws.cards.iter().filter(|c| c.deck_id == deck.id && !c.deleted).count();
+        let total = starter::starter_cards("combined-science").len();
+        assert!(total >= 24, "combined science starter deck should be broad, got {total}");
+        assert_eq!(combined(&ws), total);
+        // Simulate an older account: keep the starter deck but remove the newer cards, then save the profile again.
+        let newer: Vec<String> = starter::starter_cards("combined-science").iter().skip(12).map(|s| s.front.clone()).collect();
+        ws.cards.retain(|c| !(c.deck_id == deck.id && newer.contains(&c.front)));
+        assert!(combined(&ws) < total);
+        ws.complete_onboarding(&demo_input(), 2_000_000).unwrap();
+        assert_eq!(combined(&ws), total, "missing built-in cards are added to an existing starter deck");
+        // A card the student deleted stays deleted: its front is known, so it is not added again.
+        let gone = ws.cards.iter_mut().find(|c| c.deck_id == deck.id && !c.deleted).unwrap();
+        let front = gone.front.clone();
+        gone.deleted = true;
+        ws.complete_onboarding(&demo_input(), 3_000_000).unwrap();
+        assert!(!ws.cards.iter().any(|c| c.deck_id == deck.id && !c.deleted && c.front == front));
+        // Saving again does not duplicate cards.
+        let before = ws.cards.len();
+        ws.complete_onboarding(&demo_input(), 4_000_000).unwrap();
+        assert_eq!(ws.cards.len(), before);
     }
 
     #[test]

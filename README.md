@@ -17,12 +17,27 @@ import and revision timetable live inside the app.
   Chemistry, Biology and Physics sheets together. The RAG tracker, knowledge library
   and exam practice show your core subjects plus the option subjects from your
   profile.
-- **Knowledge organisers, search and retrieval-augmented AI** — 283 organisers are
+- **Knowledge organisers, search and retrieval-augmented AI** — 300 organisers are
   bundled for offline search, one for every RAG topic, matched to the current AQA,
-  Edexcel, OCR and Eduqas specifications. Cover & Check tests recall from memory.
-  Before the AI tutor answers, Keystone retrieves the closest organisers, the
-  student's notes and their Red/Amber subtopics and shows the sources it used
-  (`[KO: title]`).
+  Edexcel, OCR and Eduqas specifications. History and core-subject organisers open as
+  full-page, printable study sheets with diagrams, key terms, examiner phrases,
+  common mistakes, sources and links to Grade 9 model answers. Every sheet can be
+  edited on your device, printed or saved as PDF, turned into flashcards (pick the
+  panels you want), exported as an Obsidian note to the Vault or a `.md` file, and
+  studied with the in-sheet AI panel (explain simply, Grade 9 answer plan, mark my
+  recall, quiz in the tutor). Cover & Check tests recall from memory. Before the AI
+  tutor answers, Keystone retrieves the closest organisers, the student's notes and
+  their Red/Amber subtopics and shows the sources it used (`[KO: title]`).
+- **Revision videos with a built-in downloader** — 105 curated YouTube videos and
+  playlists for History and the core subjects. A lite downloader on the Keystone
+  server uses the official yt-dlp tool to save one YouTube video as an MP4 (up to
+  720p with sound when ffmpeg is present), with one-click setup, progress and clear
+  messages. Playlists are never downloaded.
+- **Grade 9 model answers** — 20 original model answers across History and the core
+  subjects, each with a plan, the full answer, a point-by-point "Why this is Grade 9"
+  panel, provenance (Keystone originals written to the mark scheme, not official
+  exam-board scripts) and links to real exemplar answers and examiner material on
+  the web.
 - **Exam practice** — 433 original exam-style questions with mark schemes across all
   48 subjects: full papers or quick practice, one question per page, connect-lines
   matching, hints, knowledge organiser access, strict marking and a Grade 9 essay

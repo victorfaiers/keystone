@@ -1,8 +1,8 @@
 // Grade 9 model answers for History and the core subjects, with the exam
-// reasoning behind each one. Every answer is an original Keystone answer
-// written to the exam board's published mark scheme and checked against
-// official exemplars and examiner reports (never copied from an exam script).
-// `webSources` links to the real exemplar answers published online.
+// reasoning behind each one. Every answer is an original Keystone model answer
+// written to the exam board's published mark scheme and level descriptors — not
+// an official exam-board script or a real candidate's answer.
+// `webSources` links to real exemplar answers and examiner material published online.
 
 import type { AnswerWebSource, ModelAnswer } from './schema';
 import { MODEL_ANSWERS_HISTORY } from './answers-history';
@@ -59,8 +59,3 @@ export function exemplarWebSources(): AnswerWebSource[] {
   return out;
 }
 
-/** Total marks covered by model answers for one subject (for the library header). */
-export function answerCountText(subjectId: string): string {
-  const list = answersForSubject(subjectId);
-  return `${list.length} model answer${list.length === 1 ? '' : 's'}`;
-}

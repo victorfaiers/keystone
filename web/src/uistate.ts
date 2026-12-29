@@ -444,6 +444,8 @@ export interface UIState {
     sheetEdit: KoEditDraft | null;
     /** Inline AI panel state for the open sheet. */
     sheetAi: KoAiState;
+    /** True while the flashcard picker is open under the sheet toolbar. */
+    sheetCards: boolean;
   };
   /** Videos library and built-in downloader. */
   videos: VideosUi;

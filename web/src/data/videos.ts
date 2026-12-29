@@ -122,17 +122,6 @@ export const REVISION_VIDEOS: RevisionVideo[] = [
     note: 'Short BBC Bitesize films covering the Medicine through time periods.',
     koId: 'ko-hist-p1-exam',
   },
-  {
-    id: 'primrose-kitten-weimar-playlist',
-    subjectId: 'history',
-    title: 'Weimar and Nazi Germany, 1918–39 — Edexcel GCSE History Paper 3 revision series',
-    channel: 'Primrose Kitten',
-    url: 'https://www.youtube.com/playlist?list=PL7O6CcKg0HaHgfdMbpCHPh6PR4ffyK2Cx',
-    kind: 'playlist',
-    topic: 'Weimar and Nazi Germany, 1918–39',
-    note: 'A topic-by-topic video series for Paper 3, Option 31.',
-    koId: 'ko-hist-p3-exam',
-  },
 
   // ---------------------------------------------------------------------
   // Chemistry — AQA 8462

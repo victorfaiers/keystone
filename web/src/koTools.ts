@@ -75,6 +75,11 @@ export function resetKoEdit(id: string): void {
   }
 }
 
+/** Forget the cached edits, so a backup restore reads the restored data from storage. */
+export function refreshKoEditsCache(): void {
+  editsCache = null;
+}
+
 /** Apply the student's local edits on top of a bundled organiser. */
 export function resolveEntry(entry: KnowledgeEntry): KnowledgeEntry {
   const edit = getKoEdit(entry.id);
@@ -194,30 +199,52 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** Meta words that make weak cloze answers, because they test the label and not the fact. */
+const WEAK_CLOZE = new Set([
+  'quotation', 'quotations', 'quote', 'quotes', 'context', 'form', 'structure', 'example', 'examples',
+  'definition', 'meaning', 'topic', 'section', 'exam', 'exams', 'tip', 'tips', 'fact', 'facts', 'revision',
+  'paper', 'question', 'questions', 'answer', 'answers', 'learn', 'remember', 'key', 'points', 'paragraph',
+  'essay', 'evidence', 'point',
+]);
+
 /** Find the best word in a sentence to hide for a cloze card. */
 function clozeTarget(sentence: string, keywords: string[]): string {
   const candidates = [...keywords].sort((a, b) => b.length - a.length);
   for (const keyword of candidates) {
-    if (keyword.length < 3) continue;
+    if (keyword.length < 3 || WEAK_CLOZE.has(keyword.toLowerCase())) continue;
     const pattern = new RegExp(`(^|[^A-Za-z0-9])(${escapeRegExp(keyword)})([^A-Za-z0-9]|$)`, 'i');
     const match = pattern.exec(sentence);
     if (match) return match[2];
   }
   const words = sentence.match(/[A-Za-z][A-Za-z-]{5,}/g) || [];
   const best = words
-    .filter((w) => !STOP_WORDS.has(w.toLowerCase()))
+    .filter((w) => !STOP_WORDS.has(w.toLowerCase()) && !WEAK_CLOZE.has(w.toLowerCase()))
     .sort((a, b) => b.length - a.length)[0];
   return best || '';
 }
 
+export interface CardGenOptions {
+  /** Indexes of the sheet panels to make cards from. Leave undefined for all panels. */
+  sections?: number[];
+  /** Include key-term cards (default true). */
+  terms?: boolean;
+  /** Include equation cards (default true). */
+  formulas?: boolean;
+}
+
 /**
- * Build a starter flashcard pack from one organiser.
+ * Build a flashcard pack from one organiser.
  *  - each key term becomes a Q&A card
  *  - each equation becomes a cloze card ("Complete: KE = {{c1::½ m v²}}")
- *  - each key point becomes a cloze card with the most important word hidden
+ *  - each fact in the chosen panels (or the key points when there is no designed sheet) becomes a cloze card
+ *    with the most important word hidden
  * `existingFronts` (lower-cased, trimmed) stops duplicates being added twice.
  */
-export function cardsFromEntry(entry: KnowledgeEntry, existingFronts: Set<string> = new Set()): GeneratedSheetCard[] {
+export function cardsFromEntry(
+  entry: KnowledgeEntry,
+  existingFronts: Set<string> = new Set(),
+  options: CardGenOptions = {},
+): GeneratedSheetCard[] {
   const cards: GeneratedSheetCard[] = [];
   const seen = new Set(existingFronts);
   const add = (card: GeneratedSheetCard) => {
@@ -228,34 +255,42 @@ export function cardsFromEntry(entry: KnowledgeEntry, existingFronts: Set<string
   };
   const source = `From the Keystone organiser “${entry.title}”.`;
 
-  for (const term of entry.sheet?.terms || []) {
-    if (!term.term.trim() || !term.meaning.trim()) continue;
-    add({
-      card_type: 'basic',
-      front: `What does “${term.term}” mean?`,
-      back: term.meaning.trim(),
-      explanation: source,
-    });
+  if (options.terms !== false) {
+    for (const term of entry.sheet?.terms || []) {
+      if (!term.term.trim() || !term.meaning.trim()) continue;
+      add({
+        card_type: 'basic',
+        front: `What does “${term.term}” mean?`,
+        back: term.meaning.trim(),
+        explanation: source,
+      });
+    }
   }
 
-  for (const formula of entry.formulas || []) {
-    const eq = formula.indexOf('=');
-    if (eq > 0) {
-      const left = formula.slice(0, eq).trim();
-      const right = formula.slice(eq + 1).trim();
-      if (left && right && right.length <= 120) {
-        add({
-          card_type: 'cloze',
-          front: `Complete the formula: ${left} = {{c1::${right}}}`,
-          back: '',
-          explanation: `${formula} ${source}`,
-        });
+  if (options.formulas !== false) {
+    for (const formula of entry.formulas || []) {
+      const eq = formula.indexOf('=');
+      if (eq > 0) {
+        const left = formula.slice(0, eq).trim();
+        const right = formula.slice(eq + 1).trim();
+        if (left && right && right.length <= 120) {
+          add({
+            card_type: 'cloze',
+            front: `Complete the formula: ${left} = {{c1::${right}}}`,
+            back: '',
+            explanation: `${formula} ${source}`,
+          });
+        }
       }
     }
   }
 
   const keywords = sheetKeywords(entry);
-  for (const bullet of entry.keyPoints || []) {
+  const panels = sheetSections(entry).filter((_, i) => !options.sections || options.sections.includes(i));
+  const bullets = panels.flatMap((panel) => panel.bullets);
+  for (const bullet of bullets) {
+    // Lists of quotations or vocabulary are better learned whole, not as a cloze.
+    if (/^(key\s+(quotations|quotes|terms|words|vocabulary)|quotation bank|vocabulary)\b/i.test(bullet.trim())) continue;
     const target = clozeTarget(bullet, keywords);
     if (!target) continue;
     const pattern = new RegExp(`(^|[^A-Za-z0-9])(${escapeRegExp(target)})(?=[^A-Za-z0-9]|$)`, 'i');
@@ -283,6 +318,8 @@ export interface ObsidianMeta {
   paperTitle?: string;
   /** Model answers linked to this sheet. */
   answers?: ModelAnswer[];
+  /** Short subject name used in the Vault's unit-map note title, so the Obsidian link works. */
+  unitMapTitle?: string;
 }
 
 function yamlString(value: string): string {
@@ -331,7 +368,7 @@ export function obsidianNote(entry: KnowledgeEntry, meta: ObsidianMeta): string 
   }
   lines.push(`*${[meta.subjectLabel, meta.board, meta.paperTitle].filter(Boolean).join(' · ')}*`);
   lines.push('');
-  lines.push(`Related: [[${meta.subjectLabel} — unit map]]`);
+  lines.push(`Related: [[${meta.unitMapTitle || meta.subjectLabel} — unit map]]`);
   lines.push('');
 
   for (const section of sheetSections(entry)) {

@@ -352,7 +352,7 @@ export function renderKnowledge(app: App): string {
       <div>
         <p class="eyebrow">Full-page revision sheets</p>
         <h1 class="view-title">Knowledge organisers</h1>
-        <p class="view-sub">Every organiser is a designed, printable study sheet: facts, diagrams, key terms, examiner phrases and exam tips. Open one to learn it, edit it, make flashcards or save it as an Obsidian note.</p>
+        <p class="view-sub">Every organiser opens as a printable study sheet with facts, key terms and exam tips. History and core-subject organisers are fully designed sheets with diagrams, examiner phrases and common mistakes; other subjects use the same sheet layout with a key-word web. Open one to learn it, edit it, make flashcards or save it as an Obsidian note.</p>
       </div>
       <div class="head-actions">
         <button type="button" class="btn btn-secondary" data-action="open-help" data-topic="cover">${icon('circle-help')} How Cover &amp; Check works</button>

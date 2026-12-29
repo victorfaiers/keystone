@@ -10,7 +10,7 @@ import { answersForOrganiser } from './data/answers';
 import type { KnowledgeEntry, KoTerm } from './data/schema';
 import {
   cardsFromEntry, effectiveEntry, getKoEdit, koAiPrompt, KO_AI_SYSTEM, obsidianNote, obsidianNoteTitle, resetKoEdit, saveKoEdit,
-  sheetSections, sheetToText, type KoEdit,
+  sheetSections, sheetToText, type CardGenOptions, type KoEdit,
 } from './koTools';
 import type { ChatMsg, Deck, Note, Route } from './types';
 import type { KoEditDraft } from './uistate';
@@ -55,6 +55,7 @@ export function openKoSheet(app: App, id: string): void {
   app.ui.knowledge.sheetId = entry.id;
   app.ui.knowledge.sheetEdit = null;
   app.ui.knowledge.sheetAi = blankAi();
+  app.ui.knowledge.sheetCards = false;
   navigate(app, 'knowledge');
   scrollTop();
 }
@@ -111,7 +112,14 @@ function parseTerms(text: string): KoTerm[] {
 
 function obsidianMeta(app: App, entry: KnowledgeEntry) {
   const meta = koMeta(app, entry);
-  return { subjectLabel: meta.label, board: meta.board, paperTitle: meta.paperTitle, answers: answersForOrganiser(entry.id) };
+  const shortName = app.catalog.find((s) => s.id === entry.subjectId)?.short_name || meta.label;
+  return {
+    subjectLabel: meta.label,
+    board: meta.board,
+    paperTitle: meta.paperTitle,
+    answers: answersForOrganiser(entry.id),
+    unitMapTitle: shortName,
+  };
 }
 
 /** Save (or update) an Obsidian-ready note in the student's Vault. */
@@ -142,8 +150,8 @@ function downloadObsidianNote(app: App, entry: KnowledgeEntry): void {
   app.toast('Obsidian Markdown file downloaded.', 'success');
 }
 
-/** Add automatically generated flashcards from a sheet to the subject's deck. */
-function makeCardsFromSheet(app: App, entry: KnowledgeEntry): void {
+/** Add automatically generated flashcards from the ticked parts of a sheet to the subject's deck. */
+function makeCardsFromSheet(app: App, entry: KnowledgeEntry, options: CardGenOptions = {}): void {
   const subjectId = entry.subjectId;
   const subject = app.catalog.find((s) => s.id === subjectId);
   try {
@@ -161,9 +169,9 @@ function makeCardsFromSheet(app: App, entry: KnowledgeEntry): void {
     const existingFronts = new Set(
       activeCards(app.ws).filter((c) => c.deck_id === deck!.id).map((c) => c.front.trim().toLowerCase()),
     );
-    const cards = cardsFromEntry(entry, existingFronts);
+    const cards = cardsFromEntry(entry, existingFronts, options);
     if (cards.length === 0) {
-      app.toast('All the cards from this organiser are already in your deck.', 'info');
+      app.toast('No new cards to add from the ticked parts — they are already in your deck.', 'info');
       return;
     }
     const tags = [subjectId, 'organiser', entry.id, slugify(entry.topic)].filter((t, i, arr) => t && arr.indexOf(t) === i).slice(0, 4);
@@ -260,6 +268,7 @@ export function handleKoAction(app: App, action: string, target: HTMLElement): b
     k.sheetId = null;
     k.sheetEdit = null;
     k.sheetAi = blankAi();
+    k.sheetCards = false;
     app.render();
     scrollTop();
     return true;
@@ -273,6 +282,7 @@ export function handleKoAction(app: App, action: string, target: HTMLElement): b
     if (!entry) return true;
     k.sheetEdit = draftFromEntry(entry);
     k.sheetAi = blankAi();
+    k.sheetCards = false;
     if (!k.sheetId) k.sheetId = entry.id;
     app.render();
     scrollTop();
@@ -308,7 +318,15 @@ export function handleKoAction(app: App, action: string, target: HTMLElement): b
   }
   if (action === 'ko-cards') {
     const entry = effectiveEntry(id || k.sheetId || '');
-    if (entry) makeCardsFromSheet(app, entry);
+    if (entry) {
+      k.sheetCards = !k.sheetCards;
+      app.render();
+    }
+    return true;
+  }
+  if (action === 'ko-cards-close') {
+    k.sheetCards = false;
+    app.render();
     return true;
   }
   if (action === 'ko-ai-cards') {
@@ -337,10 +355,6 @@ export function handleKoAction(app: App, action: string, target: HTMLElement): b
     const entry = effectiveEntry(id || k.sheetId || '');
     const kind = ds.kind === 'plan' ? 'plan' : 'explain';
     if (!entry) return true;
-    if (ds.kind === 'quiz') {
-      quizInTutor(app, entry);
-      return true;
-    }
     void runKoAi(app, entry, kind);
     return true;
   }
@@ -429,6 +443,21 @@ export async function handleKoForm(app: App, form: HTMLFormElement): Promise<boo
     k.sheetEdit = null;
     app.render();
     app.toast('Sheet saved. Your changes are on this device only.', 'success');
+    return true;
+  }
+
+  if (kind === 'ko-cards-add') {
+    const entry = effectiveEntry(form.dataset.id || k.sheetId || '');
+    if (!entry) return true;
+    const data = new FormData(form);
+    const sections: number[] = [];
+    sheetSections(entry).forEach((_, i) => {
+      if (data.get(`sec_${i}`)) sections.push(i);
+    });
+    const options: CardGenOptions = { sections, terms: Boolean(data.get('terms')), formulas: Boolean(data.get('formulas')) };
+    k.sheetCards = false;
+    app.render();
+    makeCardsFromSheet(app, entry, options);
     return true;
   }
 
