@@ -1530,11 +1530,125 @@ async fn latest_android_build(state: &AppState) -> Option<AndroidBuild> {
     newer_android(local, remote)
 }
 
+/// Windows installers score lower (better) than portable builds.
+fn windows_installer_rank(name: &str) -> u8 {
+    let lower = name.to_lowercase();
+    if lower.ends_with(".msi") || lower.contains("setup") || lower.contains("installer") {
+        0
+    } else if lower.contains("portable") {
+        2
+    } else {
+        1
+    }
+}
+
+/// Pick the best Windows build: installer first, then the highest version, then the newest file.
+fn pick_windows_build(candidates: Vec<AndroidBuild>) -> Option<AndroidBuild> {
+    let mut best: Option<AndroidBuild> = None;
+    for candidate in candidates {
+        let replace = match &best {
+            None => true,
+            Some(b) => {
+                let c_rank = windows_installer_rank(&candidate.file);
+                let b_rank = windows_installer_rank(&b.file);
+                c_rank < b_rank
+                    || (c_rank == b_rank
+                        && (version_is_newer(&candidate.version, &b.version)
+                            || (candidate.version == b.version && candidate.updated > b.updated)))
+            }
+        };
+        if replace {
+            best = Some(candidate);
+        }
+    }
+    best
+}
+
+/// Newest Windows installer copied into the downloads folder.
+fn local_windows_build(state: &AppState) -> Option<AndroidBuild> {
+    let mut candidates: Vec<AndroidBuild> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&state.downloads_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_lowercase();
+            if name.starts_with('.') || !(lower.ends_with(".exe") || lower.ends_with(".msi")) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            candidates.push(AndroidBuild {
+                version: filename_version(&name).unwrap_or_else(|| "0.0.0".to_string()),
+                url: format!("/downloads/{}", name.replace(' ', "%20")),
+                file: name,
+                size: meta.len(),
+                updated: file_updated_ms(&meta),
+                sha256: file_sha256(&entry.path()),
+            });
+        }
+    }
+    pick_windows_build(candidates)
+}
+
+/// The Windows installer attached to the latest GitHub release, served through this server.
+async fn github_windows_build(state: &AppState) -> Option<AndroidBuild> {
+    if state.github_repo.is_empty() {
+        return None;
+    }
+    let release = github_latest_release(state).await?;
+    let version = release
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim_start_matches('v')
+        .to_string();
+    if version.is_empty() {
+        return None;
+    }
+    let updated = release.get("published_at").and_then(|v| v.as_str()).map(parse_time_ms).unwrap_or(0);
+    let assets = release.get("assets").and_then(|v| v.as_array())?;
+    let mut candidates: Vec<AndroidBuild> = Vec::new();
+    for asset in assets {
+        let Some(name) = asset.get("name").and_then(|v| v.as_str()) else { continue };
+        let lower = name.to_lowercase();
+        if !(lower.ends_with(".exe") || lower.ends_with(".msi")) || name.ends_with(".sig") {
+            continue;
+        }
+        let sha256 = asset
+            .get("digest")
+            .and_then(|v| v.as_str())
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .unwrap_or("")
+            .to_string();
+        candidates.push(AndroidBuild {
+            version: version.clone(),
+            url: format!("/downloads/github/{}", name.replace(' ', "%20")),
+            file: name.to_string(),
+            size: asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
+            updated,
+            sha256,
+        });
+    }
+    pick_windows_build(candidates)
+}
+
+/// Newest Windows build for the in-app updater: local installer or latest GitHub release.
+async fn latest_windows_build(state: &AppState) -> Option<AndroidBuild> {
+    let local = local_windows_build(state);
+    let remote = github_windows_build(state).await;
+    newer_android(local, remote)
+}
+
 /// `GET /api/app/update?platform=android&version=0.1.9`: newest app build for the in-app updater.
 pub async fn app_update(Query(params): Query<HashMap<String, String>>, State(state): State<AppState>) -> Json<Value> {
     let platform = params.get("platform").map(|p| p.to_lowercase()).unwrap_or_else(|| "android".to_string());
     let current = params.get("version").cloned().unwrap_or_default();
-    let build = if platform == "android" { latest_android_build(&state).await } else { None };
+    let build = match platform.as_str() {
+        "android" => latest_android_build(&state).await,
+        "windows" => latest_windows_build(&state).await,
+        _ => None,
+    };
     if let Some(build) = build {
         let available = current.trim().is_empty() || version_is_newer(&build.version, &current);
         Json(json!({

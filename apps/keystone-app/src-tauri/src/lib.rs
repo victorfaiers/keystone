@@ -55,7 +55,8 @@ fn load_desktop_ai_config() -> AiConfig {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn start_local_api(data_dir: PathBuf) -> Result<u16, String> {
     let ai = load_desktop_ai_config();
-    let state = AppState::new(data_dir, PathBuf::new(), ai);
+    // Lets the desktop app's in-process API report the newest Windows build for the in-app updater.
+    let state = AppState::new(data_dir, PathBuf::new(), ai).with_github_repo("victorfaiers/keystone");
     let router = api_router(state);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Could not bind local API port: {e}"))?;
     let port = listener.local_addr().map_err(|e| format!("Could not read local API port: {e}"))?.port();
@@ -217,7 +218,61 @@ async fn install_android_update(app: tauri::AppHandle, url: String) -> Result<()
     #[cfg(not(target_os = "android"))]
     {
         let _ = (app, url);
-        Err("App updates install only in the Android app.".to_string())
+        Err("App updates install only in the Windows and Android apps.".to_string())
+    }
+}
+
+/// Windows in-app updater: download the newest installer from GitHub or the Keystone
+/// server, open it once Keystone has closed, and quit so the installer can replace the app.
+#[tauri::command]
+async fn install_windows_update(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let trimmed = url.trim().to_string();
+        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+            return Err("The update link is not valid.".to_string());
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            let dir = std::env::temp_dir().join("keystone-update");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("Could not prepare the update folder: {e}"))?;
+            let exe = dir.join("Keystone-update-setup.exe");
+            let _ = std::fs::remove_file(&exe);
+            let quote = |s: &str| s.replace('\'', "''");
+            let exe_text = quote(&exe.display().to_string());
+            let download = format!(
+                "$ProgressPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing",
+                quote(&trimmed),
+                exe_text,
+            );
+            let out = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &download])
+                .output()
+                .map_err(|e| format!("Could not start the update download: {e}"))?;
+            let small = std::fs::metadata(&exe).map(|m| m.len() < 500_000).unwrap_or(true);
+            if !out.status.success() || small {
+                let detail = String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect::<String>();
+                return Err(if detail.is_empty() {
+                    "Could not download the update.".to_string()
+                } else {
+                    format!("Could not download the update: {detail}")
+                });
+            }
+            // Run the installer from a short helper after Keystone has closed.
+            let run = format!("Start-Sleep -Milliseconds 1200; Start-Process -FilePath '{exe_text}'");
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &run])
+                .spawn()
+                .map_err(|e| format!("Could not open the installer: {e}"))?;
+            app.exit(0);
+            Ok(())
+        })
+        .await
+        .map_err(|e| format!("The update task failed: {e}"))?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, url);
+        Err("App updates install only in the Windows and Android apps.".to_string())
     }
 }
 
@@ -329,6 +384,7 @@ pub fn run() {
         sync_vault_folder,
         preview_vault_folder,
         install_android_update,
+        install_windows_update,
         widget_save,
         widget_launch_route,
         widget_pin,

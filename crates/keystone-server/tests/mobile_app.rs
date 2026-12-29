@@ -214,3 +214,26 @@ async fn app_update_falls_back_to_newest_versioned_apk() {
     let items = listed.body["items"].as_array().unwrap();
     assert_eq!(items[0]["kind"], "android");
 }
+
+#[tokio::test]
+async fn app_update_offers_the_newest_windows_installer() {
+    let dir = TempDir::new().unwrap();
+    let state = state_in(&dir);
+    let downloads = state.downloads_dir.clone();
+    std::fs::write(downloads.join("Keystone-0.2.0-windows-setup.exe"), b"old setup").unwrap();
+    std::fs::write(downloads.join("Keystone-0.3.0-windows-setup.exe"), b"new setup bytes").unwrap();
+    std::fs::write(downloads.join("Keystone-0.3.0-windows-portable.exe"), b"portable bytes").unwrap();
+    let app = build_router(state);
+
+    let reply = call(&app, get("/api/app/update?platform=windows&version=0.2.0")).await;
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.body["ok"], true, "{:?}", reply.body);
+    assert_eq!(reply.body["platform"], "windows");
+    assert_eq!(reply.body["latest_version"], "0.3.0");
+    assert_eq!(reply.body["available"], true);
+    assert_eq!(reply.body["file"], "Keystone-0.3.0-windows-setup.exe");
+    assert!(reply.body["url"].as_str().unwrap().contains("/downloads/Keystone-0.3.0-windows-setup.exe"));
+
+    let same = call(&app, get("/api/app/update?platform=windows&version=0.3.0")).await;
+    assert_eq!(same.body["available"], false);
+}

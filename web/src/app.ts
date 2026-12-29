@@ -1,6 +1,6 @@
 import {
   P2PClient, STORAGE, accountRestoreCloud, apiFetch, checkSignedIn, clearAccountCache, clearDeviceWorkspace, clearNativeStorage, command, ensureDailyLocalBackup, fetchServerInfo,
-  getCloudMeta, hasAuthToken, initCore, isAbortError, isAiConfigured, isGuestMode, isNewerVersion, isOnline, isWorkspaceUntouched, loadAccountCache, markWorkspaceTouched,
+  getCloudMeta, hasAuthToken, initCore, isAbortError, isAiConfigured, isAppShell, isGuestMode, isNewerVersion, isOnline, isWorkspaceUntouched, loadAccountCache, markWorkspaceTouched,
   nativeInvoke, replaceWorkspaceFromRecords, resolveServerBase, saveAccountCache, saveAuthToken, saveCloudMeta, setConnectivity, setGuestMode, stateJson, syncTransport, workspaceIdFor,
 } from './core';
 import { clearPendingRestore, loadPendingRestore } from './backup';
@@ -21,7 +21,7 @@ import {
   syncNativeVault, vaultResultMessage,
 } from './vault';
 import {
-  handleAction, handleChange, handleForm, handleInput, handleKeydown, maybeAutoCheckAppUpdate, sendTutorMessage,
+  checkAppUpdate, handleAction, handleChange, handleForm, handleInput, handleKeydown, maybeAutoCheckAppUpdate, sendTutorMessage,
 } from './actions';
 import { renderAppUpdateModal } from './views/update';
 import { renderHome } from './views/home';
@@ -267,8 +267,8 @@ export class App {
       } else {
         window.setTimeout(() => void this.autoVaultSync('boot'), 700);
       }
-      // Android app: check for a newer build in the background and offer it once per version.
-      if (isMobileShell()) window.setTimeout(() => void maybeAutoCheckAppUpdate(this), 1400);
+      // Installed app (Windows or Android): check for a newer build in the background and offer it.
+      if (isAppShell()) window.setTimeout(() => void maybeAutoCheckAppUpdate(this), 1400);
     }
     // Server health and the signed-in account load together in the background.
     const [serverInfo] = await Promise.all([
@@ -279,12 +279,17 @@ export class App {
       this.serverInfo = serverInfo;
       if (serverInfo.version !== this.version) {
         const serverNewer = isNewerVersion(serverInfo.version, this.version);
-        this.toast(
-          serverNewer
-            ? `A newer Keystone is on the server (v${serverInfo.version}). This app is v${this.version}. Reload the page to get the update.`
-            : `This app is v${this.version} but the server is v${serverInfo.version}. Reload the page after the server updates to get the matching version.`,
-          'info',
-        );
+        if (isAppShell()) {
+          // Installed app: offer the in-app popup that installs the new build, never a page refresh.
+          if (serverNewer) void checkAppUpdate(this);
+        } else {
+          this.toast(
+            serverNewer
+              ? `A newer Keystone is on the server (v${serverInfo.version}). This app is v${this.version}. Reload the page to get the update.`
+              : `This app is v${this.version} but the server is v${serverInfo.version}. Reload the page after the server updates to get the matching version.`,
+            'info',
+          );
+        }
       }
       if (this.ui.modal === 'settings' || this.ui.route === 'tutor') {
         if (!this.isTyping()) this.render();
@@ -323,9 +328,11 @@ export class App {
       void this.autoVaultSync('focus');
       const meta = getCloudMeta();
       if (meta.connected && meta.code && isOnline() && !this.cloudSyncing) void this.syncCloud(false);
-      if (isMobileShell()) void maybeAutoCheckAppUpdate(this);
+      if (isAppShell()) void maybeAutoCheckAppUpdate(this);
     });
   }
+
+
 
   /** Consume `?open=vault`, which asks the Obsidian panel to open once (used by “Open in a new tab”). */
   private takeVaultQueryFlag(): boolean {
@@ -1423,7 +1430,7 @@ export class App {
     if (online) {
       this.clearCloudRetry();
       this.cloudRetryDelay = 4000;
-      if (isMobileShell()) void maybeAutoCheckAppUpdate(this);
+      if (isAppShell()) void maybeAutoCheckAppUpdate(this);
       this.serverInfo = (await fetchServerInfo()) ?? this.serverInfo;
       // Validate the saved session first. The app may have opened offline (so the account was
       // restored from the local cache), or the server session may have ended while away.

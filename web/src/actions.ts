@@ -2,7 +2,7 @@ import type { App } from './app';
 import {
   P2PClient, STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, clearDeviceWorkspace, clearNativeStorage,
   command, createLocalBackup, defaultMobileServer, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
-  getCloudMeta, installAndroidUpdate, isAiConfigured, isNewerVersion, isOnline, nativeInvoke, setGuestMode, startServerUpdate,
+  getCloudMeta, installNativeUpdate, isAiConfigured, isAppShell, isNewerVersion, isOnline, nativeInvoke, setGuestMode, startServerUpdate,
   isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards, replaceEngineFromJson, replaceWorkspaceFromRecords,
   restoreLocalBackup, saveAccountCache, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
 } from './core';
@@ -2365,7 +2365,8 @@ const UPDATE_CHECKED_KEY = 'keystone.update.checkedAt';
 
 /** Ask the Keystone server (or GitHub) for a newer Android build and offer it. */
 export async function checkAppUpdate(app: App, options: { manual?: boolean } = {}): Promise<void> {
-  if (!isMobileShell()) return;
+  if (!isAppShell()) return;
+  if (app.ui.appUpdate.checking || app.ui.appUpdate.installing) return;
   app.ui.appUpdate.checking = true;
   app.ui.appUpdate.error = '';
   if (options.manual) {
@@ -2424,7 +2425,7 @@ export async function checkAppUpdate(app: App, options: { manual?: boolean } = {
 
 /** Background check when the app starts or returns to the foreground (at most every 30 minutes). */
 export async function maybeAutoCheckAppUpdate(app: App): Promise<void> {
-  if (!isMobileShell() || !isOnline()) return;
+  if (!isAppShell() || !isOnline()) return;
   if (!app.ui || !app.ws.profile || app.ui.onboarding || app.ui.authGate) return;
   if (app.ui.appUpdate.checking || app.ui.appUpdate.installing) return;
   let last = 0;
@@ -2446,10 +2447,12 @@ async function installAppUpdate(app: App): Promise<void> {
   upd.message = 'Downloading the new Keystone app…';
   app.render();
   try {
-    if (!isMobileShell()) throw new Error('Open the Android app to install an update.');
-    await installAndroidUpdate(upd.url);
+    if (!isAppShell()) throw new Error('Open the Keystone app to install an update.');
+    await installNativeUpdate(upd.url);
     upd.installing = false;
-    upd.message = 'The Android installer opened. Tap Install to finish.';
+    upd.message = isMobileShell()
+      ? 'The Android installer opened. Tap Install to finish.'
+      : 'The Keystone installer is opening. Keystone closes while it updates.';
     app.render();
   } catch (error) {
     upd.installing = false;
@@ -2464,14 +2467,14 @@ async function checkUpdates(app: App): Promise<void> {
   app.render();
   const info = await fetchServerInfo();
   app.serverInfo = info;
-  if (isMobileShell()) {
+  if (isAppShell()) {
     await checkAppUpdate(app, { manual: true });
     const upd = app.ui.appUpdate;
     if (upd.available) {
       app.ui.updateCheck = {
         loading: false,
         ok: true,
-        message: `A new Android app is ready: v${upd.latestVersion} (you have v${app.version}). Press Update app to install it.`,
+        message: `A new Keystone app is ready: v${upd.latestVersion} (you have v${app.version}). Press Update app to install it.`,
       };
     } else if (upd.error) {
       app.ui.updateCheck = { loading: false, ok: false, message: upd.error };

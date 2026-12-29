@@ -266,6 +266,7 @@ function dataPanel(app: App): string {
   const server = app.serverInfo;
   const check = app.ui.updateCheck;
   const mobile = isMobileShell();
+  const appShell = isTauri();
   const upd = app.ui.appUpdate;
   const busy = check.loading || upd.checking;
   const online = isOnline();
@@ -273,7 +274,7 @@ function dataPanel(app: App): string {
   const shell = isTauri() ? 'This app' : 'This browser copy';
   const admin = app.ui.serverAdmin;
   const accountIsAdmin = Boolean(app.ui.account?.is_admin);
-  const updatesText = mobile
+  const updatesText = appShell
     ? upd.available
       ? `Version ${upd.latestVersion} is ready. Press Update app to install it. Your work stays on this device.`
       : `Keystone checks for a newer app when it starts and when you return to it. You have v${app.version}.`
@@ -283,8 +284,8 @@ function dataPanel(app: App): string {
   const adminEmail = app.ui.account?.user?.email || '';
   const adminSummary = serverAdminSummary(app);
   const adminLog = admin.status?.log_tail || '';
-  const updatesError = mobile ? upd.error || (check.ok === false ? check.message : '') : '';
-  const updatesOk = mobile ? (upd.available ? '' : upd.message && !upd.error ? upd.message : '') : '';
+  const updatesError = appShell ? upd.error || (check.ok === false ? check.message : '') : '';
+  const updatesOk = appShell ? (upd.available ? '' : upd.message && !upd.error ? upd.message : '') : '';
   return `<div class="settings-section">
     <div class="settings-intro">
       <h3>${icon('database')} Data &amp; updates</h3>
@@ -299,16 +300,16 @@ function dataPanel(app: App): string {
       ${accountIsAdmin ? `<div class="version-card"><span class="version-label">Keystone server</span><strong>${server ? `v${esc(server.version)}` : 'Not reachable'}</strong><small>${server ? `Healthy · ${server.ai_configured ? `AI ready (${esc(server.ai_provider || 'AI')})` : 'AI not set up'} · ${esc(server.sync)}` : online ? 'Served as static files, or the server is offline.' : 'Offline — syncing resumes when you reconnect.'}</small></div>` : ''}
       <div class="version-card"><span class="version-label">Your workspace</span><strong>${plural(app.ws.cards.filter((c) => !c.deleted).length, 'card')}</strong><small>${plural(app.ws.notes.filter((n) => !n.deleted).length, 'note')} · ${plural(app.ws.tasks.filter((t) => !t.deleted).length, 'task')}</small></div>
     </div>
-    ${accountIsAdmin || mobile ? `<div class="update-row">
+    ${accountIsAdmin || appShell ? `<div class="update-row">
       <div><strong>${icon('refresh-cw')} Updates</strong><span>${updatesText}</span></div>
       <div class="head-actions" style="width:auto">
-        ${mobile && upd.available ? `<button type="button" class="btn btn-primary btn-sm" data-action="app-update-install" ${upd.installing ? 'disabled' : ''}>${icon(upd.installing ? 'loader-circle' : 'download', upd.installing ? 'spin' : '')} ${upd.installing ? 'Downloading…' : 'Update app'}</button>` : ''}
+        ${appShell && upd.available ? `<button type="button" class="btn btn-primary btn-sm" data-action="app-update-install" ${upd.installing ? 'disabled' : ''}>${icon(upd.installing ? 'loader-circle' : 'download', upd.installing ? 'spin' : '')} ${upd.installing ? 'Downloading…' : 'Update app'}</button>` : ''}
         <button type="button" class="btn btn-secondary btn-sm" data-action="check-updates" ${busy ? 'disabled' : ''}>${icon(busy ? 'loader-circle' : 'refresh-cw', busy ? 'spin' : '')} ${busy ? 'Checking…' : 'Check now'}</button>
       </div>
     </div>` : ''}
-    ${mobile && updatesError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(updatesError)}</span></div>` : ''}
-    ${mobile && updatesOk ? `<div class="ai-test-result is-ok">${icon('circle-check')} <span>${esc(updatesOk)}</span></div>` : ''}
-    ${accountIsAdmin && check.message && !mobile ? `<div class="ai-test-result ${check.ok === true ? 'is-ok' : check.ok === false ? 'is-error' : ''}">${icon(check.ok === true ? 'circle-check' : check.ok === false ? 'circle-alert' : 'info')} <span>${esc(check.message)}</span></div>` : ''}
+    ${appShell && updatesError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(updatesError)}</span></div>` : ''}
+    ${appShell && updatesOk ? `<div class="ai-test-result is-ok">${icon('circle-check')} <span>${esc(updatesOk)}</span></div>` : ''}
+    ${accountIsAdmin && check.message && !appShell ? `<div class="ai-test-result ${check.ok === true ? 'is-ok' : check.ok === false ? 'is-error' : ''}">${icon(check.ok === true ? 'circle-check' : check.ok === false ? 'circle-alert' : 'info')} <span>${esc(check.message)}</span></div>` : ''}
     <div class="data-grid">
       <div class="data-card">
         <span class="data-icon">${icon('download')}</span>

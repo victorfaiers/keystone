@@ -745,6 +745,11 @@ export function isMobileShell(): boolean {
   return '__TAURI_INTERNALS__' in window && typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
 }
 
+/** True inside the installed Keystone app shell (Windows or Android), not a browser tab. */
+export function isAppShell(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
 /** Base URL of the local API server bundled into the desktop app (empty in a browser). */
 export function localApiBase(): string {
   if (typeof window === 'undefined') return '';
@@ -860,15 +865,16 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
   }
 }
 
-/** Ask the Keystone server for the newest Android build, with GitHub as a fallback. */
+/** Ask the Keystone server for the newest app build (Android APK or Windows installer), with GitHub as a fallback. */
 export async function fetchAppUpdate(version: string): Promise<AppUpdateInfo> {
   if (!isOnline()) throw new Error('You are offline. Keystone will check for app updates when you reconnect.');
+  const platform = isMobileShell() ? 'android' : 'windows';
   const base = apiBase();
   let serverError = '';
   if (base || typeof window === 'undefined' || !/tauri\.localhost$/i.test(window.location.hostname)) {
     try {
       const response = await fetchWithTimeout(
-        `${base}/api/app/update?platform=android&version=${encodeURIComponent(version)}`,
+        `${base}/api/app/update?platform=${platform}&version=${encodeURIComponent(version)}`,
         { cache: 'no-store' },
         8000,
       );
@@ -878,7 +884,7 @@ export async function fetchAppUpdate(version: string): Promise<AppUpdateInfo> {
           const url = data.url.startsWith('http') ? data.url : `${base}${data.url}`;
           return {
             ok: true,
-            platform: data.platform || 'android',
+            platform: data.platform || platform,
             latest_version: data.latest_version,
             current_version: data.current_version || version,
             available: Boolean(data.available && isNewerVersion(data.latest_version, version)),
@@ -913,12 +919,21 @@ export async function fetchAppUpdate(version: string): Promise<AppUpdateInfo> {
         assets?: { name?: string; browser_download_url?: string; size?: number }[];
       };
       const latest = String(release.tag_name || '').trim().replace(/^v/i, '');
-      const asset = (release.assets || []).find((a) => /\.apk$/i.test(String(a.name || '')) && /keystone/i.test(String(a.name || '')));
+      const assets = release.assets || [];
+      const isWindows = platform === 'windows';
+      const matches = assets.filter((a) => {
+        const name = String(a.name || '');
+        if (!/keystone/i.test(name)) return false;
+        return isWindows ? /\.(exe|msi)$/i.test(name) : /\.apk$/i.test(name);
+      });
+      const asset = isWindows
+        ? matches.find((a) => /(setup|installer)\.exe$|\.msi$/i.test(String(a.name || ''))) || matches.find((a) => !/portable/i.test(String(a.name || ''))) || matches[0]
+        : matches[0];
       if (latest && asset?.browser_download_url) {
         const parsed = Date.parse(String(release.published_at || ''));
         return {
           ok: true,
-          platform: 'android',
+          platform,
           latest_version: latest,
           current_version: version,
           available: isNewerVersion(latest, version),
@@ -933,15 +948,15 @@ export async function fetchAppUpdate(version: string): Promise<AppUpdateInfo> {
   } catch {
     /* GitHub not reachable: keep the server message below */
   }
-  throw new Error(serverError || 'No Android app build is available yet.');
+  throw new Error(serverError || 'No app build is available yet.');
 }
 
-/** Open the Android installer for an APK URL (the shell downloads and verifies the file first). */
-export async function installAndroidUpdate(url: string): Promise<void> {
+/** Open the native installer for the update URL (Android APK or Windows setup). */
+export async function installNativeUpdate(url: string): Promise<void> {
   if (!url) throw new Error('No update link is available. Check for an update again.');
-  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) throw new Error('Updates install only in the Android app.');
+  if (!isAppShell()) throw new Error('Updates install only in the Keystone app.');
   const core = await import('@tauri-apps/api/core');
-  await core.invoke('install_android_update', { url });
+  await core.invoke(isMobileShell() ? 'install_android_update' : 'install_windows_update', { url });
 }
 
 // ----------------------------- cloud sync -----------------------------
