@@ -27,6 +27,18 @@ export function activeDecks(ws: Workspace): Deck[] {
   return ws.decks.filter((d) => !d.deleted).sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
 }
 
+/** True for Keystone's built-in subject decks, as opposed to decks the student made. */
+export function isBuiltInDeck(ws: Workspace, deck: Deck): boolean {
+  if (deck.title.trim().endsWith('· Starter deck')) return true;
+  if (deck.description.trim().startsWith('Built-in starter cards')) return true;
+  return activeCards(ws).some((c) => c.deck_id === deck.id && c.tags.includes('starter'));
+}
+
+/** True for a ready-made Keystone card. Cards the student writes are their own. */
+export function isBuiltInCard(card: Card): boolean {
+  return card.tags.includes('starter');
+}
+
 export function activeNotes(ws: Workspace): Note[] {
   return ws.notes.filter((n) => !n.deleted).sort((a, b) => b.updated_at - a.updated_at || a.id.localeCompare(b.id));
 }

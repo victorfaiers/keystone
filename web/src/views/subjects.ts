@@ -20,7 +20,7 @@ function subjectCard(app: App, id: string, openTasks: number): string {
       <span class="sdc-icon">${icon(s.icon)}</span>
       <div class="sdc-title">
         <h2>${esc(s.name)}</h2>
-        <p>${cnat ? 'Cambridge National' : 'GCSE'}${tier ? ` · ${tier}` : ''}${s.spec ? ` · ${esc(s.spec)}` : ''}</p>
+        <p>${cnat ? 'Cambridge National' : 'GCSE'}${tier ? ` · ${tier}` : ''}</p>
       </div>
     </div>
     <div class="sdc-stats">
@@ -47,7 +47,7 @@ function exploreCard(app: App, s: Subject, selectedIds: string[], optionCount: n
       <span class="badge badge-soft">${s.qualification === 'Cambridge National' ? 'Cambridge National' : 'GCSE'}${s.is_core ? ' · Core' : ''}</span>
     </div>
     <h3>${esc(s.name)}</h3>
-    <p class="explore-spec">${esc(s.spec)}</p>
+    <p class="explore-spec">${esc(s.is_core ? 'Core subject' : s.category)}</p>
     <div class="explore-foot">
       <button type="button" class="btn btn-ghost btn-xs" data-action="open-subject-modal" data-id="${esc(s.id)}">Details</button>
       ${!isOption

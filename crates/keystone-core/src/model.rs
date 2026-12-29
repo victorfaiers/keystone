@@ -949,6 +949,27 @@ impl Workspace {
         Ok(())
     }
 
+    /// Change the name shown on the dashboard and profile.
+    pub fn set_profile_name(&mut self, name: &str, now_ms: u64) -> Result<Profile, String> {
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Err("Enter your name.".into());
+        }
+        if clean.chars().count() > 60 {
+            return Err("Keep your name to 60 characters or fewer.".into());
+        }
+        let rev = self.tick(now_ms);
+        let profile = self.profile.as_mut().ok_or("Set up your profile first.")?;
+        profile.name = clean.to_string();
+        profile.rev = rev;
+        Ok(profile.clone())
+    }
+
+    /// Top up starter decks with any built-in cards and material added in newer versions.
+    pub fn refresh_study_material(&mut self, now_ms: u64) {
+        self.ensure_subject_material(now_ms);
+    }
+
     /// Save exam-board preferences and English set texts on the profile.
     pub fn set_profile_prefs(&mut self, boards: BTreeMap<String, String>, set_texts: Vec<String>, now_ms: u64) -> Result<Profile, String> {
         let rev = self.tick(now_ms);

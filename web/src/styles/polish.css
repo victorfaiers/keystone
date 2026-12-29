@@ -1844,7 +1844,7 @@ html[data-theme='contrast'] .pq-list-stat { color: var(--ink-soft); }
 .music-head h2 { margin: 2px 0 0; font-family: var(--font-display, inherit); font-size: 1.18rem; letter-spacing: -0.01em; }
 .music-head .eyebrow { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 .music-status { font-size: 0.78rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: var(--paper-2, #eef1f5); color: var(--muted, #5b6675); border: 1px solid var(--line, #d9dee6); white-space: nowrap; }
-.music-status.is-on { background: rgba(39, 134, 101, 0.12); color: #1d6b52; border-color: rgba(39, 134, 101, 0.3); }
+.music-status.is-on { background: rgba(39, 134, 101, 0.12); color: var(--green); border-color: rgba(39, 134, 101, 0.3); }
 html[data-theme="dark"] .music-status.is-on, html[data-theme="contrast"] .music-status.is-on { background: rgba(110, 231, 183, 0.14); color: #a7f3d0; border-color: rgba(110, 231, 183, 0.35); }
 .music-controls { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
 .music-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.74rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted, #5b6675); min-width: 190px; }
@@ -1862,7 +1862,7 @@ html[data-theme="dark"] .music-status.is-on, html[data-theme="contrast"] .music-
 .music-spotify-row .input { flex: 1 1 240px; min-width: 0; }
 .music-panel .field-help { margin: 0; display: flex; gap: 6px; align-items: flex-start; font-size: 0.8rem; color: var(--muted, #5b6675); }
 .music-panel .field-help svg { width: 14px; height: 14px; flex: none; margin-top: 2px; }
-.music-panel .form-error { margin: 0; display: flex; gap: 6px; align-items: center; font-size: 0.82rem; color: #b42318; }
+.music-panel .form-error { margin: 0; display: flex; gap: 6px; align-items: center; font-size: 0.82rem; color: var(--red); }
 .music-panel .form-error svg { width: 15px; height: 15px; flex: none; }
 .music-panel a.btn { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
 
@@ -1879,7 +1879,7 @@ html[data-theme="dark"] .music-status.is-on, html[data-theme="contrast"] .music-
 
 /* Timetable export card */
 .cal-export { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 18px 22px; }
-.cal-export-icon { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; background: rgba(39, 134, 101, 0.12); color: #1d6b52; flex: none; }
+.cal-export-icon { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; background: rgba(39, 134, 101, 0.12); color: var(--green); flex: none; }
 html[data-theme="dark"] .cal-export-icon, html[data-theme="contrast"] .cal-export-icon { background: rgba(110, 231, 183, 0.14); color: #a7f3d0; }
 .cal-export-copy { flex: 1 1 320px; min-width: 0; }
 .cal-export-copy h2 { margin: 2px 0 4px; font-size: 1.08rem; }

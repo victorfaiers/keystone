@@ -12,7 +12,8 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SESSION_DAYS: i64 = 60;
+// Sessions last a year so a student who studies offline for months stays signed in.
+const SESSION_DAYS: i64 = 365;
 
 /// Days a deleted account can be restored by signing in again (or from the admin panel).
 pub const DELETE_GRACE_DAYS: i64 = 3;

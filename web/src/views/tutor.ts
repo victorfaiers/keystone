@@ -109,7 +109,6 @@ export function renderTutor(app: App): string {
           <div class="chat-head-left">
             <span class="chat-status-dot ${ready ? 'is-online' : ''}"></span>
             <span>${!online ? 'AI paused while offline' : activeSubject ? `Tutoring ${esc(activeSubject.name)}` : 'General study tutor'}</span>
-            ${activeSubject ? `<span class="badge badge-soft">${esc(activeSubject.spec.split('·')[0].trim())}</span>` : ''}
           </div>
           <button type="button" class="link-btn small" data-action="tutor-clear" ${chatEmpty ? 'disabled' : ''}>${icon('trash-2')} Clear chat</button>
         </div>

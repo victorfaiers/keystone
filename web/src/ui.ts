@@ -2,6 +2,17 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 
 /** HTML-escape any value for safe insertion into a template string. */
+/** Remove exam specification codes (for example 8463, 1HI0, J836) from a student-facing label. */
+export function cleanExamBoard(text: string): string {
+  return text
+    .replace(/\s*\(9[–-]1\)/g, '')
+    .replace(/\b(?:J\d{3}|C\d{3}[A-Z]{2}|1[A-Z]{2}\d|[89]\d{3})(?:\/\d)?\b/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+·\s*·\s*/g, ' · ')
+    .replace(/^[\s·,-]+|[\s·,-]+$/g, '')
+    .trim();
+}
+
 export function esc(value: unknown): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')

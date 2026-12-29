@@ -47,8 +47,17 @@ function profilePanel(app: App): string {
           <span>${icon('feather')} English Lit ${p.english_lit ? 'included' : 'not taken'}</span>
         </div>
       </div>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="edit-subjects">${icon('sliders-horizontal')} Edit subjects &amp; tiers</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="edit-subjects">${icon('sliders-horizontal')} Edit profile</button>
     </div>
+    <form class="settings-block profile-name-form" data-form="profile-name">
+      <div class="settings-block-head"><h3>Your name</h3><span>Shown on your dashboard and profile</span></div>
+      <div class="daily-goal-row">
+        <input class="input" type="text" name="name" maxlength="60" value="${esc(p.name)}" autocomplete="given-name" aria-label="Your name" required />
+        <button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save name</button>
+      </div>
+      <p class="form-error" id="profile-name-error" role="alert" hidden></p>
+      <p class="field-help">${icon('info')} <span>Change your year group, exam date, subjects or tiers with <strong>Edit profile</strong>.</span></p>
+    </form>
     <div class="settings-block">
       <div class="settings-block-head"><h3>Appearance</h3><span>Synced with your account</span></div>
       <div class="theme-picker" role="group" aria-label="Theme">
@@ -91,7 +100,7 @@ function profilePanel(app: App): string {
       <div class="profile-subjects">
         ${ids.map((id) => {
           const s = subjectInfo(app.catalog, id);
-          return `<button type="button" class="profile-subject" data-action="open-subject-modal" data-id="${esc(id)}" title="${esc(s.name)}" style="--subj:${s.color};--subj-tint:${tint(s.color, 0.12)}"><span class="ps-icon">${icon(s.icon)}</span><span><strong>${esc(s.name)}</strong><small>${esc(s.spec.split('·')[0].trim())}</small></span></button>`;
+          return `<button type="button" class="profile-subject" data-action="open-subject-modal" data-id="${esc(id)}" title="${esc(s.name)}" style="--subj:${s.color};--subj-tint:${tint(s.color, 0.12)}"><span class="ps-icon">${icon(s.icon)}</span><span><strong>${esc(s.name)}</strong><small>${esc(s.qualification || 'GCSE')}</small></span></button>`;
         }).join('')}
       </div>
     </div>
@@ -106,7 +115,7 @@ function profilePanel(app: App): string {
     </form>
     <form class="settings-block prefs-form" data-form="profile-prefs">
       <div class="settings-block-head"><h3>Exam boards &amp; set texts</h3><span>Used to sort resources and organisers</span></div>
-      <p class="field-help">Defaults follow Broadwater School's subject pages (for example AQA Biology, Edexcel Maths Higher, Edexcel Spanish Higher and WJEC Eduqas GCSE Art and Design). Change any board to match the one you sit.</p>
+      <p class="field-help">Boards are filled in as common defaults (for example AQA Biology, Edexcel Maths and WJEC Eduqas Art and Design). Change any board to match the one you sit.</p>
       <div class="prefs-board-grid">
         ${Array.from(new Set(ids.flatMap((id) => (id === 'combined-science' ? ['chemistry', 'biology', 'physics'] : [id])))).map((id) => {
           const s = subjectInfo(app.catalog, id);
@@ -396,7 +405,7 @@ function aboutPanel(app: App): string {
         ${shortcuts.map(([keys, desc]) => `<div class="shortcut-row"><span>${esc(desc)}</span><span class="shortcut-keys">${keys.split(' / ').map((k) => `<kbd>${esc(k)}</kbd>`).join('')}</span></div>`).join('')}
       </div>
     </div>`}
-    <p class="modal-note">${icon('heart')} <span>Made for students revising for GCSEs. Exam board specifications and codes are indicative — always check your school's options booklet and the awarding body's specification. AI answers can be wrong: verify them.</span></p>
+    <p class="modal-note">${icon('heart')} <span>Made for students revising for GCSEs. Exam boards are a guide — always check your school's options booklet and the exam board's website. AI answers can be wrong: verify them.</span></p>
   </div>`;
 }
 

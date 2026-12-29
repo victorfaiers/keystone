@@ -1,7 +1,7 @@
 import type { App } from '../app';
-import { activeCards, activeDecks, deckStats, subjectIds, subjectInfo, subjectStats, tierFor } from '../derive';
+import { activeCards, activeDecks, deckStats, isBuiltInCard, isBuiltInDeck, subjectIds, subjectInfo, tierFor } from '../derive';
 import type { Card, Deck } from '../types';
-import { clozePreview, esc, fmtDateShort, fmtRelative, icon, matchesSearch, plural, tint, truncate } from '../ui';
+import { clozePreview, esc, fmtDateShort, icon, matchesSearch, plural, tint, truncate } from '../ui';
 import { sectionTabs } from './sectionTabs';
 
 function stateChip(card: Card, now: number): string {
@@ -12,7 +12,7 @@ function stateChip(card: Card, now: number): string {
   return `<span class="state-chip state-${card.state}">${esc(label)}</span>`;
 }
 
-function deckCard(app: App, deck: Deck): string {
+function deckCard(app: App, deck: Deck, builtIn: boolean): string {
   const now = Date.now();
   const st = deckStats(app.ws, deck.id, now);
   const subj = subjectInfo(app.catalog, deck.subject_id);
@@ -21,13 +21,13 @@ function deckCard(app: App, deck: Deck): string {
   return `<article class="deck-card" style="--subj:${color};--subj-tint:${tint(color, 0.12)}">
     <div class="deck-card-top">
       <span class="deck-icon">${icon(subj.icon)}</span>
-      <div class="deck-card-actions">
+      ${builtIn ? '' : `<div class="deck-card-actions">
         <button type="button" class="icon-btn subtle" data-action="edit-deck" data-id="${esc(deck.id)}" aria-label="Edit ${esc(deck.title)}" title="Edit deck">${icon('pencil')}</button>
         <button type="button" class="icon-btn subtle danger-hover" data-action="delete-deck" data-id="${esc(deck.id)}" aria-label="Delete ${esc(deck.title)}" title="Delete deck">${icon('trash-2')}</button>
-      </div>
+      </div>`}
     </div>
     <div class="deck-card-body">
-      <h3>${esc(deck.title)}</h3>
+      <h3>${esc(builtIn ? deck.title.replace(' · Starter deck', '') : deck.title)}</h3>
       <p class="deck-subject">${esc(subj.name)}${tier ? ` · ${tier}` : ''}${subj.qualification === 'Cambridge National' ? ' · Cambridge National' : ''}</p>
     </div>
     <div class="deck-progress">
@@ -74,12 +74,18 @@ export function renderRecall(app: App): string {
   const now = Date.now();
   const decks = activeDecks(ws);
   const cards = activeCards(ws);
+  const builtInDecks = decks.filter((d) => isBuiltInDeck(ws, d));
+  const userDecks = decks.filter((d) => !isBuiltInDeck(ws, d));
+  const builtInCount = cards.filter(isBuiltInCard).length;
+  const userCardCount = cards.length - builtInCount;
   const profile = ws.profile!;
   const subjectFilter = ui.recallSubject;
+  const source = ui.recallSource;
   const query = ui.recallSearch.trim().toLowerCase();
   const deckTitles = new Map(decks.map((d) => [d.id, d.title.toLowerCase()]));
   const filtered = cards
     .filter((c) => (subjectFilter === 'all' || c.subject_id === subjectFilter))
+    .filter((c) => (source === 'builtin' ? isBuiltInCard(c) : source === 'mine' ? !isBuiltInCard(c) : true))
     .filter((c) => {
       if (!query) return true;
       const haystack = `${c.front} ${c.back} ${c.explanation} ${c.tags.join(' ')} ${deckTitles.get(c.deck_id) || ''}`;
@@ -90,6 +96,11 @@ export function renderRecall(app: App): string {
   const subjects = subjectIds(profile).map((id) => subjectInfo(catalog, id));
   const smartQueueSize = Math.max(1, Math.min(profile.daily_goal, analytics.due_now || profile.daily_goal));
   const retention = analytics.retention_30d > 0 ? `${analytics.retention_30d}%` : '—';
+  const sourceTabs: { key: typeof source; label: string }[] = [
+    { key: 'all', label: `All cards · ${cards.length}` },
+    { key: 'builtin', label: `Keystone built-in · ${builtInCount}` },
+    { key: 'mine', label: `My cards · ${userCardCount}` },
+  ];
 
   return `<div class="view recall-view">
     <header class="view-head">
@@ -129,12 +140,24 @@ export function renderRecall(app: App): string {
     <section class="section">
       <div class="section-head">
         <div>
+          <h2 class="section-title">Keystone built-in decks</h2>
+          <p class="section-sub">${plural(builtInDecks.length, 'deck')} · ${plural(builtInCount, 'ready-made card')} covering your whole curriculum</p>
+        </div>
+      </div>
+      ${builtInDecks.length === 0
+        ? `<div class="empty-state compact">${icon('book-open')}<h3>No built-in decks yet</h3><p>Built-in cards are added for every subject in your profile. Check your subjects in Settings.</p></div>`
+        : `<div class="deck-grid">${builtInDecks.map((d) => deckCard(app, d, true)).join('')}</div>`}
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div>
           <h2 class="section-title">Your decks</h2>
-          <p class="section-sub">${plural(decks.length, 'deck')} · ${plural(cards.length, 'card')} in total</p>
+          <p class="section-sub">${plural(userDecks.length, 'deck')} · ${plural(userCardCount, 'card')} you made</p>
         </div>
       </div>
       <div class="deck-grid">
-        ${decks.map((d) => deckCard(app, d)).join('')}
+        ${userDecks.map((d) => deckCard(app, d, false)).join('')}
         <button type="button" class="deck-add" data-action="new-deck">
           <span class="deck-add-icon">${icon('plus')}</span>
           <strong>New deck</strong>
@@ -163,8 +186,11 @@ export function renderRecall(app: App): string {
           <button type="button" class="btn btn-ghost btn-sm" data-action="export-tsv">${icon('file-down')} Export TSV</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="export-csv">${icon('file-down')} Export CSV</button>
         </div>
+        <div class="chip-row recall-source-filter" role="group" aria-label="Choose built-in or your own cards">
+          ${sourceTabs.map((t) => `<button type="button" class="chip ${source === t.key ? 'is-active' : ''}" data-action="recall-source" data-source="${t.key}" aria-pressed="${source === t.key}">${esc(t.label)}</button>`).join('')}
+        </div>
         ${filtered.length === 0
-          ? `<div class="empty-state compact">${icon('layers')}<h3>${cards.length === 0 ? 'No cards yet' : 'No cards match those filters'}</h3><p>${cards.length === 0 ? 'Add a card by hand or let the AI Tutor generate a starter set.' : 'Try a different search or choose another subject.'}</p><button type="button" class="btn btn-primary btn-sm" data-action="new-card">${icon('plus')} New card</button></div>`
+          ? `<div class="empty-state compact">${icon('layers')}<h3>${cards.length === 0 ? 'No cards yet' : source === 'mine' && !query && subjectFilter === 'all' ? 'You have not made your own cards yet' : 'No cards match those filters'}</h3><p>${cards.length === 0 ? 'Add a card by hand or let the AI Tutor generate a starter set.' : source === 'mine' && !query && subjectFilter === 'all' ? 'Built-in Keystone cards are above. Add your own card from a class note or a mistake.' : 'Try a different search, source or subject.'}</p><button type="button" class="btn btn-primary btn-sm" data-action="new-card">${icon('plus')} New card</button></div>`
           : `<div class="lib-list">${shown.map((c) => cardRow(app, c, now)).join('')}</div>
              ${filtered.length > shown.length ? `<div class="library-more"><button type="button" class="btn btn-ghost btn-sm" data-action="recall-load-more">Show ${Math.min(30, filtered.length - shown.length)} more cards ${icon('chevron-down')}</button><span>Showing ${shown.length} of ${filtered.length}</span></div>` : ''}`}
       </div>

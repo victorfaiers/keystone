@@ -155,6 +155,7 @@ export function renderRag(app: App): string {
   const totalRed = subjects.reduce((sum, s) => sum + countSubject(s, marks).red, 0);
   const totalAmber = subjects.reduce((sum, s) => sum + countSubject(s, marks).amber, 0);
   const rated = counts.total - counts.untested;
+  const boardLabel = current.examBoard && current.examBoard !== 'Starter sheet' ? current.examBoard : '';
 
   const subjectTabs = subjects.map((s) => {
     const c = countSubject(s, marks);
@@ -211,7 +212,7 @@ export function renderRag(app: App): string {
     if (!topicBlocks.trim()) return '';
     return `<section class="rag-paper">
       <header class="rag-paper-head">
-        <div><p class="eyebrow">${esc(current.examBoard || 'GCSE')}${current.spec ? ` · ${esc(current.spec)}` : ''}</p><h2>${esc(paper.title)}</h2></div>
+        <div><p class="eyebrow">${esc(boardLabel || 'GCSE')}</p><h2>${esc(paper.title)}</h2></div>
         <div class="rag-paper-meta">${ragStackBar(pCounts)}<span>${pCounts.green}/${pCounts.total - pCounts.untested || 0} green rated</span></div>
       </header>
       ${topicBlocks}
@@ -239,7 +240,7 @@ export function renderRag(app: App): string {
       <div class="rag-overview-copy">
         <div class="rag-overview-title">
           <h2>${esc(current.label)}</h2>
-          <span class="rag-board">${esc(current.examBoard || 'GCSE')}</span>
+          <span class="rag-board">${esc(boardLabel || 'GCSE')}</span>
         </div>
         <div class="rag-stat-row">
           <button type="button" class="rag-stat rag-stat-red ${state.filter === 'red' ? 'is-active' : ''}" data-action="rag-filter" data-filter="red" aria-pressed="${state.filter === 'red'}"><strong>${counts.red}</strong><span>Red</span><small>Revise first</small></button>

@@ -4,7 +4,7 @@ import {
   command, createLocalBackup, defaultMobileServer, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
   getCloudMeta, installAndroidUpdate, isAiConfigured, isNewerVersion, isOnline, nativeInvoke, setGuestMode, startServerUpdate,
   isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards, replaceEngineFromJson, replaceWorkspaceFromRecords,
-  restoreLocalBackup, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
+  restoreLocalBackup, saveAccountCache, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
 } from './core';
 import { buildFullBackup, clearPendingRestore, parseBackup, restoreDeviceExtras, savePendingRestore } from './backup';
 import { cardsToCsv, csvToTsv, hasUnquotedTab } from './csv';
@@ -354,6 +354,13 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         app.ui.recallLimit += 30;
         app.render();
         break;
+      case 'recall-source': {
+        const next = (target.dataset.source || 'all') as 'all' | 'builtin' | 'mine';
+        app.ui.recallSource = next === 'builtin' || next === 'mine' ? next : 'all';
+        app.ui.recallLimit = 20;
+        app.render();
+        break;
+      }
       case 'export-tsv':
         exportTsv(app);
         break;
@@ -2003,6 +2010,7 @@ async function changeCloudSync(app: App, enabled: boolean): Promise<void> {
   try {
     const res = await accountSyncSettings(enabled);
     app.ui.account = { ...account, settings: { cloud_sync: res.cloud_sync } };
+    saveAccountCache(app.ui.account);
     const meta = getCloudMeta();
     if (enabled) {
       saveCloudMeta({ ...meta, serverUrl: meta.serverUrl || '', code: account.code, connected: true, cursor: 0, lastSyncAt: null });
@@ -2319,6 +2327,24 @@ function vaultExport(app: App): void {
 // ============================================================================
 // Settings / data
 // ============================================================================
+
+async function submitProfileName(app: App, form: HTMLFormElement): Promise<void> {
+  const name = field(form, '[name="name"]').trim();
+  if (!name) {
+    showFormError('profile-name-error', 'Enter your name.');
+    return;
+  }
+  try {
+    const res = command('update_profile_name', { name });
+    app.applyState(res.state);
+    app.refreshAnalytics();
+    app.scheduleCloudSync();
+    app.toast('Your name is updated.', 'success');
+    app.render();
+  } catch (error) {
+    showFormError('profile-name-error', errMsg(error));
+  }
+}
 
 async function submitDailyGoal(app: App, form: HTMLFormElement): Promise<void> {
   const goal = Number(field(form, '[name="goal"]'));
@@ -2746,6 +2772,7 @@ export async function handleForm(app: App, form: HTMLFormElement): Promise<void>
       case 'account-auth': await submitAccountAuth(app, form); break;
       case 'p2p-start': await submitP2PStart(app, form); break;
       case 'daily-goal': await submitDailyGoal(app, form); break;
+      case 'profile-name': await submitProfileName(app, form); break;
       default:
         console.warn('Unhandled form', name);
     }

@@ -84,7 +84,7 @@ function accountTab(app: App): string {
   const cloudOn = Boolean(account.settings.cloud_sync);
   const connected = cloudOn && meta.connected && Boolean(meta.code);
   const statusTitle = !online
-    ? 'Offline — saved on this device'
+    ? (cloudOn ? 'Signed in — offline' : 'Signed in — this device only')
     : !cloudOn
       ? 'This device only — cloud sync is off'
       : status === 'syncing'
@@ -98,10 +98,10 @@ function accountTab(app: App): string {
               : 'Ready to sync';
   const statusText = !online
     ? connected
-      ? 'Changes are saved here and sync to your account automatically when you reconnect.'
+      ? 'You are still signed in. Changes are saved on this device and sync to your account automatically when you reconnect.'
       : cloudOn
-        ? 'Changes are saved here. Sign-in and sync continue when you reconnect.'
-        : 'Your work is saved on this device only.'
+        ? 'You are still signed in. Changes are saved here. Sign-in and sync continue when you reconnect.'
+        : 'You are signed in. Your work is saved on this device only.'
     : !cloudOn
       ? 'The server keeps only your login. Nothing you write is stored on it.'
       : status === 'syncing'

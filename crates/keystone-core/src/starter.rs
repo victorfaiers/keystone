@@ -46,8 +46,14 @@ fn c(front: &str, back: &str, explanation: &str, tag_list: &[&str]) -> StarterCa
     }
 }
 
-/// Curated starter cards for a subject. Subjects without a pack still get a deck.
+/// Curated starter cards for a subject. Every subject in the catalogue has a pack.
 pub fn starter_cards(subject_id: &str) -> Vec<StarterCard> {
+    let mut cards = starter_cards_base(subject_id);
+    cards.extend(extra_starter_cards(subject_id));
+    cards
+}
+
+fn starter_cards_base(subject_id: &str) -> Vec<StarterCard> {
     match subject_id {
         "mathematics" => vec![
             b("Solve 3x + 7 = 22.", "x = 5", "Subtract 7 from both sides to get 3x = 15, then divide by 3.", &["algebra"]),
@@ -64,7 +70,6 @@ pub fn starter_cards(subject_id: &str) -> Vec<StarterCard> {
             b("How do you find the nth term of 5, 9, 13, 17, …?", "4n + 1", "The common difference is 4, so it starts with 4n. For n = 1, 4n gives 4 and the term is 5, so add 1.", &["algebra"]),
             c("A 20% increase is a multiplier of {{c1::1.2}} and a 15% decrease is a multiplier of {{c2::0.85}}.", "", "Add or subtract the percentage from 100%, then divide by 100.", &["ratio-proportion"]),
             b("State Pythagoras' theorem.", "a² + b² = c², where c is the hypotenuse.", "It only works in right-angled triangles. To find a shorter side, subtract: a² = c² − b².", &["geometry"]),
-            b("How do you find the probability that an event does not happen?", "P(not A) = 1 − P(A)", "The probabilities of an event and its complement add up to 1.", &["probability"]),
             b("What does SOHCAHTOA help you find?", "Missing sides and angles in right-angled triangles: sin = opposite ÷ hypotenuse, cos = adjacent ÷ hypotenuse, tan = opposite ÷ adjacent.", "Label the sides opposite, adjacent and hypotenuse relative to the angle first.", &["geometry"]),
             b("What is the area of a circle and its circumference?", "Area = πr²; circumference = 2πr (or πd).", "Use the radius, not the diameter, in πr². The diameter is twice the radius.", &["geometry"]),
             b("Solve 5x − 3 > 12.", "x > 3", "Add 3 to both sides (5x > 15), then divide by 5. The inequality sign only flips if you multiply or divide by a negative number.", &["algebra"]),
@@ -406,24 +411,461 @@ pub fn starter_cards(subject_id: &str) -> Vec<StarterCard> {
             b("What is syncopation?", "Rhythmic emphasis on normally weak beats or off-beats.", "It is common in jazz, pop and Latin music.", &["rhythm"]),
             b("What is a leitmotif?", "A short musical idea linked to a character, place or idea, used to develop a narrative.", "Wagner made leitmotifs famous in his operas.", &["listening"]),
         ],
-        // Generic starter cards for every other GCSE and Cambridge National
-        // option subject, built from the topics in the curriculum catalogue.
-        _ => match crate::curriculum::subject(subject_id) {
-            Some(subject) => subject
-                .topics
-                .iter()
-                .take(4)
-                .map(|topic| {
-                    b(
-                        &format!("What are the key points of {} in {}?", topic, subject.short_name),
-                        &format!("Give the meaning of the main terms, one key fact and one example for {} ({}). Check the Knowledge Organiser and RAG sheet for this topic.", topic, subject.short_name),
-                        "Self-quizzing works best when you explain the idea in your own words, then check it against your organiser.",
-                        &[subject.id.as_str()],
-                    )
-                })
-                .collect(),
-            None => Vec::new(),
-        },
+        "ancient-history" => vec![
+            b("Who was Alexander the Great?", "King of Macedon (356–323 BC) who created one of the largest empires of the ancient world after conquering Persia and Egypt.", "He was tutored by Aristotle and never lost a battle.", &["alexander"]),
+            c("Alexander defeated the Persian king Darius III at the battles of Issus (333 BC) and {{c1::Gaugamela}} (331 BC).", "", "These victories ended the Persian Empire and made Alexander ruler of Asia.", &["alexander"]),
+            b("Why did Alexander's empire divide after his death?", "He died in 323 BC without a clear adult heir, so his generals (the Diadochi) fought over the territory.", "The empire split into the Hellenistic kingdoms of Macedon, Egypt and the Seleucid Empire.", &["alexander"]),
+            b("How did the Macedonian phalanx help Philip II and Alexander win battles?", "Soldiers carried long sarissa spears in a tight formation, which kept enemies at a distance and broke their lines.", "Philip II built the army and united Greece before Alexander invaded Persia.", &["greece-persia"]),
+            b("What was the main cause of the Persian Wars?", "Athenian support for the Ionian Revolt and Persian expansion into mainland Greece.", "Darius I wanted to punish Athens and control Greece.", &["greece-persia"]),
+            c("At the Battle of Marathon (490 BC), the {{c1::Athenians}} defeated the first Persian invasion.", "", "The Greeks also won at Salamis (480 BC) and Plataea (479 BC).", &["greece-persia"]),
+            b("What were the three periods of Roman government?", "The Monarchy (753–509 BC), the Republic (509–27 BC) and the Empire (27 BC onwards).", "Rome began as a kingdom, then rule passed to the Senate and people, then to emperors.", &["rome"]),
+            b("Why was the Roman Republic unstable by the 1st century BC?", "Growing inequality, rival generals with loyal armies and the Social War weakened shared rule.", "Civil wars between Marius, Sulla, Pompey and Caesar ended the Republic.", &["rome"]),
+            b("What was the significance of Augustus's reign?", "He became the first Roman emperor in 27 BC and established the Principate, keeping one-man rule while appearing to restore the Republic.", "His reign began the Pax Romana, a long period of relative peace.", &["rome"]),
+            b("How do historians evaluate an ancient source?", "Consider its author, date, purpose, audience, bias and whether other evidence supports it.", "A source can be useful as evidence of what its author believed, even if it is biased.", &["sources"]),
+            b("What was the consequence of the Roman conquest of Britain?", "Britain became part of the Roman Empire, with new towns, roads, villas and a new ruling culture.", "The Romans invaded in AD 43 under Claudius and stayed until about AD 410.", &["causes"]),
+        ],
+        "classical-civilisation" => vec![
+            b("Who were the twelve Olympian gods?", "The main Greek gods, including Zeus, Hera, Poseidon, Athena, Apollo and Artemis, believed to live on Mount Olympus.", "Each god had a sphere of power and was worshipped at temples and festivals.", &["myth"]),
+            b("What is a myth?", "A traditional story that explains the world, explores values or celebrates heroes and gods.", "Myths were passed on orally and used in art, drama and religion.", &["myth"]),
+            c("Homer's Iliad tells of the final year of the {{c1::Trojan}} War.", "", "The Odyssey tells of Odysseus's ten-year journey home from the same war.", &["homer"]),
+            b("What is the Odyssey about?", "Odysseus's long journey home to Ithaca after the Trojan War, facing monsters, storms and the anger of gods.", "It explores themes of cleverness, hospitality and homecoming.", &["homer"]),
+            b("What was a Roman domus?", "A town house for wealthy Romans with an atrium, impluvium and peristyle garden.", "Frescoes, mosaics and household shrines show the family's status and values.", &["roman-city"]),
+            b("What was the Roman forum used for?", "The public centre for markets, law courts, temples and politics.", "Oratory, elections and business all took place in the forum.", &["roman-city"]),
+            b("How was the Roman army organised?", "In legions of about 5,000 men, divided into cohorts and centuries, with strict discipline and fortified camps.", "Training, equipment and organisation made the Roman army hard to defeat.", &["warfare"]),
+            b("Why did Athens and Sparta fight in the Peloponnesian War?", "Sparta feared the growth of Athenian power and empire; the war lasted 431–404 BC and ended with Athens defeated.", "Thucydides wrote a famous history of the war.", &["warfare"]),
+            c("Roman values included virtus, pietas and {{c1::gravitas}}, shown in literature and public life.", "", "These values shaped how Romans expected citizens and leaders to behave.", &["literature"]),
+            b("What does 'hubris' mean in Greek tragedy?", "Excessive pride that leads a character to ignore warnings and suffer a downfall.", "Hubris is often followed by nemesis, the deserved punishment.", &["literature"]),
+            b("What helps historians judge the reliability of an ancient source?", "Its author and date, whether it is primary, its purpose and bias, and whether other sources agree with it.", "Herodotus and Livy wrote histories that mixed fact, legend and moral lessons.", &["sources"]),
+        ],
+        "german" => vec![
+            c("In German, the definite article for a masculine noun in the nominative case is {{c1::der}}.", "", "Feminine is die, neuter is das and plural is die.", &["grammar"]),
+            b("Translate: 'Ich habe einen Bruder und zwei Schwestern.'", "I have one brother and two sisters.", "Use the accusative for the direct object: einen Bruder.", &["family"]),
+            b("Translate: 'In meiner Stadt gibt es einen Park und ein Schwimmbad.'", "In my town there is a park and a swimming pool.", "Gibt es means 'there is' or 'there are'.", &["local-area"]),
+            b("How do you say 'I like going to school' using gern?", "Ich gehe gern zur Schule.", "Gern goes after the verb to show you like doing something.", &["school"]),
+            b("Translate: 'Letztes Jahr bin ich nach Berlin gefahren.'", "Last year I went to Berlin.", "Bewegungsverben like fahren use sein in the perfect tense.", &["holidays"]),
+            b("Translate: 'Ich sehe gern Filme auf meinem Handy.'", "I like watching films on my phone.", "auf meinem Handy uses the dative case after auf for devices.", &["media"]),
+            b("What does 'Ich möchte später Arzt werden' mean?", "I would like to become a doctor later.", "Möchte is the polite form of mögen and is followed by an infinitive at the end.", &["future"]),
+            b("Translate: 'Wir müssen die Umwelt schützen.'", "We must protect the environment.", "Modal verbs such as müssen send the infinitive to the end of the sentence.", &["global-issues"]),
+            b("Where does the verb go in a German main clause?", "The finite verb goes in second position; in a subordinate clause it goes to the end.", "In a question or command the verb comes first.", &["grammar"]),
+            b("What does 'weil' do to word order?", "'Weil' (because) is a subordinating conjunction, so the finite verb moves to the end of the clause.", "The same happens with dass, wenn and obwohl.", &["grammar"]),
+        ],
+        "latin" => vec![
+            c("In Latin, the nominative case is used for the {{c1::subject}} of a sentence.", "", "The ending of the noun tells you its job in the sentence.", &["cases"]),
+            b("What does the accusative case show?", "The direct object of a verb; it is also used after some prepositions.", "For example, puellam videt = he sees the girl.", &["cases"]),
+            b("List the six Latin cases.", "Nominative, vocative, accusative, genitive, dative and ablative.", "The vocative is used for direct address.", &["cases"]),
+            b("What is the genitive singular ending of the first declension?", "-ae, for example puellae = of the girl.", "The genitive shows possession and gives the stem for other endings.", &["declensions"]),
+            b("How do you form the perfect tense of a regular Latin verb?", "Perfect stem + -i, -isti, -it, -imus, -istis, -erunt (for example amavi = I loved or have loved).", "The perfect describes a completed action.", &["tenses"]),
+            b("How do adjectives agree with nouns in Latin?", "In case, number and gender, for example bonus puer (good boy) and bona puella (good girl).", "Adjectives usually follow the noun.", &["adjectives"]),
+            b("What does a participle do?", "It is a verbal adjective that describes a noun, such as 'the fleeing man' (vir fugiens).", "Present and perfect participles are common in Latin prose.", &["participles"]),
+            b("When is the subjunctive used in Latin?", "For wishes, purpose, indirect questions and commands, often introduced by ut or cum.", "The subjunctive shows uncertainty, purpose or command rather than plain fact.", &["subjunctives"]),
+            c("The Roman goddess of wisdom and war was {{c1::Minerva}}; her Greek equivalent was Athena.", "", "Jupiter was the king of the gods and Mars the god of war.", &["mythology"]),
+            b("How should you approach a Latin translation?", "Find the main verb, work out the subject and object from the endings, then translate each clause and check the sense.", "Latin word order is flexible, so rely on endings first.", &["translation"]),
+            b("Give the Latin for 'and', 'but' and 'because'.", "et = and; sed = but; quod or quia = because.", "Connectives help you follow the argument of a passage.", &["vocabulary"]),
+        ],
+        "mandarin-chinese" => vec![
+            c("The measure word for most people and flat objects in Mandarin is {{c1::个 (ge)}}.", "", "For example, 一个哥哥 yi ge gege = one older brother.", &["sentence-patterns"]),
+            b("What are the four tones in Mandarin?", "First tone (high level), second tone (rising), third tone (falling-rising) and fourth tone (falling).", "Tone changes the meaning of a word, so practise listening and repeating.", &["characters-tones"]),
+            b("How do you say 'I have one older brother' in Mandarin?", "我有一个哥哥 (Wo you yi ge gege).", "有 (you) means 'to have'.", &["family"]),
+            b("Translate: '我喜欢打篮球和听音乐.'", "I like playing basketball and listening to music.", "喜欢 (xihuan) = to like; it is followed by a verb or noun.", &["hobbies"]),
+            b("How do you say 'I go to school by bus'?", "我坐公共汽车去学校 (Wo zuo gonggong qiche qu xuexiao).", "坐 (zuo) = to travel by; 去 (qu) = to go.", &["school"]),
+            b("What does '我要喝水' mean?", "I want to drink water.", "要 (yao) = to want; 喝 (he) = to drink; 水 (shui) = water.", &["food-health"]),
+            b("How do you say 'I would like to become a teacher'?", "我想当老师 (Wo xiang dang laoshi).", "想 (xiang) + verb means 'want to' or 'would like to'.", &["future"]),
+            b("What does '我们应该保护环境' mean?", "We should protect the environment.", "应该 (yinggai) = should; 保护 (baohu) = to protect.", &["global-issues"]),
+            b("How is a yes/no question formed in Mandarin?", "Add 吗 (ma) at the end of the statement, for example 你好吗? (Ni hao ma? = How are you?).", "The word order of the statement does not change.", &["sentence-patterns"]),
+            b("What are the three parts of a Mandarin character you can learn to recognise?", "The meaning component (radical), the sound component and the strokes written in a fixed order.", "Learning radicals helps you guess the meaning of new words.", &["characters-tones"]),
+        ],
+        "italian" => vec![
+            c("In Italian, 'I am' is sono and 'I have' is {{c1::ho}}.", "", "Essere and avere are irregular verbs used to build many tenses.", &["grammar"]),
+            b("Translate: 'Ho una sorella e un fratello.'", "I have one sister and one brother.", "Fratello and sorella mean brother and sister.", &["family"]),
+            b("Translate: 'Nella mia citta c'e un parco e ci sono molti negozi.'", "In my town there is a park and there are many shops.", "C'e means 'there is'; ci sono means 'there are'.", &["local-area"]),
+            b("What does 'Mi piace andare a scuola' mean?", "I like going to school.", "Mi piace + singular noun or infinitive means 'I like'.", &["school"]),
+            b("Translate: 'L'anno scorso sono andato in Italia.'", "Last year I went to Italy.", "Andare uses essere in the passato prossimo, so the participle agrees with the subject.", &["holidays"]),
+            b("How do you say 'I am going to study this evening'?", "Stasera vado a studiare.", "The near future uses andare + a + infinitive.", &["future"]),
+            b("Translate: 'Dobbiamo proteggere l'ambiente.'", "We must protect the environment.", "Dovere is a modal verb followed by an infinitive.", &["global-issues"]),
+            b("How do you form the passato prossimo of most verbs?", "Present tense of avere or essere + past participle, for example ho mangiato (I ate or have eaten).", "Regular -are participles end in -ato, -ere in -uto and -ire in -ito.", &["grammar"]),
+            b("Which verbs take essere in the passato prossimo?", "Verbs of movement or change of state, such as andare, venire, arrivare and partire; the participle agrees with the subject.", "Ho andato is wrong: it is sono andato.", &["grammar"]),
+            b("What does 'Guardo sempre i video sul telefono' mean?", "I always watch videos on my phone.", "Sempre means always and usually goes after the verb.", &["media"]),
+        ],
+        "polish" => vec![
+            c("In Polish, 'I am' is jestem and 'you are' (informal) is {{c1::jesteś}}.", "", "Polish pronouns are often dropped because the verb ending shows the person.", &["grammar"]),
+            b("Translate: 'Mam brata i dwie siostry.'", "I have a brother and two sisters.", "Miec = to have; dwie is used with feminine nouns.", &["family"]),
+            b("Translate: 'W moim mieście jest park i dużo sklepów.'", "In my town there is a park and lots of shops.", "Jest = there is; there is no separate word for 'a' in Polish.", &["local-area"]),
+            b("What does 'Lubię chodzić do szkoły' mean?", "I like going to school.", "Lubic + infinitive means 'to like doing something'.", &["school"]),
+            b("Translate: 'W zeszłym roku pojechałam do Polski.'", "Last year I went to Poland (female speaker).", "Male speakers say pojechałem; the past tense agrees with the subject's gender.", &["holidays"]),
+            c("The Polish word for 'thank you' is {{c1::dziękuję}}.", "", "Proszę means please or you're welcome.", &["vocabulary"]),
+            b("How do you say 'I would like to become a doctor'?", "Chciałbym zostać lekarzem (male speaker) or Chciałabym zostać lekarką (female speaker).", "The form of 'would like' changes with gender.", &["future"]),
+            b("Translate: 'Musimy chronić środowisko.'", "We must protect the environment.", "Musiec = must; it is followed by an infinitive.", &["global-issues"]),
+            b("How do Polish nouns change in the accusative case?", "Feminine nouns often add -ę; masculine inanimate nouns usually stay the same; masculine animate nouns take the genitive ending.", "Accusative is used for the direct object.", &["grammar"]),
+            b("Translate: 'Oglądam filmy w internecie.'", "I watch films on the internet.", "Ogladac = to watch; w internecie = on the internet.", &["media"]),
+        ],
+        "urdu" => vec![
+            c("Urdu is written from {{c1::right to left}} in a Perso-Arabic script.", "", "It is read and written right to left, like Arabic and Persian.", &["script"]),
+            b("In Urdu, how do you say 'My name is Ali'?", "Mera naam Ali hai (میرا نام علی ہے).", "Literally: My name Ali is.", &["basics"]),
+            b("Translate: 'Mujhe cricket khelna pasand hai.'", "I like playing cricket.", "Mujhe pasand hai = I like; the verb comes before pasand hai.", &["hobbies"]),
+            b("How do you say 'I go to school every day'?", "Main har din school jaata hoon (male speaker) / jaati hoon (female speaker).", "The final verb agrees with the speaker's gender.", &["school"]),
+            b("Translate: 'Kal main Dilli gaya.'", "Yesterday I went to Delhi (male speaker).", "Gaya is masculine; a female speaker says gayi.", &["past"]),
+            b("What does 'Main doctor banna chahta hoon' mean?", "I want to become a doctor (male speaker).", "Chahta hoon (male) or chahti hoon (female) = I want.", &["future"]),
+            b("How do you say 'We must protect the environment'?", "Humein mahaul ki hifazat karni chahiye.", "Chahiye expresses duty or need: 'one ought to'.", &["global-issues"]),
+            b("What is the difference between the past habitual and the past perfect in Urdu?", "The habitual past (karta tha) describes repeated past actions; the past perfect (kiya tha) describes an action completed before another past moment.", "Example: Main roz khelta tha = I used to play every day.", &["grammar"]),
+            b("How do Urdu nouns show gender?", "Every noun is masculine or feminine, and adjectives and verbs agree with the noun's gender and number.", "For example, achha larka (good boy) and achhi larki (good girl).", &["grammar"]),
+            b("Translate: 'Main television dekhta hoon.'", "I watch television (male speaker).", "Dekhna = to see or watch; dekhta/dekhti changes with gender.", &["media"]),
+        ],
+        "arabic" => vec![
+            c("Arabic is written from {{c1::right to left}}.", "", "Arabic script has 28 letters and is cursive.", &["script"]),
+            b("How do you say 'My name is Sara' in Arabic?", "Ismi Sara (اسمي سارة).", "Ismi = my name.", &["basics"]),
+            b("Translate: 'أحب أن ألعب كرة القدم.'", "I like playing football.", "Uhibbu = I like; an al'ab = to play.", &["hobbies"]),
+            b("How do you say 'I go to school by bus'?", "Adhhabu ila al-madrasa bil-hafila (أذهب إلى المدرسة بالحافلة).", "Providing full vowel marks is helpful when revising.", &["school"]),
+            b("What does 'أريد أن أكون طبيباً' mean?", "I want to become a doctor.", "Uridu = I want; akuna = to be.", &["future"]),
+            b("Translate: 'يجب أن نحمي البيئة.'", "We must protect the environment.", "Yajibu an = it is necessary that / must.", &["global-issues"]),
+            b("Translate: 'أنا من إنجلترا.'", "I am from England.", "Min = from.", &["family"]),
+            b("How many letters are in the Arabic alphabet, and how do they join?", "28 letters in a cursive script; letters join both ways except six letters that do not connect to the following letter.", "The non-connecting letters include ا, د, ذ, ر, ز and و.", &["script"]),
+            b("What is the difference between the past tense and the present tense in Arabic?", "The past tense uses suffixes on a stem (kataba = he wrote); the present tense uses prefixes for present or future actions (yaktubu = he writes).", "Arabic has three short vowels and three long vowels.", &["grammar"]),
+            b("Translate: 'أشاهد التلفاز كل مساء.'", "I watch television every evening.", "Kull masa' = every evening.", &["media"]),
+        ],
+        "art-graphic-communication" => vec![
+            c("GCSE Art and Design is assessed on four assessment objectives, which are weighted {{c1::equally}}.", "", "Each objective is worth 25% of the marks.", &["assessment"]),
+            b("Name four areas of graphic communication.", "Advertising, illustration, typography, packaging (also branding and web design).", "Graphic communication uses words and images together to send a message.", &["areas"]),
+            b("What is typography?", "The design and arrangement of letterforms to communicate a message and create a visual style.", "Font choice, size, spacing and layout all affect how text is read.", &["areas"]),
+            b("Who should you research for graphic design work, and what should you record?", "Designers, studios and design movements; record images, analyse their techniques and explain how they influence your ideas.", "Strong research connects directly to your own developing designs.", &["research"]),
+            b("What is a thumbnail sketch?", "A small, quick line drawing used to try out layout and composition ideas before developing them.", "Make several thumbnails to compare different arrangements.", &["recording"]),
+            b("Name two print or digital processes used in graphic communication.", "Screen printing, lino printing, digital illustration, photo editing or vector graphics.", "Explain why you chose a process and what effect it created.", &["experimenting"]),
+            b("What happens in the 10-hour externally set assignment?", "You produce a finished outcome and supporting preparatory work under supervised exam conditions.", "Plan your time for research, development and the final piece.", &["esa"]),
+            b("What does AO3 ask you to do?", "Record your ideas, observations and insights relevant to your intentions as your work progresses.", "Annotate your photographs, sketches and experiments.", &["assessment"]),
+            b("How do you refine and present a final graphic outcome?", "Select and improve the strongest idea, apply consistent typography and colour, and present it professionally with clear annotations.", "Presentation can include mock-ups in context, such as on a poster or product.", &["presenting"]),
+            b("What does AO2 ask you to do?", "Refine your work by exploring ideas and selecting and experimenting with appropriate processes, media and materials.", "Show a clear journey from simple experiments to a refined design.", &["assessment"]),
+        ],
+        "art-3d-design" => vec![
+            c("Three-dimensional design includes areas such as architecture, sculpture, product design and {{c1::interior design}}.", "", "Choose a starting point from one of these areas for your portfolio.", &["areas"]),
+            b("Name three materials used in 3D design.", "Any three of: wood, metal, clay, plaster, card, textiles, glass, plastic or resin.", "Each material has different properties and working methods.", &["materials"]),
+            b("Why record models and maquettes in your sketchbook?", "They test form, scale, construction and materials and show how your ideas develop through photographs and annotations.", "Photograph each model from several angles and annotate what you learned.", &["recording"]),
+            b("What does research into designers, makers and cultures add to your work?", "It gives context and inspiration for your own ideas, which you should analyse and connect to your designs.", "Research should influence your making, not just fill a page.", &["research"]),
+            b("Which sculptors or designers could you research for 3D design?", "For example Barbara Hepworth, Henry Moore, Rachel Whiteread or Zaha Hadid.", "Link their forms, materials or ideas to your own designs.", &["research"]),
+            b("What should your annotations explain in a 3D portfolio?", "What you made, why you chose the materials and techniques, what problems you solved and how you will develop the idea.", "Write annotations as you work, not at the end.", &["recording"]),
+            b("How do you present a 3D outcome professionally?", "Photograph the final piece from several angles and, where suitable, show it in a setting or context.", "Good presentation shows scale, surface and detail clearly.", &["presenting"]),
+            b("What does AO2 ask you to do?", "Refine your work by exploring ideas and selecting and experimenting with appropriate processes, media, materials and techniques.", "Show a clear progression from first tests to a refined outcome.", &["assessment"]),
+            b("How is the externally set assignment structured?", "You choose from a paper's starting points, prepare a body of work and make a final 3D outcome during 10 hours of supervised time.", "Use the preparation time to test materials and plan the final piece.", &["esa"]),
+            b("What does AO4 require in 3D design?", "A personal and meaningful response that realises your intentions and shows understanding of visual language.", "The final outcome must clearly connect to your research and development.", &["assessment"]),
+        ],
+        "art-photography" => vec![
+            c("In photography, the amount of light reaching the sensor is controlled by the aperture, shutter speed and {{c1::ISO}}.", "", "These three settings are called the exposure triangle.", &["camera"]),
+            b("What does aperture control?", "The size of the lens opening, which affects exposure and the amount of background blur (depth of field).", "A wide aperture (small f-number) gives a shallow depth of field.", &["camera"]),
+            b("What does shutter speed control?", "How long the sensor is exposed to light; fast speeds freeze motion and slow speeds create blur.", "Slow shutter speeds need a tripod to avoid camera shake.", &["camera"]),
+            b("What is the rule of thirds?", "A composition guide that places key elements near the intersections of an imaginary 3x3 grid.", "It helps create balance and a clear focal point.", &["composition"]),
+            b("What is the difference between a wide-angle and a telephoto lens?", "Wide-angle lenses capture wide scenes with deep space; telephoto lenses magnify distant subjects and compress perspective.", "Choose the lens that suits the subject and the effect you want.", &["camera"]),
+            b("Name two image-editing adjustments in photography.", "Brightness and contrast, cropping, colour balance, saturation, levels or sharpening.", "Explain why you edited each image, not just what you did.", &["editing"]),
+            b("What should photographer research include?", "Examples of the photographer's work, analysis of their techniques and ideas, and how it influenced your own shoot.", "Link each photographer to a specific part of your project.", &["research"]),
+            b("What is a contact sheet and why make one?", "A grid of images from a shoot, used to compare and select the strongest photographs for development.", "Annotate your choices to show why certain images are strongest.", &["recording"]),
+            b("What does AO4 ask for in photography?", "A personal and meaningful response that realises your intentions and demonstrates understanding of visual language.", "Your final portfolio should show a clear journey from research to outcome.", &["assessment"]),
+            b("What happens in the photography externally set assignment?", "You respond to a starting point with preparatory studies and produce a final outcome in 10 hours of supervised time.", "Plan shoots, editing and printing or presentation in advance.", &["esa"]),
+        ],
+        "art-textiles" => vec![
+            c("In textiles, {{c1::batik}} is a technique where a hot wax resist is applied to fabric before dyeing.", "", "The wax stops the dye reaching the covered areas of fabric.", &["techniques"]),
+            b("Name three textile techniques.", "Any three of: batik, tie-dye, printing, embroidery, applique, felting, weaving, knitting or quilting.", "Experiment with each technique before choosing one for your final piece.", &["techniques"]),
+            b("What is applique?", "A technique where pieces of fabric are sewn or bonded onto a background fabric.", "It is often used to build pattern, texture or imagery.", &["techniques"]),
+            b("How do you analyse a textile designer's work?", "Describe the materials, techniques, colour palette and mood, then explain how the ideas could influence your own work.", "Link the designer's choices to your own emerging theme.", &["research"]),
+            b("What is a sample in textiles, and why make one?", "A small test piece that experiments with a technique, material or colour combination before using it in the final outcome.", "Samples show your experiments and help you choose the best approach.", &["samples"]),
+            b("Which textile artists or designers could you research?", "For example Alice Kettle (embroidery), Kaffe Fassett (colour and patchwork), William Morris (pattern) or Zandra Rhodes (fashion print).", "Choose someone whose work connects to your theme.", &["research"]),
+            b("What is the difference between natural and synthetic fibres?", "Natural fibres come from plants or animals (cotton, wool, silk); synthetic fibres are made by humans (polyester, nylon, acrylic).", "The fibre affects how fabric feels, dyes and lasts.", &["materials"]),
+            b("What does AO2 ask you to do in textiles?", "Refine your work by exploring ideas and selecting and experimenting with appropriate textile materials, techniques and processes.", "Show your trials and explain your decisions.", &["assessment"]),
+            b("What happens during the 10-hour textiles outcome?", "You make your final textile piece under supervised exam conditions, applying the techniques you developed in your portfolio.", "Prepare your materials and plan your time before the exam.", &["esa"]),
+            b("What does AO3 ask you to record in textiles?", "Ideas, observations and insights relevant to your intentions as your work progresses.", "Annotate photographs, samples and sketches throughout the project.", &["assessment"]),
+        ],
+        "film-studies" => vec![
+            c("In film studies, mise-en-scene includes set, lighting, costume, props and {{c1::actor positioning}}.", "", "Every element placed in frame can create meaning.", &["language"]),
+            b("What is genre?", "A category or type of film defined by shared conventions, such as horror, comedy, science fiction or thriller.", "Genres can change and mix over time.", &["genre"]),
+            b("What is narrative in film?", "The way the story is told to the audience through plot, characters, structure and cause and effect.", "Narrative can be linear, non-linear or open-ended.", &["narrative"]),
+            b("Name two ways films represent groups or places.", "Through stereotypes and countertypes, camera work, music, costume and dialogue.", "Analyse whether a representation challenges or repeats assumptions.", &["representation"]),
+            b("How do film industries promote and distribute films?", "Through trailers, posters, social media, film festivals and release strategies on different platforms.", "Marketing shapes who hears about a film and when.", &["industry"]),
+            b("What is a blockbuster?", "A big-budget film designed to be a major commercial success, supported by global marketing and a wide release.", "Franchises and sequels are common blockbuster strategies.", &["industry"]),
+            b("What is global film and why is it important?", "Films produced outside Hollywood, such as world cinema, which show different cultures, languages and styles.", "Global films widen the range of stories and perspectives audiences see.", &["global"]),
+            b("Name one period in US film history and its style.", "Classical Hollywood (1930s-50s) used studio genres and star actors; New Hollywood (late 1960s-70s) was more director-led and experimental.", "Each period reflects changes in technology, audience and industry.", &["us-film"]),
+            b("How do you evaluate your own film production?", "Refer to your intentions, research, planning, technical choices and how the finished product communicates meaning to the audience.", "Be specific about strengths and areas to improve.", &["production"]),
+            b("What is the difference between production and evaluation?", "Production is planning, shooting and editing the film; evaluation is judging how well the finished film met its intentions and audience.", "Use feedback and evidence in your evaluation.", &["production"]),
+        ],
+        "drama" => vec![
+            c("A monologue is a long speech by {{c1::one}} character, while a duologue is a scene for two.", "", "Monologues are used to reveal a character's thoughts.", &["interpreting"]),
+            b("What is devising theatre?", "Creating an original piece of drama from ideas, stimuli and improvisation, usually in a group.", "Devised work is shaped by the group's research, rehearsal and choices.", &["devising"]),
+            b("What is a stimulus in drama?", "A starting point for devising, such as a photograph, poem, newspaper story or piece of music.", "Use research on the stimulus to develop ideas and meaning.", &["devising"]),
+            b("Name three theatre roles other than actor.", "Director, playwright, set designer, lighting designer, costume designer, stage manager or sound designer.", "Each role contributes to the meaning of the performance.", &["theatre-roles"]),
+            b("What is naturalistic theatre?", "A style that aims to show real life convincingly, with realistic settings, dialogue and acting.", "Stanislavski developed techniques to help actors create believable characters.", &["practitioners"]),
+            b("What is epic theatre (Brecht)?", "A style that reminds the audience they are watching a play, using placards, narration and direct address to make them think critically.", "Brecht wanted audiences to question the message, not just feel emotion.", &["practitioners"]),
+            b("How should you write a live theatre evaluation?", "Describe key moments, use theatre terminology (lighting, staging, costume, voice) and explain how the choices created meaning for the audience.", "Support each point with a specific moment from the performance.", &["evaluation"]),
+            b("What does 'interpreting theatre' mean?", "Understanding and analysing how a play is staged and performed, including design and directorial choices.", "Focus on how meaning is created for the audience.", &["interpreting"]),
+            b("What does a performer do to interpret a script?", "Explore the character's objectives, relationships and context, and use vocal and physical skills to communicate them.", "Vocal skills include pitch, pace, pause and volume; physical skills include gesture and movement.", &["performing"]),
+            b("What is staging in theatre?", "The way a performance is arranged in the space, including set, levels, entrances and audience position.", "Staging choices such as thrust, proscenium or traverse affect the audience's experience.", &["theatre-roles"]),
+        ],
+        "dance" => vec![
+            c("Dance actions include travel, turn, {{c1::elevation}} (jump) and gesture, with balance and stillness.", "", "Actions are combined with space, dynamics and relationships.", &["technical-skills"]),
+            b("What are the five sections of a dance warm-up?", "Pulse raiser, mobility, stretching, strengthening and skill rehearsal.", "A warm-up prepares the body and reduces the risk of injury.", &["safe-practice"]),
+            b("Name three performance skills in dance.", "Focus, projection, spatial awareness, musicality, timing, expression or stamina.", "Performance skills help the audience read the intention of the movement.", &["performance"]),
+            b("What is choreography?", "The art of planning and creating dance movement and sequences.", "Choreographers make decisions about movement, space, dynamics and music.", &["choreography"]),
+            b("Name three choreographic devices.", "Unison, canon, repetition, motif, contrast, mirroring, levels or formation changes.", "Devices help develop movement material and create interest.", &["choreography"]),
+            b("What is a dance motif?", "A short, recurring movement phrase that can be developed throughout a dance.", "A motif can be changed in size, speed, direction or level.", &["choreography"]),
+            b("Name two professional dance works and their choreographers.", "For example A Linha Curva by Itzik Galili, Shadows by Christopher Bruce, Within Her Eyes by James Cousins or Emancipation of Expressionism by Kenrick Sandy.", "Set works are studied for choreographic intent, style and production features.", &["professional-works"]),
+            b("Why is safe practice important in dance?", "It prevents injury, so dancers warm up, use correct technique, keep hydrated and work safely in the space.", "Cool down after exercise and report injuries to your teacher.", &["safe-practice"]),
+            b("How do you analyse a dance work?", "Describe the movement, dancers, spatial design, aural setting and costume, then explain the choreographic intent.", "Use the four frameworks: choreographic intent, movement, dancers and production features.", &["appreciation"]),
+            b("What are the set phrases in GCSE dance used for?", "Short technical sequences that test accuracy, control, strength and performance quality.", "Set phrases are performed solo and developed in choreography.", &["technical-skills"]),
+        ],
+        "engineering" => vec![
+            c("In engineering, a {{c1::tolerance}} is the acceptable range of variation in a dimension.", "", "Tighter tolerances improve accuracy but usually cost more to manufacture.", &["drawings"]),
+            b("Name three properties of materials that engineers consider.", "Strength, hardness, malleability, durability, conductivity, density or elasticity.", "Choose materials to suit the job and the manufacturing process.", &["materials"]),
+            b("What is the difference between ferrous and non-ferrous metals?", "Ferrous metals contain iron and are magnetic (steel, cast iron); non-ferrous metals do not contain iron (aluminium, copper, brass).", "Rusting is a problem for ferrous metals unless they are protected.", &["materials"]),
+            b("What is an orthographic projection?", "A 2D drawing showing an object from the front, side and plan views, with dimensions and hidden detail lines.", "Views are arranged in line with each other so they can be read together.", &["drawings"]),
+            b("Name two types of engineering drawing view.", "Orthographic, isometric, sectional, exploded or part view.", "Isometric drawings show a 3D view with lines at 30 degrees.", &["drawings"]),
+            b("What is the difference between additive and subtractive manufacturing?", "Additive builds parts up layer by layer (3D printing); subtractive removes material (milling, turning, drilling).", "Choose the process that suits the material, shape and batch size.", &["manufacture"]),
+            b("What is quality control in engineering?", "Checking products against the specification and tolerances during and after manufacture to make sure they work and are consistent.", "Quality control can use measurement, templates, jigs and testing.", &["quality"]),
+            b("What is the engineering design process?", "Identify the problem and requirements, research and design, model and test, manufacture, then evaluate.", "Testing and evaluation lead to improvements.", &["problem-solving"]),
+            b("What should an NEA engineering project include?", "A design brief and specification, research, sketches and CAD, a made and tested prototype, and an evaluation.", "Keep evidence of each stage and record your testing results.", &["nea"]),
+            b("What does CAD help engineers do?", "Create, edit and test accurate 2D and 3D designs, simulate performance and send files to CAM machines.", "CAD stands for computer-aided design.", &["cad"]),
+            b("What is a mechanical system and what is an electrical system?", "A mechanical system uses parts such as gears, levers, cams and linkages to move; an electrical system uses circuits, components and power sources.", "Many products combine both, for example a robotic arm with motors and sensors.", &["systems"]),
+        ],
+        // Unknown subject ids get no cards.
+        _ => Vec::new(),
+    }
+}
+
+/// Extra curated cards added alongside the base packs so every subject covers
+/// its full curriculum topic list and includes at least one cloze card.
+fn extra_starter_cards(subject_id: &str) -> Vec<StarterCard> {
+    match subject_id {
+        "history" => vec![
+            c("The Treaty of Versailles was signed in {{c1::1919}} and blamed Germany for starting the First World War.", "", "It is also called the Paris Peace Settlement.", &["weimar"]),
+            b("What is a thematic study in history?", "A study of one theme, such as medicine or crime, across a long period of time, looking at change and continuity.", "Use key features, causes and consequences to explain the development of the theme.", &["thematic"]),
+            b("What is a historic environment study?", "A study of a specific site or place in its historical context, for example a castle, town or battlefield.", "Link the site's features to the wider period you are studying.", &["environment"]),
+        ],
+        "geography" => vec![
+            c("The wearing away of rock by rivers, waves and glaciers is called {{c1::erosion}}, while weathering breaks rock down where it sits.", "", "Transportation and deposition move and drop the broken material.", &["landscapes"]),
+            b("Name two impacts of tropical rainforest deforestation.", "Loss of biodiversity and release of stored carbon dioxide (also soil erosion and loss of homes for indigenous people).", "Sustainable management includes replanting and using rainforest products carefully.", &["ecosystems"]),
+            b("Give one strategy to reduce the development gap.", "Tourism, fair trade, investment or microfinance loans help poorer countries earn income and improve services.", "Evaluate how far each strategy improves life for local people.", &["economic-world"]),
+            b("What does a flood hydrograph show?", "How river discharge changes over time after a rainfall event: peak discharge, lag time and the rising and falling limbs.", "A short lag time means the river responds quickly to rain.", &["rivers"]),
+            b("Name one coastal management scheme and how it works.", "Groynes trap sediment and widen the beach; sea walls reflect wave energy; beach nourishment adds sand.", "Hard engineering is costly and can affect other stretches of coast.", &["coasts"]),
+            b("What is urban regeneration?", "Reinvesting in a run-down urban area to improve housing, jobs, transport and the environment.", "Regeneration can attract investment but may raise house prices for local people.", &["urban"]),
+            b("Describe one fieldwork method for measuring river characteristics.", "Measure velocity with a flow meter or float, and channel width and depth with a tape and ruler at several points along the river.", "Sampling at intervals helps identify changes downstream.", &["fieldwork"]),
+            b("What is a weather hazard and what is one effect of climate change on it?", "An extreme weather event such as a drought, storm or heatwave; climate change is making some hazards more frequent and intense.", "Responses include prediction, building design and emergency planning.", &["weather"]),
+        ],
+        "computer-science" => vec![
+            b("What is the difference between RAM and ROM?", "RAM is volatile main memory that stores programs and data in use; ROM is non-volatile and stores the start-up instructions.", "More RAM lets a computer run more programs at once.", &["systems"]),
+            b("What is a variable in a program?", "A named store in memory that holds a value which can change while the program runs.", "Constants hold values that do not change.", &["programming"]),
+            b("What does the operating system do?", "It manages hardware, files, memory, users and security, and provides a user interface for programs.", "Examples include Windows, macOS, Linux, Android and iOS.", &["systems-software"]),
+            b("Name three common network topologies.", "Star, mesh and bus (also ring and tree).", "A star network uses a central switch; a mesh has many direct connections.", &["networks"]),
+            b("What is the difference between a LAN and a WAN?", "A LAN covers a small area such as a school; a WAN covers a large geographical area, such as the internet.", "WANs use infrastructure leased from telecommunications companies.", &["networks"]),
+            b("Give one legal or ethical issue in computer science.", "Data protection and privacy, copyright, cybercrime, or the environmental cost of data centres.", "The Data Protection Act 2018 controls how personal data is stored and used.", &["ethics"]),
+            b("What are the three basic Boolean operators?", "AND, OR and NOT.", "Truth tables show the output for every possible input.", &["boolean"]),
+        ],
+        "business" => vec![
+            c("Profit is calculated as total revenue minus {{c1::total costs}}.", "", "Total costs = fixed costs + variable costs.", &["finance"]),
+            b("What is a franchise?", "A business that pays another business (the franchisor) for the right to use its brand, products and system.", "Franchising gives support and brand recognition but takes a share of profit.", &["ownership"]),
+            b("Name the four Ps of the marketing mix.", "Product, Price, Place and Promotion.", "The mix is adjusted to suit the target market and product life cycle.", &["marketing"]),
+            b("Explain two ways a business can grow.", "Organic growth by opening new outlets or launching products; external growth through a merger or takeover.", "Growth can bring economies of scale but may reduce control or choice.", &["growth"]),
+            b("What is the difference between a stakeholder and a shareholder?", "A shareholder owns part of the business; a stakeholder is anyone affected by or interested in it, such as workers, customers or the local community.", "Stakeholders can have conflicting interests.", &["stakeholders"]),
+            b("Name two methods of motivating employees.", "Financial methods such as bonuses and piece rate; non-financial methods such as job rotation, teamwork and praise.", "Motivation affects productivity and staff turnover.", &["hr"]),
+            b("What is operations management?", "Planning and controlling the resources and processes that produce a business's goods or services, including stock, quality and suppliers.", "Efficient operations lower costs and improve quality.", &["operations"]),
+            b("What is a business case study question asking you to do?", "Apply knowledge to a specific business, make a judgement and justify it with evidence from the case and business theory.", "Use connectives such as 'however' and 'therefore' to build your argument.", &["exam"]),
+        ],
+        "french" => vec![
+            c("In the passe compose, most verbs use {{c1::avoir}} as the auxiliary verb.", "", "Movement verbs such as aller and arriver use etre, and the participle agrees with the subject.", &["grammar"]),
+            b("Translate: 'Je m'entends bien avec ma sceur.'", "I get on well with my sister.", "S'entendre bien avec = to get on well with.", &["family"]),
+            b("Translate: 'Dans mon college, il y a environ mille eleves.'", "In my school there are about a thousand pupils.", "Il y a = there is or there are; environ = about.", &["school"]),
+            b("What does 'Je voudrais devenir medecin plus tard' mean?", "I would like to become a doctor later.", "Je voudrais + infinitive is a polite way to say what you would like to do.", &["future"]),
+            b("How do you say 'we should protect the environment' using il faut?", "Il faut proteger l'environnement.", "Il faut + infinitive = one must or we must.", &["global-issues"]),
+            b("Translate: 'Hier soir, j'ai regarde un film a la tele.'", "Last night I watched a film on TV.", "The passe compose describes a completed action in the past.", &["media"]),
+            b("Translate: 'Pendant les vacances, j'ai visite Paris avec ma famille.'", "During the holidays I visited Paris with my family.", "Pendant les vacances = during the holidays.", &["holidays"]),
+            b("Translate: 'Dans ma ville, il y a un parc et beaucoup de magasins.'", "In my town there is a park and lots of shops.", "Beaucoup de = a lot of.", &["local-area"]),
+        ],
+        "spanish" => vec![
+            c("In the preterite, regular -er and -ir verbs take the endings -i, -iste, {{c1::-io}}, -imos, -isteis, -ieron.", "", "Regular -ar verbs take -e, -aste, -o, -amos, -asteis, -aron.", &["past"]),
+            b("Translate: 'Me llevo bien con mi hermano.'", "I get on well with my brother.", "Llevarse bien con = to get on well with.", &["family"]),
+            b("What does 'En mi opinion, deberiamos proteger el medio ambiente' mean?", "In my opinion, we should protect the environment.", "Deberiamos = we should; the conditional makes suggestions polite.", &["global-issues"]),
+            b("Translate: 'El instituto tiene unos mil alumnos.'", "The school has about a thousand pupils.", "Unos or unas before a number means about.", &["school"]),
+            b("Translate: 'El verano pasado fui a la playa con mi familia.'", "Last summer I went to the beach with my family.", "Fui is the preterite of ir and ser.", &["holidays"]),
+            b("Translate: 'En mi tiempo libre veo series en Netflix.'", "In my free time I watch series on Netflix.", "En mi tiempo libre = in my free time.", &["media"]),
+        ],
+        "religious-studies" => vec![
+            c("Christians believe God is {{c1::omnipotent}}, {{c2::omniscient}} and omnibenevolent.", "", "Omnipotent means all-powerful, omniscient means all-knowing and omnibenevolent means all-loving.", &["beliefs"]),
+            c("The Five Pillars of Islam are Shahadah, Salah, Zakat, {{c1::Sawm}} and Hajj.", "", "Sawm is fasting during Ramadan; Hajj is the pilgrimage to Makkah.", &["islam"]),
+            b("Name two religious responses to crime.", "Some believe punishment should reform the offender; others support retribution or forgiveness and restorative justice.", "Religious teachings often emphasise both justice and forgiveness.", &["crime"]),
+            b("What is a religious teaching about human rights?", "Many religions teach that all humans are made in the image of God and should be treated with dignity and fairness.", "Believers may campaign against poverty, discrimination and injustice.", &["human-rights"]),
+            b("Give two religious beliefs about the family.", "Marriage is a gift from God and the family is the basis of society; children should honour their parents.", "Many religious believers see family life as the main place to learn values.", &["family"]),
+            b("What is a festival and why do believers celebrate it?", "A special religious occasion that remembers an event or truth and brings the community together, for example Christmas, Easter, Eid or Diwali.", "Festivals often include worship, family meals and charity.", &["practices"]),
+            b("Give one religious view on peace and conflict.", "Many believers are pacifists who follow teachings of non-violence; others accept a just war as a last resort to defend the innocent.", "Examples include Jesus's teaching to love enemies and Islamic rules on lawful struggle.", &["peace"]),
+        ],
+        "psychology" => vec![
+            c("The three stores in the multi-store model of memory are sensory memory, {{c1::short-term memory}} and long-term memory.", "", "Information passes through each store using attention, rehearsal and retrieval.", &["memory"]),
+            b("What is a laboratory experiment?", "A controlled study in an artificial setting where the researcher manipulates an independent variable and measures a dependent variable.", "High control reduces extraneous variables but may lack ecological validity.", &["research-methods"]),
+            b("What is the role of the amygdala?", "It processes emotions, especially fear and aggression, and helps form emotional memories.", "The amygdala is part of the limbic system.", &["brain"]),
+            b("What is Piaget's theory of cognitive development?", "Children move through sensorimotor, preoperational, concrete operational and formal operational stages as they develop schemas.", "Object permanence develops in the sensorimotor stage.", &["development"]),
+            b("What is social influence?", "The way other people affect our thoughts, feelings and behaviour, including conformity, obedience and peer pressure.", "Asch studied conformity and Milgram studied obedience.", &["social-influence"]),
+            b("What is the difference between sensation and perception?", "Sensation is detecting information through the senses; perception is the brain interpreting and making sense of that information.", "Perception uses cues such as size, shape and context.", &["perception"]),
+            b("What is a psychological problem explored in GCSE psychology?", "For example depression, addiction or phobias; these are explained and treated using biological, cognitive or behavioural approaches.", "Treatments include therapy, medication and behavioural techniques.", &["problems"]),
+        ],
+        "sociology" => vec![
+            c("Primary socialisation happens in early childhood, mainly within the {{c1::family}}.", "", "Secondary socialisation happens later through school, peers, media and religion.", &["socialisation"]),
+            b("What is a meritocracy?", "The idea that society rewards people on merit, such as ability and hard work, rather than on background.", "Functionalists see education as meritocratic; Marxists argue class still limits opportunity.", &["education"]),
+            b("Name two functions of education according to functionalists.", "Teaching shared norms and values and preparing pupils for work and social roles.", "Durkheim and Parsons argued education creates social solidarity.", &["education"]),
+            b("What is participant observation?", "A research method where the sociologist takes part in the group being studied while observing it.", "It gives rich insight but can be subjective and hard to repeat.", &["research-methods"]),
+            b("What is labelling theory?", "The idea that the names or labels given to people, such as 'bright' or 'troublemaker', can influence how they are treated and how they behave.", "Teachers' labels can lead to the self-fulfilling prophecy.", &["education"]),
+            b("What is social stratification?", "The ranking of people into unequal groups based on factors such as class, wealth, gender or ethnicity.", "Marxists, functionalists and feminists explain stratification differently.", &["stratification"]),
+            b("Name one key sociologist and their idea about crime.", "Merton argued people commit crime when they cannot reach society's goals by legitimate means (strain theory).", "Other key ideas include labelling, subcultures and left and right realism.", &["crime"]),
+            b("What is the sociological approach?", "Looking at patterns in society and how social structures and groups shape people's lives and opportunities.", "Sociologists use theory and evidence rather than common sense.", &["approach"]),
+        ],
+        "media-studies" => vec![
+            c("A media product's target {{c1::audience}} is the group it is designed for.", "", "Audiences are grouped by age, gender, interests and income.", &["audience"]),
+            b("What is a close study product (CSP)?", "A specific media product, such as a film, magazine, website or video game, studied in detail for its language, representation, industry and audience.", "Learn examples and specific details for each CSP.", &["csp"]),
+            b("What is media language?", "The codes and conventions used to create meaning, including camera work, sound, editing, mise-en-scene, typography and colour.", "Analyse how each choice positions the audience.", &["language"]),
+            b("What is narrative in media studies?", "The way a media text tells a story through structure, characters, conflict and enigma codes.", "Narrative can be linear, non-linear or serial.", &["language"]),
+            b("What is meant by institutional context?", "The ownership, funding, regulation and production conditions of a media product, which shape what can be made and shared.", "Compare public service broadcasters with commercial companies.", &["industry"]),
+            b("Name two theories that help analyse audiences.", "Uses and gratifications (audiences actively use media to meet needs) and reception theory (audiences interpret texts differently).", "Apply theory to your CSP examples.", &["audience"]),
+            b("How do you create a media product for the NEA?", "Plan research and a statement of aims, produce the product using appropriate media language, then evaluate it against your intentions.", "Show clear links between your research and production choices.", &["production"]),
+        ],
+        "design-technology" => vec![
+            c("A {{c1::cam}} and follower changes rotary motion into reciprocating motion.", "", "Other mechanisms include gears, levers, linkages and belts.", &["mechanisms"]),
+            b("What is a smart material?", "A material that changes its properties in response to a change in its environment, such as shape memory alloy or thermochromic pigment.", "Smart materials are used in products such as self-darkening glasses.", &["materials"]),
+            b("What is ergonomics?", "Designing products to fit human needs, size, strength and comfort so they are safe and easy to use.", "Anthropometric data such as hand size helps designers set dimensions.", &["design"]),
+            b("What are the six Rs of sustainability?", "Rethink, Refuse, Reduce, Reuse, Recycle and Repair.", "Designers use them to reduce waste and environmental impact.", &["sustainability"]),
+            b("What is the difference between CAD and CAM?", "CAD is computer-aided design, used to draw and model products; CAM is computer-aided manufacture, where machines make the product from those designs.", "CAD allows quick changes and virtual testing.", &["manufacture"]),
+            b("What should the NEA design and make project include?", "A design brief and specification, research, design ideas and development, a made prototype and an evaluation.", "Iterative testing helps improve the final product.", &["nea"]),
+            b("What is a programmable system?", "A system using a microcontroller or micro:bit with inputs, processes and outputs controlled by a program.", "Inputs can be sensors; outputs can be LEDs, motors or buzzers.", &["systems"]),
+        ],
+        "physical-education" => vec![
+            c("The FITT principle stands for Frequency, {{c1::Intensity}}, Time and Type.", "", "FITT describes how to apply the principle of overload to training.", &["training"]),
+            b("What is maximal oxygen uptake (VO2 max)?", "The maximum amount of oxygen the body can use during exercise; it is a measure of cardiovascular endurance.", "It is measured in millilitres of oxygen per kilogram per minute.", &["physiology"]),
+            b("Name three components of fitness other than muscular endurance.", "Cardiovascular endurance, muscular strength, speed, flexibility, agility, balance, coordination, power or reaction time.", "Choose the component that matters most for a given activity.", &["fitness"]),
+            b("What is a sedentary lifestyle?", "A lifestyle with little or no physical activity, which increases the risk of obesity, heart disease and type 2 diabetes.", "Regular exercise and reducing sitting time help health.", &["wellbeing"]),
+            b("What is the difference between health and fitness?", "Health is a state of complete physical, mental and social wellbeing; fitness is the ability to meet the demands of an activity.", "A fit person can still make unhealthy lifestyle choices.", &["wellbeing"]),
+            b("How does the muscular system help movement?", "Muscles work in antagonistic pairs: one contracts (agonist) while the other relaxes (antagonist) to move a joint.", "For example, the biceps and triceps move the elbow.", &["anatomy"]),
+            b("What is a socio-cultural influence on sport?", "Factors such as gender, age, income, ethnicity, media and role models that affect participation and performance.", "Schemes such as Sport England funding aim to increase participation.", &["socio-cultural"]),
+            b("Name one type of guidance or feedback in sport.", "Visual, verbal or manual guidance; intrinsic or extrinsic feedback such as video analysis or coach comments.", "Feedback should be specific and quick to be useful.", &["psychology"]),
+        ],
+        "cambridge-national-imedia" => vec![
+            c("Pre-production documents include a {{c1::client brief}}, storyboard, script and budget.", "", "Planning documents save time and money during production.", &["preproduction"]),
+            b("What is a storyboard?", "A sequence of drawings showing the planned shots or scenes, with notes on camera movement, sound and timing.", "It helps a team visualise and plan a media product.", &["preproduction"]),
+            b("What is a visualisation diagram?", "A rough sketch of how a finished graphic or layout will look, including images, text and positioning.", "It is used before creating a digital graphic.", &["preproduction"]),
+            b("What is a file format, and which are common for images, audio and video?", "The file type used to store media: PNG, JPEG or SVG for images; MP3 or WAV for audio; MP4 or MOV for video.", "Choose formats that suit quality, file size and the platform.", &["digital-graphics"]),
+            b("What is copyright and why does it matter in media projects?", "The legal right of a creator to control how their work is used; you must get permission or use licensed assets.", "Keep records of the sources and licences for every asset.", &["legal"]),
+            b("What is the difference between primary and secondary research?", "Primary research is new data you collect, such as a survey or focus group; secondary research uses existing sources such as websites, reports and books.", "Use both to understand your target audience.", &["research"]),
+            b("What should you include in your pre-production portfolio evidence?", "The brief, research findings, target audience profile, ideas and drafts, planning documents and a production schedule.", "Explain your decisions and how they follow from the research.", &["portfolio"]),
+            b("How do you review and refine a media product?", "Check it against the brief and success criteria, get feedback from the target audience, then make improvements and explain them.", "Record feedback evidence such as survey results or quotes.", &["review"]),
+        ],
+        "cambridge-national-enterprise-marketing" => vec![
+            c("The four Ps of the marketing mix are Product, Price, Place and {{c1::Promotion}}.", "", "Each element must suit the target market and the product's position.", &["marketing-mix"]),
+            b("How is profit calculated?", "Profit = total revenue minus total costs.", "Revenue is price times quantity sold; costs can be fixed or variable.", &["finance"]),
+            b("What is a target market?", "The specific group of customers a business aims to sell to, based on shared needs and characteristics.", "A clear target market makes marketing decisions easier.", &["segmentation"]),
+            b("What is an enterprise proposal?", "A document that sets out a business idea, its target market, marketing mix, costs and likely risks and benefits.", "It is used to present the idea to a bank, investor or competition panel.", &["coursework"]),
+            b("What is a pitch?", "A short, persuasive presentation of a business idea to an audience of potential investors or customers.", "A strong pitch is clear, confident and answers likely questions.", &["pitch"]),
+            b("What is the difference between primary and secondary market research?", "Primary research collects new data directly from customers, such as surveys or interviews; secondary research uses existing data, such as reports or competitor websites.", "Primary is more specific; secondary is quicker and cheaper.", &["research"]),
+            b("What is an entrepreneur?", "A person who takes the risk of starting and running a business, bringing together land, labour, capital and enterprise.", "Entrepreneurs spot opportunities and make decisions.", &["enterprise"]),
+            b("Name three costs a new enterprise might have.", "Any three of: stock, equipment, rent, utilities, marketing, wages, insurance or website costs.", "Separate start-up costs from running costs.", &["finance"]),
+        ],
+        "cambridge-national-health-social-care" => vec![
+            c("Care values include promoting {{c1::anti-discriminatory}} practice and maintaining confidentiality.", "", "These values protect dignity, rights and trust.", &["care-values"]),
+            b("Name the six life stages.", "Infancy, early childhood, adolescence, early adulthood, middle adulthood and later adulthood.", "Development can be measured physically, intellectually, emotionally and socially.", &["development"]),
+            b("What is a barrier to accessing care?", "Something that stops a person using services, such as cost, transport, language, disability, fear or lack of information.", "Care workers can help by giving clear information, interpreters and accessible appointments.", &["barriers"]),
+            b("Name three communication skills used in care settings.", "Active listening, clear speech, eye contact, body language, empathy and using the individual's preferred method of communication.", "Communication must be adapted to the person's needs and age.", &["communication"]),
+            b("What is a care plan?", "A written plan agreed with the individual that sets out their needs, goals, support and review dates.", "It should be person-centred and reviewed regularly.", &["person-centred"]),
+            b("What is a risk assessment in a care setting?", "Identifying hazards and deciding what could go wrong and what measures reduce the risk of harm.", "Examples include infection control, trip hazards and safe moving and handling.", &["safety"]),
+            b("What does health and wellbeing include?", "Physical, intellectual, emotional and social health, as well as the absence of illness.", "Wellbeing is affected by lifestyle, relationships, housing and access to care.", &["wellbeing"]),
+            b("What should the supporting individuals coursework include?", "A profile of an individual's needs, a plan of activities or support, evidence of the support given and an evaluation of its impact.", "Anonymise personal data and work within safeguarding rules.", &["coursework"]),
+        ],
+        "cambridge-national-sport-science" => vec![
+            c("The principles of training include overload, {{c1::progression}} and reversibility.", "", "Overload must be progressive and matched to the performer's fitness.", &["training"]),
+            b("Name three functions of the skeletal system.", "Support, protection of organs, movement (with muscles), blood cell production and mineral storage.", "Bones meet at joints, which allow different types of movement.", &["body-systems"]),
+            b("What is the difference between muscular strength and muscular endurance?", "Muscular strength is the maximum force a muscle can exert once; muscular endurance is how long it can keep working without tiring.", "Strength is tested with a one-rep max; endurance with repeated press-ups.", &["fitness"]),
+            b("What is a fitness test for cardiovascular endurance?", "The multi-stage fitness test (bleep test) or the 12-minute Cooper run.", "Fitness tests should be valid, reliable and safe for the performer.", &["fitness-testing"]),
+            b("What is specificity in training?", "Training should match the demands of the sport or activity, including the energy systems, muscles and skills used.", "A marathon runner and a sprinter need different programmes.", &["training"]),
+            b("Name two psychological factors that affect performance.", "Motivation, anxiety, aggression, confidence or concentration.", "Goal setting and mental rehearsal can improve performance.", &["psychology"]),
+            b("What does the RICE procedure treat?", "Soft tissue injuries such as sprains: Rest, Ice, Compression and Elevation help reduce swelling and pain.", "Seek medical advice for serious injuries.", &["injury"]),
+            b("What should the reducing injury risk coursework include?", "A chosen sport or activity, common injuries, risk factors and a warm-up or prevention programme with reasons.", "Justify each recommendation using sport science knowledge.", &["coursework"]),
+        ],
+        "cambridge-national-engineering" => vec![
+            c("A tolerance is the acceptable {{c1::range of variation}} in a dimension on an engineering drawing.", "", "Tighter tolerances improve accuracy but usually cost more.", &["drawings"]),
+            b("Name three health and safety rules in a workshop.", "Wear eye protection, tie back hair and loose clothing, keep aisles clear, use guards and follow machine instructions.", "Always follow your school's risk assessments.", &["safety"]),
+            b("What is a design specification?", "A list of measurable requirements the product must meet, such as size, materials, cost, function and safety.", "Each requirement should be testable.", &["specification"]),
+            b("What is quality control in engineering?", "Checking products against the specification and tolerances during and after manufacture to make sure they work and are consistent.", "Use measurement, jigs, templates and tests.", &["testing"]),
+            b("What is an isometric drawing?", "A 3D drawing that shows an object with vertical edges and lines at 30 degrees, used to communicate shape clearly.", "Dimensions are often added to isometric drawings.", &["drawings"]),
+            b("Name two types of engineering drawing.", "Orthographic projection, isometric, sectional, exploded or part view.", "Choose the view that shows the important features most clearly.", &["drawings"]),
+            b("What are the stages of designing and making a product?", "Research, design, model or prototype, test, manufacture and evaluate against the specification.", "Testing each stage helps catch problems early.", &["coursework"]),
+            b("What does CAD/CAM mean in engineering?", "CAD is computer-aided design for drawing and modelling parts; CAM is computer-aided manufacturing using machines such as 3D printers, laser cutters and CNC mills.", "CAD files are sent to CAM machines for accurate repeatable production.", &["cad"]),
+            b("What is the difference between a ferrous and non-ferrous metal?", "Ferrous metals contain iron and are magnetic (steel, cast iron); non-ferrous metals do not contain iron (aluminium, copper, brass).", "Material choice depends on strength, weight, cost and corrosion.", &["materials"]),
+            b("What is a risk assessment?", "A document that identifies hazards in a task, who might be harmed and the control measures used to reduce the risk.", "Review it before starting practical work.", &["safety"]),
+        ],
+        "economics" => vec![
+            c("Inflation is a sustained rise in the general {{c1::price level}} over time.", "", "In the UK it is usually measured by the Consumer Prices Index (CPI).", &["economy"]),
+            b("What is a market equilibrium?", "The point where quantity demanded equals quantity supplied, setting the equilibrium price.", "A shortage pushes price up; a surplus pushes price down.", &["markets"]),
+            b("What are fixed and variable costs?", "Fixed costs do not change with output, such as rent; variable costs change with output, such as raw materials.", "Total costs = fixed costs + variable costs.", &["production"]),
+            b("What is globalisation?", "The growing interdependence of countries through trade, investment, technology and migration.", "It can lower prices and create jobs but also cause job losses in some industries.", &["trade"]),
+            b("What is an interest rate?", "The price of borrowing money or the reward for saving, set by the central bank in the UK.", "Higher interest rates can reduce borrowing and spending.", &["economy"]),
+            b("What is specialisation and the division of labour?", "Workers and firms focus on one task or product where they are most efficient, which raises productivity.", "Division of labour can increase output but may make work repetitive.", &["production"]),
+            b("What is an externality?", "A cost or benefit of production or consumption that falls on a third party, such as pollution or a neighbour's tidy garden.", "Governments may tax negative externalities or subsidise positive ones.", &["markets"]),
+            b("Explain one way a government can reduce unemployment.", "Spending on infrastructure or training and cutting taxes can increase demand for workers.", "Evaluate using costs, time and effects on inflation.", &["economy"]),
+        ],
+        "citizenship-studies" => vec![
+            c("In a democracy, citizens choose their representatives through free and {{c1::fair}} elections.", "", "The UK is a representative democracy and a constitutional monarchy.", &["politics"]),
+            b("What does Parliament consist of?", "The House of Commons, the House of Lords and the monarch.", "Parliament makes laws, debates issues and scrutinises the government.", &["parliament"]),
+            b("What is citizenship action?", "A planned activity by citizens to bring about change, such as a campaign, petition, survey or volunteering project.", "Identify the issue, plan the action, carry it out and evaluate the impact.", &["action"]),
+            b("What is the difference between civil and criminal law?", "Criminal law deals with offences against society and punishment by the state; civil law resolves disputes between individuals or organisations, usually with compensation.", "The standard of proof is 'beyond reasonable doubt' in criminal cases and 'on the balance of probabilities' in civil cases.", &["law"]),
+            b("What is a pressure group?", "An organised group that tries to influence public opinion or government policy without standing for election.", "Examples include trade unions, charities and campaign groups.", &["participation"]),
+            b("What protects human rights in the UK?", "The Human Rights Act 1998 brings the European Convention on Human Rights into UK law; courts and public bodies must respect these rights.", "Rights are balanced with responsibilities to others.", &["rights"]),
+            b("What are the rights and responsibilities of citizens?", "Rights include voting, free speech and a fair trial; responsibilities include obeying the law, paying tax, jury service and voting.", "Rights and duties are linked in a democracy.", &["rights"]),
+            b("What are identities and communities in modern Britain?", "The different groups people belong to, such as local, national, ethnic, religious and online communities, and how they shape society.", "Diverse communities can bring shared strengths and tensions that need respect and dialogue.", &["identities"]),
+        ],
+        "statistics" => vec![
+            c("The interquartile range is the {{c1::upper quartile}} minus the lower quartile (Q3 minus Q1).", "", "It measures the spread of the middle 50% of the data.", &["spread"]),
+            b("What is a hypothesis?", "A testable statement about a population or relationship that can be checked using data.", "The null hypothesis states there is no relationship or difference.", &["hypothesis"]),
+            b("What is the difference between a sample and a population?", "The population is the whole group being studied; the sample is the smaller group actually measured.", "A representative sample lets you make inferences about the population.", &["sampling"]),
+            b("What is the product moment correlation coefficient (PMCC)?", "A number from -1 to 1 that measures the strength and direction of linear correlation between two variables.", "1 is perfect positive correlation, -1 perfect negative and 0 no linear correlation.", &["correlation"]),
+            b("Name two types of data.", "Qualitative or quantitative; discrete or continuous; primary or secondary.", "The type of data affects which chart and average you should use.", &["data"]),
+            b("How do you draw a box plot?", "Use the minimum, lower quartile, median, upper quartile and maximum, with a box from Q1 to Q3, a line at the median and whiskers to the extremes.", "Outliers are plotted as separate points beyond the whiskers.", &["summarising"]),
+            b("What is the difference between a bar chart and a histogram?", "A bar chart shows frequencies of categories; a histogram shows the distribution of continuous data with touching bars whose widths show class intervals.", "Histograms need class width and frequency density.", &["presenting"]),
+            b("How should you interpret a statistical claim?", "Check the source, sample size, method, context and whether the data actually supports the claim.", "Correlation does not prove causation.", &["interpreting"]),
+        ],
+        "astronomy" => vec![
+            c("A light year is a unit of {{c1::distance}}, not time.", "", "It is the distance light travels in one year, about 9.5 trillion kilometres.", &["basics"]),
+            b("What is the Hertzsprung-Russell diagram?", "A graph of star luminosity against surface temperature, showing the main sequence, giants, supergiants and white dwarfs.", "Hotter stars are plotted on the left.", &["stars"]),
+            b("What is a terrestrial planet?", "A small, rocky planet with a solid surface, such as Mercury, Venus, Earth or Mars.", "The gas giants are much larger and mostly made of hydrogen and helium.", &["solar-system"]),
+            b("How do you estimate the altitude and azimuth of an object in the sky?", "Altitude is the angle above the horizon and azimuth is the direction measured clockwise from north; use a simple clinometer and compass or a star chart.", "The observer's location and time determine which objects are visible.", &["observing"]),
+            b("What is the fate of a low-mass star like the Sun?", "It expands into a red giant, sheds its outer layers as a planetary nebula and leaves a white dwarf that cools.", "More massive stars end in a supernova, leaving a neutron star or black hole.", &["stars"]),
+            b("What is retrograde motion?", "The apparent backward motion of a planet against the background stars as Earth overtakes it in its orbit.", "It puzzled ancient astronomers and is explained by heliocentric models.", &["solar-system"]),
+            b("What causes a lunar eclipse?", "The Earth passes between the Sun and the Moon, and Earth's shadow falls on the Moon.", "The Moon appears reddish because of sunlight scattered through Earth's atmosphere.", &["earth-moon-sun"]),
+            b("What is the difference between the Doppler shift and cosmological redshift?", "The Doppler shift is a change in observed wavelength due to motion; cosmological redshift is the stretching of light by the expansion of space.", "More distant galaxies show greater redshift.", &["cosmology"]),
+        ],
+        "art-fine-art" => vec![
+            c("GCSE Art work is assessed against four {{c1::assessment objectives}} weighted equally.", "", "Each objective is worth 25% of the marks.", &["assessment"]),
+            b("What is a portfolio?", "A collection of your research, experiments, developments and outcomes that shows the journey of your project.", "It should be organised and annotated clearly.", &["portfolio"]),
+            b("What is refinement in Art?", "Improving and developing your ideas by choosing the strongest elements and making them more effective or personal.", "Show what you changed and why.", &["refining"]),
+            b("How should you prepare for the externally set assignment?", "Research the starting points, develop ideas with studies and experiments, and plan the final outcome before the 10-hour exam.", "Practise the techniques and materials you plan to use.", &["esa"]),
+            b("What does AO3 require?", "Record ideas, observations and insights relevant to your intentions as your work progresses.", "Use drawing, photographs, notes and annotations as evidence.", &["assessment"]),
+            b("What should artist research include?", "Examples of the artist's work, analysis of techniques and ideas, and a clear link to your own developing project.", "Copy and experiment with the artist's methods to learn from them.", &["research"]),
+            b("What should you record in your Art sketchbook?", "Observations, drawings, photographs, colour studies and annotations that explain your thinking and link to your intentions.", "Record from primary sources as well as research images.", &["recording"]),
+            b("How can you experiment with media in Art?", "Try different materials, tools, surfaces and techniques, and annotate what worked and what you would change.", "Test several media before choosing one for the final piece.", &["experimenting"]),
+        ],
+        "food-prep-nutrition" => vec![
+            c("Bacteria multiply fastest in the danger zone, between {{c1::5 °C and 63 °C}}.", "", "Keep food out of the danger zone for as short a time as possible.", &["safety"]),
+            b("What are the main food groups in the Eatwell Guide?", "Fruit and vegetables; potatoes, bread, rice, pasta and other starchy carbohydrates; dairy and alternatives; beans, pulses, fish, eggs, meat and other proteins; oils and spreads.", "Choose a variety of foods in the right proportions.", &["diet"]),
+            b("What is a micronutrient? Name one.", "A vitamin or mineral needed in small amounts, such as vitamin C, calcium or iron.", "Micronutrients do not provide energy but are needed for health.", &["nutrition"]),
+            b("What is food provenance?", "Where a food comes from, how it is produced and how far it travels to reach the consumer.", "Choosing local and seasonal food can reduce food miles.", &["provenance"]),
+            b("What does the NEA food preparation assessment involve?", "A written report and a 3-hour practical exam in which you make three dishes that meet a brief.", "Dishes should show a range of skills and be planned to avoid cross-contamination.", &["nea"]),
+            b("Name two food safety rules for the kitchen.", "Wash hands before cooking and after handling raw meat; keep raw and cooked food separate; cook food thoroughly; chill leftovers quickly.", "Clean surfaces and utensils between tasks to prevent cross-contamination.", &["safety"]),
+            b("What is a dietary need and how can it be met?", "A condition or choice such as diabetes, coeliac disease, vegetarianism or a food allergy; dishes are adapted by replacing ingredients, for example gluten-free flour or plant proteins.", "Always check labels for allergens.", &["diet"]),
+            b("What are the cooking methods for food science experiments?", "Test how ingredients behave, such as starch gelatinisation, protein coagulation, emulsification or raising agents, and record results.", "Explain the science behind what happened.", &["science"]),
+        ],
+        "music" => vec![
+            c("A perfect cadence moves from chord {{c1::V}} to chord I.", "", "It sounds finished; an imperfect cadence (I to V) sounds unfinished.", &["harmony"]),
+            b("What are the three main types of texture?", "Monophonic (one melody), homophonic (melody with chords) and polyphonic (several independent melodies).", "Texture can change within a piece to create contrast.", &["elements"]),
+            b("What is a key signature?", "The sharps or flats written at the start of a staff that show which notes are altered throughout the music.", "It helps you identify the key of a piece.", &["theory"]),
+            b("How do you read a bass clef?", "The bass clef marks F below middle C on the fourth line from the bottom, used for lower instruments and voices.", "Practice recognising notes on ledger lines.", &["score-reading"]),
+            b("What is a set work?", "A piece of music chosen for detailed study, where you learn its context, structure, instruments, textures and musical features.", "Use the correct musical vocabulary when writing about it.", &["set-works"]),
+            b("What is an ostinato?", "A repeated musical pattern, often in the bass, that holds a piece together.", "It can be rhythmic, melodic or harmonic.", &["composition"]),
+            b("What is a solo and ensemble performance?", "A solo is performed by one player; an ensemble is performed by a group, requiring balance, timing and listening.", "Record and evaluate your performances against the criteria.", &["performance"]),
+            b("Name one world or traditional music tradition and one feature.", "For example Indian classical music uses ragas and talas; West African drumming uses polyrhythms and call and response.", "Learn the instruments, context and key features.", &["world-music"]),
+        ],
+        "cambridge-national-it" => vec![
+            c("In a relational database, a {{c1::primary key}} uniquely identifies each record in a table.", "", "A foreign key links to a primary key in another table.", &["databases"]),
+            b("What is a virtual machine?", "Software that imitates a computer so other operating systems or programs can run on one device.", "Virtual machines save hardware costs and make testing easier.", &["systems"]),
+            b("What is a client brief in an IT project?", "The client's requirements for the product, including purpose, audience, features, budget and deadline.", "Check the brief throughout the project to make sure the solution meets it.", &["design"]),
+            b("What is the difference between a LAN and a WAN?", "A LAN covers a small area such as a school; a WAN covers a large area such as the internet or a bank's network.", "The internet is the largest WAN.", &["networks"]),
+            b("What is the purpose of a testing plan?", "To list the tests a product must pass, including normal, extreme and invalid data, so faults are found and fixed.", "Record the expected and actual result for each test.", &["testing"]),
+        ],
+        _ => Vec::new(),
     }
 }
 
@@ -489,20 +931,40 @@ mod tests {
         let cat = catalog();
         let mut curated = 0;
         for subject in &cat {
-            for card in starter_cards(&subject.id) {
+            let cards = starter_cards(&subject.id);
+            assert!(
+                cards.len() >= 8,
+                "{} should have at least 8 built-in cards, got {}",
+                subject.id,
+                cards.len()
+            );
+            let mut fronts = std::collections::HashSet::new();
+            let mut has_cloze = false;
+            for card in &cards {
                 assert!(!card.front.trim().is_empty());
+                assert!(
+                    !card.front.contains("What are the key points of"),
+                    "{} still uses the generic fallback card",
+                    subject.id
+                );
+                assert!(
+                    fronts.insert(card.front.trim().to_lowercase()),
+                    "{} has a duplicate card front: {}",
+                    subject.id,
+                    card.front
+                );
                 if card.card_type == CardType::Basic {
                     assert!(!card.back.trim().is_empty(), "{} basic card needs a back", subject.id);
                 } else {
+                    has_cloze = true;
                     assert!(card.front.contains("{{c") && card.front.contains("::"), "{} cloze syntax", subject.id);
                 }
                 assert!(!card.tags.is_empty());
             }
-            if !starter_cards(&subject.id).is_empty() {
-                curated += 1;
-            }
+            assert!(has_cloze, "{} should include at least one cloze card", subject.id);
+            curated += 1;
         }
-        assert!(curated >= 25, "expected a broad starter library, got {curated} subjects");
+        assert_eq!(curated, cat.len(), "every catalog subject should have starter cards");
     }
 
     #[test]

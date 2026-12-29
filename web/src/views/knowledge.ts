@@ -259,7 +259,7 @@ function resourcesTab(app: App): string {
           <header class="res-group-head"><span class="res-group-icon">${icon(g.icon)}</span><h2>${esc(g.label)}</h2><span>${plural(g.items.length, 'resource')}</span></header>
           <div class="res-grid">${g.items.map((r) => resourceCard(r)).join('')}</div>
         </section>`).join('')}
-    <p class="res-disclaimer">${icon('info')} Links open ${esc(RESOURCE_PROVIDER)} in a new tab. Keystone is not affiliated with them; always check the board, tier and specification for your exam.</p>`;
+    <p class="res-disclaimer">${icon('info')} Links open ${esc(RESOURCE_PROVIDER)} in a new tab. Keystone is not affiliated with them; always check your exam board and tier.</p>`;
 }
 
 function techniquesTab(): string {
@@ -279,19 +279,18 @@ function techniquesTab(): string {
     </div>`;
 }
 
-/** Exam boards and specifications for the student's own subjects and the timetable subjects. */
+/** Exam boards for the student's own subjects and the timetable subjects. */
 function boardsTab(app: App): string {
   const sheets = visibleRagSubjects(app);
   const rows = sheets.map((sheet) => {
     const info = app.catalog.find((x) => x.id === sheet.subjectId);
     const chosen = app.ws.profile?.exam_boards?.[sheet.subjectId] || '';
     const preferred = chosen || defaultBoardFor(sheet.subjectId);
-    const board = preferred || sheet.examBoard || 'GCSE';
+    const board = preferred || sheet.examBoard || '';
+    const label = board && board !== 'Starter sheet' ? board : 'Ask your teacher';
     return `<tr>
       <td><span class="school-subj">${icon(info?.icon || 'book-open')} ${esc(sheet.label)}</span></td>
-      <td><strong>${esc(board)}</strong>${chosen ? '' : ' <small>(default)</small>'}</td>
-      <td>${esc(sheet.spec || 'Check your specification')}</td>
-      <td><span class="badge badge-soft">Check your exam entry</span></td>
+      <td><strong>${esc(label)}</strong></td>
     </tr>`;
   }).join('');
   return `<div class="school-grid">
@@ -300,12 +299,6 @@ function boardsTab(app: App): string {
           <p class="eyebrow">Exam boards</p>
           <h2>Exam boards</h2>
           <p class="school-summary">Keystone materials are matched to the boards named below. Boards and tiers can differ between schools, so check your exam entry statement or ask your teacher.</p>
-          <div class="school-principles">
-            <span class="principle">AQA</span>
-            <span class="principle">Pearson Edexcel</span>
-            <span class="principle">OCR</span>
-            <span class="principle">WJEC Eduqas</span>
-          </div>
         </div>
         <dl class="school-facts">
           <div><dt>Practice questions</dt><dd>Original exam-style questions with mark schemes</dd></div>
@@ -317,10 +310,10 @@ function boardsTab(app: App): string {
       <section class="panel school-panel school-panel-wide">
         <h3>${icon('graduation-cap')} Boards for your subjects</h3>
         <div class="table-wrap"><table class="school-table">
-          <thead><tr><th>Subject</th><th>Board</th><th>Specification</th><th>Source</th></tr></thead>
+          <thead><tr><th>Subject</th><th>Board</th></tr></thead>
           <tbody>${rows}</tbody>
         </table></div>
-        <p class="school-note">Keystone's practice questions are original exam-style questions, not official exam-board questions. Each subject's exam practice tab links to the official past papers, mark schemes and examiner reports for its board.</p>
+        <p class="school-note">Keystone's practice questions are original exam-style questions, not official exam questions. Each subject's exam practice tab links to the official past papers and mark schemes for its board.</p>
       </section>
     </div>`;
 }

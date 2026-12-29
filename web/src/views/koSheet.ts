@@ -27,7 +27,7 @@ export function koMeta(app: App, entry: KnowledgeEntry): KoMeta {
     label: info?.name || sheet?.label || entry.subjectId,
     icon: info?.icon || 'book-open',
     color: info?.color || '#2743e3',
-    board: [sheet?.examBoard, sheet?.spec].filter(Boolean).join(' · '),
+    board: sheet?.examBoard && sheet.examBoard !== 'Starter sheet' ? sheet.examBoard : '',
     paperTitle: paper?.title || '',
   };
 }
@@ -165,7 +165,7 @@ export function renderSheetPaper(app: App, entry: KnowledgeEntry): string {
     </div>
     <footer class="kos-foot">
       <span>${icon('layers')} Keystone · ${esc(meta.label)} · ${esc(entry.title)}</span>
-      <span>Always check against your exam board specification and class notes.</span>
+      <span>Always check against your exam board and class notes.</span>
     </footer>
   </article>`;
 }

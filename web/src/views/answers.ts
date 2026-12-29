@@ -7,7 +7,7 @@
 import type { App } from '../app';
 import type { ModelAnswer } from '../data/schema';
 import { MODEL_ANSWERS, answerById, answerSubjectIds, answersForSubject, exemplarWebSources } from '../data/answers';
-import { esc, icon, plural, tint } from '../ui';
+import { cleanExamBoard, esc, icon, plural, tint } from '../ui';
 import { sectionTabs } from './sectionTabs';
 
 const FALLBACK_LABELS: Record<string, string> = {
@@ -46,7 +46,7 @@ function exemplarPanel(): string {
     <summary>${icon('library')} <span><strong>Where to find real Grade 9 answers on the web</strong><small>${plural(sources.length, 'official or published exemplar source')} — exam-board exemplar packs, examiner reports and trusted model answers</small></span>${icon('chevron-down')}</summary>
     <p class="ans-exemplars-note">${icon('info')} These are real pages published by exam boards and revision publishers. Open them in a new tab to read full exemplar scripts with examiner commentary. Keystone's own answers are original and written to the same mark schemes; each one links to the exact sources it was checked against.</p>
     <ul class="ans-exemplar-list">
-      ${sources.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.label)} ${icon('external-link')}</a>${s.note ? `<small>${esc(s.note)}</small>` : ''}</li>`).join('')}
+      ${sources.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(cleanExamBoard(s.label))} ${icon('external-link')}</a>${s.note ? `<small>${esc(s.note)}</small>` : ''}</li>`).join('')}
     </ul>
   </details>`;
 }
@@ -59,7 +59,7 @@ function answerCard(app: App, a: ModelAnswer): string {
       <span class="ans-marks">${esc(a.gradeNote)}</span>
     </div>
     <h3>${esc(a.title)}</h3>
-    <p class="ans-board">${esc(a.board)}</p>
+    <p class="ans-board">${esc(cleanExamBoard(a.board))}</p>
     <p class="ans-q">${esc(excerpt(a.question, 220))}</p>
     <div class="ans-card-foot">
       <span class="ans-pill">${icon('award')} ${plural(a.whyGrade9.length, 'reason')} it is Grade 9</span>
@@ -84,7 +84,7 @@ function answerDetail(app: App, a: ModelAnswer): string {
       <header class="ans-paper-head">
         <p class="kos-kicker">${icon(subjectIcon(app, a.subjectId))} ${esc(subjectLabel(app, a.subjectId))}${a.topic ? ` · ${esc(a.topic)}` : ''}</p>
         <h1>${esc(a.title)}</h1>
-        <p class="ans-board">${esc(a.board)}</p>
+        <p class="ans-board">${esc(cleanExamBoard(a.board))}</p>
         <div class="ans-meta-chips">
           <span class="chip-soft"><b>${a.marks}</b> marks</span>
           ${a.minutes ? `<span class="chip-soft"><b>${a.minutes}</b> minutes</span>` : ''}
@@ -131,11 +131,11 @@ function answerDetail(app: App, a: ModelAnswer): string {
         <h2>${icon('library')} Read real exemplar answers on the web</h2>
         <p>These are real pages from exam boards and trusted publishers, with official exemplar answers and examiner commentary for this board and question type.</p>
         <ul class="ans-web-list">
-          ${a.webSources.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.label)} ${icon('external-link')}</a>${s.note ? `<small>${esc(s.note)}</small>` : ''}</li>`).join('')}
+          ${a.webSources.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(cleanExamBoard(s.label))} ${icon('external-link')}</a>${s.note ? `<small>${esc(s.note)}</small>` : ''}</li>`).join('')}
         </ul>
       </section>
       <footer class="kos-foot">
-        <span>${icon('layers')} Keystone · Grade 9 model answers · ${esc(a.board)}</span>
+        <span>${icon('layers')} Keystone · Grade 9 model answers · ${esc(cleanExamBoard(a.board))}</span>
         <span>Always check against your exam board mark scheme and class notes.</span>
       </footer>
     </article>

@@ -1,7 +1,7 @@
 import {
-  P2PClient, STORAGE, accountRestoreCloud, apiFetch, checkSignedIn, clearDeviceWorkspace, clearNativeStorage, command, ensureDailyLocalBackup, fetchServerInfo,
-  getCloudMeta, hasAuthToken, initCore, isAbortError, isAiConfigured, isGuestMode, isNewerVersion, isOnline, isWorkspaceUntouched, markWorkspaceTouched,
-  nativeInvoke, replaceWorkspaceFromRecords, resolveServerBase, saveAuthToken, saveCloudMeta, setConnectivity, setGuestMode, stateJson, syncTransport, workspaceIdFor,
+  P2PClient, STORAGE, accountRestoreCloud, apiFetch, checkSignedIn, clearAccountCache, clearDeviceWorkspace, clearNativeStorage, command, ensureDailyLocalBackup, fetchServerInfo,
+  getCloudMeta, hasAuthToken, initCore, isAbortError, isAiConfigured, isGuestMode, isNewerVersion, isOnline, isWorkspaceUntouched, loadAccountCache, markWorkspaceTouched,
+  nativeInvoke, replaceWorkspaceFromRecords, resolveServerBase, saveAccountCache, saveAuthToken, saveCloudMeta, setConnectivity, setGuestMode, stateJson, syncTransport, workspaceIdFor,
 } from './core';
 import { clearPendingRestore, loadPendingRestore } from './backup';
 import { invalidateDocs, setDocListener } from './syncDocs';
@@ -147,6 +147,15 @@ export class App {
     app.catalog = info.catalog;
     app.version = info.version;
     app.ws = JSON.parse(stateJson()) as Workspace;
+    if (app.ws.profile) {
+      // Top up built-in starter decks with the cards shipped in this version.
+      try {
+        const refreshed = command('refresh_study_material');
+        if (refreshed.state) app.ws = JSON.parse(stateJson()) as Workspace;
+      } catch {
+        /* keep the saved workspace */
+      }
+    }
     // Synced preferences may differ from the early mirror read before the engine started.
     applyTheme();
     app.ui = app.defaultUi();
@@ -174,16 +183,22 @@ export class App {
       /* ignore */
     }
     app.pendingGuestSync = wantGuestSync;
-    // Sign in first by default. A saved session opens the desk straight away; otherwise
-    // the first screen asks the student to sign in or continue without an account.
+    // Sign in first by default. A saved session opens the desk straight away, even offline;
+    // otherwise the first screen asks the student to sign in or continue without an account.
     if (!isGuestMode()) {
       const meta = getCloudMeta();
-      const hasHint = Boolean(meta.code || meta.connected || meta.sessionToken) || hasAuthToken();
-      if (!hasHint) {
-        const existing = isOnline() ? await checkSignedIn() : null;
-        if (existing) await app.applyAccountSession(existing);
+      const cached = loadAccountCache();
+      if (cached) app.applyAccountPayload(cached);
+      const hasHint = Boolean(cached || meta.code || meta.connected || meta.sessionToken) || hasAuthToken();
+      if (!app.ui.account) {
+        if (isOnline()) {
+          const existing = await checkSignedIn();
+          if (existing) await app.applyAccountSession(existing);
+        }
+        // Online with no valid session: ask to sign in. Offline with a saved sync session:
+        // keep the desk open and let the server check and sync when the connection returns.
+        if (!app.ui.account && (isOnline() || !hasHint)) app.ui.authGate = true;
       }
-      if (!app.ui.account) app.ui.authGate = true;
     }
     if (wantGuestSync) app.ui.authGate = false;
     if (!app.ui.authGate) {
@@ -386,6 +401,7 @@ export class App {
       subjectCategory: 'all',
       recallSearch: '',
       recallSubject: 'all',
+      recallSource: 'all',
       recallLimit: 20,
       notes: { selectedId: null, search: '', mode: 'live', draft: null, tagFilter: '', subjectFilter: 'all', editingBlock: null, showMarkdownHelp: false },
       subjectPage: { id: null, tab: 'rag', openTopicId: null, focusTopicId: null, focusSubtopicId: null },
@@ -808,7 +824,9 @@ export class App {
       tone = 'offline';
       iconName = 'cloud-off';
       title = 'Offline mode';
-      sub = cloudOn && meta.connected && meta.code ? 'Saved here · syncs when online' : 'Saved on this device';
+      sub = cloudOn && meta.connected && meta.code
+        ? (account ? 'Signed in · syncs when online' : 'Saved here · syncs when online')
+        : 'Saved on this device';
     } else if (account && !account.settings.cloud_sync) {
       tone = 'offline';
       iconName = 'cloud-off';
@@ -1407,11 +1425,14 @@ export class App {
       this.cloudRetryDelay = 4000;
       if (isMobileShell()) void maybeAutoCheckAppUpdate(this);
       this.serverInfo = (await fetchServerInfo()) ?? this.serverInfo;
+      // Validate the saved session first. The app may have opened offline (so the account was
+      // restored from the local cache), or the server session may have ended while away.
+      if (!isGuestMode()) await this.loadAccount().catch(() => undefined);
+      const meta = getCloudMeta();
       if (rerender) this.render();
       else this.refreshSyncPillDom();
-      const meta = getCloudMeta();
-      if (!this.ui.account) void this.loadAccount();
-      if (meta.connected && meta.code && this.ws.profile && !this.ui.onboarding) void this.syncCloud(false);
+      // Push any edits made while offline. Never sync when the server said the session ended.
+      if (meta.connected && meta.code && this.ws.profile && !this.ui.onboarding && !this.ui.authGate) void this.syncCloud(false);
     } else {
       this.ui.cloudStatus = 'offline';
       this.ui.cloudMessage = 'You are offline. Everything is saved on this device and will sync when you reconnect.';
@@ -1583,11 +1604,17 @@ export class App {
   async loadAccount(): Promise<void> {
     try {
       const res = await apiFetch('/api/auth/me', { cache: 'no-store' });
+      // The server answered. 401/403 or authenticated:false means the session really ended.
+      // Any other failed status (for example a 502 while updating) keeps the saved account.
+      if (res.status === 401 || res.status === 403) {
+        this.endCachedSession();
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as Partial<AccountPayload> & { authenticated?: boolean };
       if (data.token) saveAuthToken(data.token);
       if (!data.authenticated || !data.user || !data.code) {
-        this.showGateIfSignedOut();
+        this.endCachedSession();
         return;
       }
       const outcome = await this.applyAccountSession(data as AccountPayload);
@@ -1597,25 +1624,26 @@ export class App {
       }
       if (outcome === 'needs-sync') window.setTimeout(() => void this.syncCloud(false), 300);
     } catch {
-      // Local-only shell or offline: Keystone keeps working on this device.
+      // Local-only shell or offline: keep the saved account and keep working on this device.
     }
   }
 
-  /** Show the first-screen sign in when the saved session has ended and this device is not in guest mode. */
-  private showGateIfSignedOut(): void {
-    if (this.ui.account || isGuestMode() || !isOnline() || this.ui.authGate) return;
-    this.ui.authGate = true;
-    this.ui.onboarding = null;
-    this.ui.modal = null;
-    this.ui.syncTab = 'account';
-    if (!this.isTyping()) this.render();
+  /** The server confirmed the session ended: forget the saved account and show sign in. */
+  private endCachedSession(): void {
+    clearAccountCache();
+    this.ui.account = null;
+    if (isGuestMode()) return;
+    if (!this.ui.authGate) {
+      this.ui.authGate = true;
+      this.ui.onboarding = null;
+      this.ui.modal = null;
+      this.ui.syncTab = 'account';
+      if (!this.isTyping()) this.render();
+    }
   }
 
-  /**
-   * Apply an account reply from /api/auth/*: store who is signed in and decide how this device
-   * should sync. Returns 'needs-sync' when the caller should start a sync.
-   */
-  async applyAccountSession(data: AccountPayload): Promise<'adopted' | 'needs-sync' | 'opted-out'> {
+  /** Apply an account reply to the UI state. Also used to restore the offline account cache. */
+  private applyAccountPayload(data: AccountPayload): void {
     const cloudSync = data.settings?.cloud_sync !== false;
     this.ui.account = {
       authenticated: true,
@@ -1629,6 +1657,18 @@ export class App {
       tags: data.tags || [],
       permissions: data.permissions || [],
     };
+    this.ui.authGate = false;
+  }
+
+  /**
+   * Apply an account reply from /api/auth/*: store who is signed in and decide how this device
+   * should sync. Returns 'needs-sync' when the caller should start a sync.
+   */
+  async applyAccountSession(data: AccountPayload): Promise<'adopted' | 'needs-sync' | 'opted-out'> {
+    this.applyAccountPayload(data);
+    const cloudSync = data.settings?.cloud_sync !== false;
+    // Remember the account on this device so a reload or restart without a connection stays signed in.
+    saveAccountCache(data);
     if (data.restored_from_delete) {
       this.toast('Welcome back! Your account and all your work were restored.', 'success');
     }

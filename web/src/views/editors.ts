@@ -412,7 +412,6 @@ export function renderSubjectModal(app: App): string {
           ${added ? `<span class="badge badge-added">${icon('check')} In your subjects</span>` : ''}
         </div>
         <h3>${esc(s.name)}</h3>
-        <p>${esc(s.spec)}</p>
       </div>
     </div>
     <div class="subject-modal-topics">

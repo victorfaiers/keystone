@@ -152,7 +152,7 @@ function optionCard(app: App, s: Subject, selected: boolean, full: boolean): str
     <span class="option-icon" style="background:${tint(s.color, 0.14)};color:${s.color}">${icon(s.icon)}</span>
     <span class="option-body">
       <span class="option-name">${esc(s.name)}</span>
-      <span class="option-spec">${s.qualification === 'Cambridge National' ? 'Cambridge National' : 'GCSE'} · ${esc(s.spec)}</span>
+      <span class="option-spec">${s.qualification === 'Cambridge National' ? 'Cambridge National' : 'GCSE'}</span>
     </span>
     <span class="option-check" aria-hidden="true">${icon(selected ? 'check' : 'plus')}</span>
   </button>`;

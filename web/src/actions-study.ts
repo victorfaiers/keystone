@@ -6,7 +6,7 @@
 import type { App } from './app';
 import { openAiCards, sendTutorMessage } from './actions';
 import { handleKoAction, handleKoForm, handleKoInput } from './actions-ko';
-import { apiFetch, clearAuthToken, clearDeviceWorkspace, clearNativeStorage, command, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta, setGuestMode } from './core';
+import { apiFetch, clearAccountCache, clearAuthToken, clearDeviceWorkspace, clearNativeStorage, command, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta, setGuestMode } from './core';
 import { activeDecks, activeNotes, subjectIds } from './derive';
 import { KNOWLEDGE } from './data/ko';
 import { PAPER_QUESTIONS } from './data/papers';
@@ -2426,6 +2426,7 @@ async function signOut(app: App): Promise<void> {
     // Offline or server unreachable: sign out locally anyway.
   }
   clearAuthToken();
+  clearAccountCache();
   setGuestMode(false);
   const optedOut = app.ui.account?.settings.cloud_sync === false;
   app.ui.account = null;

@@ -949,7 +949,7 @@ fn session_cookie(token: &str, headers: &HeaderMap) -> String {
         .map(|v| v.eq_ignore_ascii_case("https"))
         .unwrap_or(false);
     let secure = if https { "; Secure" } else { "" };
-    format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{secure}", 60 * 24 * 60 * 60)
+    format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{secure}", 365 * 24 * 60 * 60)
 }
 
 fn clear_cookie(headers: &HeaderMap) -> String {

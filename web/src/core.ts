@@ -10,7 +10,7 @@ import init, {
 } from './wasm/keystone_wasm.js';
 import { DEFAULT_SERVER_URL, GITHUB_REPO, LEGACY_SERVER_URLS } from './serverConfig';
 import type {
-  AccountPayload, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, ServerInfo, ServerUpdateStatus, Subject,
+  AccountPayload, AccountState, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, ServerInfo, ServerUpdateStatus, Subject,
   SyncRecord, VaultFile, VaultPlan, Workspace,
 } from './types';
 import { generateDeviceId, loadJson, randomNonceHex, saveJson, uid } from './ui';
@@ -24,6 +24,8 @@ export const STORAGE = {
   touched: 'keystone.touched.v1',
   /** Session token for native apps (browser pages use the HttpOnly cookie). */
   authToken: 'keystone.auth.token',
+  /** Last signed-in account snapshot, so the desk opens signed in even when offline. */
+  account: 'keystone.account.v1',
   /** Last rendered screen, shown for an instant first paint before the app starts. */
   snapshot: 'keystone.snapshot.v1',
 } as const;
@@ -393,6 +395,62 @@ export function saveAuthToken(token: string | undefined | null): void {
 export function clearAuthToken(): void {
   try {
     localStorage.removeItem(STORAGE.authToken);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Save a sanitised copy of the signed-in account so it survives offline reloads and restarts. */
+export function saveAccountCache(payload: AccountPayload | AccountState | null | undefined): void {
+  if (!payload || !payload.user || typeof payload.code !== 'string' || !payload.code) return;
+  const clean: AccountPayload = {
+    authenticated: true,
+    user: payload.user,
+    code: payload.code,
+    workspace: payload.workspace || '',
+    settings: { cloud_sync: payload.settings?.cloud_sync !== false },
+    is_admin: Boolean(payload.is_admin),
+    is_owner: Boolean(payload.is_owner),
+    role: payload.role,
+    tags: payload.tags || [],
+    permissions: payload.permissions || [],
+  };
+  try {
+    localStorage.setItem(STORAGE.account, JSON.stringify({ savedAt: Date.now(), payload: clean }));
+  } catch {
+    /* storage may be unavailable */
+  }
+}
+
+/** Read the saved signed-in account, or null when this device has none. */
+export function loadAccountCache(): AccountPayload | null {
+  try {
+    const raw = localStorage.getItem(STORAGE.account);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { payload?: Partial<AccountPayload> };
+    const p = parsed?.payload;
+    if (!p || !p.user || typeof p.code !== 'string' || !p.code) return null;
+    return {
+      authenticated: true,
+      user: p.user,
+      code: p.code,
+      workspace: p.workspace || '',
+      settings: { cloud_sync: p.settings?.cloud_sync !== false },
+      is_admin: Boolean(p.is_admin),
+      is_owner: Boolean(p.is_owner),
+      role: p.role,
+      tags: p.tags || [],
+      permissions: p.permissions || [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Forget the saved account on sign-out or when the server ends the session. */
+export function clearAccountCache(): void {
+  try {
+    localStorage.removeItem(STORAGE.account);
   } catch {
     /* ignore */
   }

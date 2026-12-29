@@ -18,7 +18,7 @@
 .topbar-timer.is-running { border-color: rgba(15, 122, 82, 0.35); background: var(--green-soft); }
 .topbar-timer.is-running > .lucide { color: var(--green); }
 .topbar-timer.is-break { background: var(--apricot-soft); border-color: rgba(244, 166, 74, 0.45); }
-.topbar-timer.is-break > .lucide { color: #a85e0c; }
+.topbar-timer.is-break > .lucide { color: var(--amber); }
 .topbar-timer-text { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.1; min-width: 0; }
 .topbar-timer-text > span { font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .topbar-timer-text small { font-size: 10px; font-weight: 600; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 132px; }
@@ -198,7 +198,7 @@
 .sp-rag-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .sp-rag-counts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .sp-rag-counts .chip.tone-red b { color: var(--red); }
-.sp-rag-counts .chip.tone-amber b { color: #b26a00; }
+.sp-rag-counts .chip.tone-amber b { color: var(--amber); }
 .sp-rag-counts .chip.tone-green b { color: var(--green); }
 .sp-rag-hint { margin-top: -6px; font-size: 11.5px; color: var(--faint); }
 .sp-paper { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 14px 16px; box-shadow: var(--shadow-sm); }

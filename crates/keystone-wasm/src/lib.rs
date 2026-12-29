@@ -96,6 +96,15 @@ impl Engine {
                 self.ws.set_daily_goal(goal, now)?;
                 Ok((json!({ "goal": goal.clamp(5, 200) }), true))
             }
+            "update_profile_name" => {
+                let name = args.get("name").and_then(|v| v.as_str()).ok_or("Missing name.")?;
+                let profile = self.ws.set_profile_name(name, now)?;
+                Ok((json!({ "profile": profile }), true))
+            }
+            "refresh_study_material" => {
+                self.ws.refresh_study_material(now);
+                Ok((json!(null), true))
+            }
             "set_profile_prefs" => {
                 let boards: BTreeMap<String, String> = match args.get("exam_boards") {
                     Some(v) => parse_value(Some(v), "exam boards")?,

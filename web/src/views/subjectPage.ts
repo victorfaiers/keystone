@@ -57,13 +57,13 @@ function ragTab(app: App, subjectId: string): string {
         </section>`;
       }).join('');
       return `<section class="rag-paper sp-paper">
-        <header class="rag-paper-head"><div>${sheets.length === 1 ? `<p class="eyebrow">${esc(sheet.examBoard || 'GCSE')}</p>` : ''}<h2>${esc(paper.title)}</h2></div><div class="rag-paper-meta">${ragStackBar(pCounts)}<span>${pCounts.green} green</span></div></header>
+        <header class="rag-paper-head"><div>${sheets.length === 1 && sheet.examBoard && sheet.examBoard !== 'Starter sheet' ? `<p class="eyebrow">${esc(sheet.examBoard)}</p>` : ''}<h2>${esc(paper.title)}</h2></div><div class="rag-paper-meta">${ragStackBar(pCounts)}<span>${pCounts.green} green</span></div></header>
         ${topicBlocks}
       </section>`;
     }).join('');
     if (sheets.length === 1) return blocks;
     return `<div class="sp-sheet" data-sheet="${esc(sheetId)}">
-      <div class="sp-sheet-head"><h2 class="sp-sheet-title">${esc(sheet.label)}</h2><span class="sp-sheet-meta">${esc(sheet.examBoard)}</span></div>
+      <div class="sp-sheet-head"><h2 class="sp-sheet-title">${esc(sheet.label)}</h2>${sheet.examBoard && sheet.examBoard !== 'Starter sheet' ? `<span class="sp-sheet-meta">${esc(sheet.examBoard)}</span>` : ''}</div>
       ${blocks}
     </div>`;
   }).join('');
@@ -246,7 +246,7 @@ export function renderSubjectPage(app: App): string {
         <span class="sp-icon">${icon(s.icon)}</span>
         <div class="sp-title">
           <h1>${esc(s.name)}</h1>
-          <p>${esc(s.spec)}${tier ? ` · ${tier}` : ''}</p>
+          <p>${esc(s.qualification || 'GCSE')}${tier ? ` · ${tier}` : ''}</p>
         </div>
       </div>
     </header>
