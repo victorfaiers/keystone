@@ -80,12 +80,13 @@ export function renderRecall(app: App): string {
   const userCardCount = cards.length - builtInCount;
   const profile = ws.profile!;
   const subjectFilter = ui.recallSubject;
-  const source = ui.recallSource;
+  const source: 'builtin' | 'mine' = ui.recallSource === 'mine' ? 'mine' : 'builtin';
+  const mine = source === 'mine';
   const query = ui.recallSearch.trim().toLowerCase();
   const deckTitles = new Map(decks.map((d) => [d.id, d.title.toLowerCase()]));
-  const filtered = cards
-    .filter((c) => (subjectFilter === 'all' || c.subject_id === subjectFilter))
-    .filter((c) => (source === 'builtin' ? isBuiltInCard(c) : source === 'mine' ? !isBuiltInCard(c) : true))
+  const inSubject = cards.filter((c) => subjectFilter === 'all' || c.subject_id === subjectFilter);
+  const inSource = inSubject.filter((c) => (mine ? !isBuiltInCard(c) : isBuiltInCard(c)));
+  const filtered = inSource
     .filter((c) => {
       if (!query) return true;
       const haystack = `${c.front} ${c.back} ${c.explanation} ${c.tags.join(' ')} ${deckTitles.get(c.deck_id) || ''}`;
@@ -96,11 +97,22 @@ export function renderRecall(app: App): string {
   const subjects = subjectIds(profile).map((id) => subjectInfo(catalog, id));
   const smartQueueSize = Math.max(1, Math.min(profile.daily_goal, analytics.due_now || profile.daily_goal));
   const retention = analytics.retention_30d > 0 ? `${analytics.retention_30d}%` : '—';
-  const sourceTabs: { key: typeof source; label: string }[] = [
-    { key: 'all', label: `All cards · ${cards.length}` },
-    { key: 'builtin', label: `Keystone built-in · ${builtInCount}` },
-    { key: 'mine', label: `My cards · ${userCardCount}` },
+  const tabs: { key: 'builtin' | 'mine'; label: string; icon: string; count: number }[] = [
+    { key: 'builtin', label: 'Keystone built-in', icon: 'layers', count: builtInCount },
+    { key: 'mine', label: 'My cards', icon: 'square-pen', count: userCardCount },
   ];
+  const shownDecks = mine ? userDecks : builtInDecks;
+  const narrowed = inSource.length > 0;
+  const emptyTitle = narrowed
+    ? 'No cards match those filters'
+    : mine
+      ? userCardCount > 0 ? 'No cards you made for this subject yet' : 'You have not made your own cards yet'
+      : builtInCount > 0 ? 'No built-in cards for this subject yet' : 'No built-in cards yet';
+  const emptyText = narrowed
+    ? 'Try a different search or subject.'
+    : mine
+      ? 'Add a card by hand, import a deck, or generate cards from a knowledge organiser, note or AI Tutor chat.'
+      : 'Built-in cards are added for every subject in your profile. Check your subjects in Settings.';
 
   return `<div class="view recall-view">
     <header class="view-head">
@@ -137,40 +149,36 @@ export function renderRecall(app: App): string {
       </div>
     </div>
 
-    <section class="section">
+    <div class="seg-tabs recall-tabs" role="tablist" aria-label="Choose built-in or your own flashcards">
+      ${tabs.map((t) => `<button type="button" class="seg-tab ${source === t.key ? 'is-active' : ''}" role="tab" aria-selected="${source === t.key}" data-action="recall-source" data-source="${t.key}">${icon(t.icon)} ${esc(t.label)} <b>${t.count}</b></button>`).join('')}
+    </div>
+
+    <section class="section recall-decks">
       <div class="section-head">
         <div>
-          <h2 class="section-title">Keystone built-in decks</h2>
-          <p class="section-sub">${plural(builtInDecks.length, 'deck')} · ${plural(builtInCount, 'ready-made card')} covering your whole curriculum</p>
+          <h2 class="section-title">${mine ? 'Your decks' : 'Keystone built-in decks'}</h2>
+          <p class="section-sub">${mine
+            ? `${plural(userDecks.length, 'deck')} · ${plural(userCardCount, 'card')} you made`
+            : `${plural(builtInDecks.length, 'deck')} · ${plural(builtInCount, 'ready-made card')} covering your whole curriculum`}</p>
         </div>
       </div>
-      ${builtInDecks.length === 0
+      ${!mine && builtInDecks.length === 0
         ? `<div class="empty-state compact">${icon('book-open')}<h3>No built-in decks yet</h3><p>Built-in cards are added for every subject in your profile. Check your subjects in Settings.</p></div>`
-        : `<div class="deck-grid">${builtInDecks.map((d) => deckCard(app, d, true)).join('')}</div>`}
+        : `<div class="deck-grid">
+            ${shownDecks.map((d) => deckCard(app, d, !mine)).join('')}
+            ${mine ? `<button type="button" class="deck-add" data-action="new-deck">
+              <span class="deck-add-icon">${icon('plus')}</span>
+              <strong>New deck</strong>
+              <small>Group cards by topic, paper or teacher</small>
+            </button>` : ''}
+          </div>`}
     </section>
 
-    <section class="section">
+    <section class="section recall-library">
       <div class="section-head">
         <div>
-          <h2 class="section-title">Your decks</h2>
-          <p class="section-sub">${plural(userDecks.length, 'deck')} · ${plural(userCardCount, 'card')} you made</p>
-        </div>
-      </div>
-      <div class="deck-grid">
-        ${userDecks.map((d) => deckCard(app, d, false)).join('')}
-        <button type="button" class="deck-add" data-action="new-deck">
-          <span class="deck-add-icon">${icon('plus')}</span>
-          <strong>New deck</strong>
-          <small>Group cards by topic, paper or teacher</small>
-        </button>
-      </div>
-    </section>
-
-    <section class="section">
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">Card library</h2>
-          <p class="section-sub">${filtered.length === cards.length ? plural(cards.length, 'card') : `${filtered.length} of ${cards.length} cards`} · click a card to edit</p>
+          <h2 class="section-title">${mine ? 'Your cards' : 'Built-in cards'}</h2>
+          <p class="section-sub">${filtered.length === inSource.length ? plural(filtered.length, 'card') : `${filtered.length} of ${inSource.length} cards`} · click a card to edit</p>
         </div>
       </div>
       <div class="library-panel">
@@ -186,11 +194,8 @@ export function renderRecall(app: App): string {
           <button type="button" class="btn btn-ghost btn-sm" data-action="export-tsv">${icon('file-down')} Export TSV</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="export-csv">${icon('file-down')} Export CSV</button>
         </div>
-        <div class="chip-row recall-source-filter" role="group" aria-label="Choose built-in or your own cards">
-          ${sourceTabs.map((t) => `<button type="button" class="chip ${source === t.key ? 'is-active' : ''}" data-action="recall-source" data-source="${t.key}" aria-pressed="${source === t.key}">${esc(t.label)}</button>`).join('')}
-        </div>
         ${filtered.length === 0
-          ? `<div class="empty-state compact">${icon('layers')}<h3>${cards.length === 0 ? 'No cards yet' : source === 'mine' && !query && subjectFilter === 'all' ? 'You have not made your own cards yet' : 'No cards match those filters'}</h3><p>${cards.length === 0 ? 'Add a card by hand or let the AI Tutor generate a starter set.' : source === 'mine' && !query && subjectFilter === 'all' ? 'Built-in Keystone cards are above. Add your own card from a class note or a mistake.' : 'Try a different search, source or subject.'}</p><button type="button" class="btn btn-primary btn-sm" data-action="new-card">${icon('plus')} New card</button></div>`
+          ? `<div class="empty-state compact">${icon('layers')}<h3>${esc(emptyTitle)}</h3><p>${esc(emptyText)}</p>${mine ? `<button type="button" class="btn btn-primary btn-sm" data-action="new-card">${icon('plus')} New card</button>` : ''}</div>`
           : `<div class="lib-list">${shown.map((c) => cardRow(app, c, now)).join('')}</div>
              ${filtered.length > shown.length ? `<div class="library-more"><button type="button" class="btn btn-ghost btn-sm" data-action="recall-load-more">Show ${Math.min(30, filtered.length - shown.length)} more cards ${icon('chevron-down')}</button><span>Showing ${shown.length} of ${filtered.length}</span></div>` : ''}`}
       </div>

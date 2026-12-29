@@ -437,10 +437,11 @@ local backups, handoff files and progress tracking.
   hints are hidden on touch screens and in the Android app; tap targets are larger;
   inputs use a 16 px font so Android does not zoom on focus; the safe-area fix keeps
   the top bar clear of the status bar, camera cutout and keyboard.
-- **Home screen widgets** — three native widgets: **Tasks** (open tasks by due date,
-  with week chips, list names and an open/today count), **Timetable** (today's lessons
-  from the imported school calendar) and **Calendar** (week strip with dots plus
-  today's lessons, revision blocks, tasks due and homework weeks). Add them
+- **Home screen widgets** — three native widgets: **School day** (today's real lessons
+  from the imported school calendar, with the current lesson marked, or “No lessons
+  today” plus the next school day), **Tasks** (homework due today or overdue, with
+  week chips and list names; it skips Brain dump notes) and **Calendar** (week strip
+  with dots plus today's lessons, revision blocks and tasks due). Add them
   from Android's widget picker or from **Settings → Data & updates → Home screen
   widgets**. Tap a widget to open its page in the app. The web client sends a compact
   snapshot to the native shell; the widgets redraw when Keystone saves changes, at

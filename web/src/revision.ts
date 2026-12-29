@@ -308,13 +308,14 @@ function normalizeCalendar(parsed: Partial<SchoolCalendar> | null | undefined): 
   if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.events)) return null;
   const events: SchoolEvent[] = parsed.events
     .filter((e): e is SchoolEvent => Boolean(e && typeof e.d === 'string' && typeof e.s === 'string' && typeof e.e === 'string' && typeof e.t === 'string'))
+    .filter((e) => !isJunkEventTitle(e.t))
     .map((e) => ({
       d: e.d.split('T')[0],
       s: e.s,
       e: e.e,
       t: e.t,
       r: typeof e.r === 'string' ? e.r : '',
-      k: typeof e.k === 'string' && e.k ? e.k : null,
+      k: isNonSubjectTitle(e.t) ? null : typeof e.k === 'string' && e.k ? e.k : null,
     }));
   return {
     version: 1,
@@ -486,7 +487,6 @@ const SUBJECT_ALIASES: Record<string, string> = {
   'computer science': 'computer-science',
   'computing': 'computer-science',
   're': 'religious-studies',
-  're (pre)': 'religious-studies',
   'rs': 'religious-studies',
   'religious studies': 'religious-studies',
   'art': 'art-fine-art',
@@ -512,17 +512,43 @@ const SUBJECT_ALIASES: Record<string, string> = {
   'design & technology': 'design-technology',
 };
 
-/** Titles that are never a subject lesson (registration, PSHE, core PE, clubs). */
-const NON_SUBJECT_TITLES = ['pm reg tutor', 'am reg tutor', 'reg tutor', 'registration', 'pshe social science', 'pshe', 'pe core', 'core pe', 'enrichment', 'choir', 'assembly', 'tutor time'];
+/** Titles that are never a GCSE subject lesson (registration, core RE, core PE, PSHE, clubs). */
+const NON_SUBJECT_TITLES = [
+  'pm reg tutor', 'am reg tutor', 'reg tutor', 'registration', 'pshe social science', 'pshe',
+  'pe core', 'core pe', 'enrichment', 'choir', 'assembly', 'tutor time',
+  // PRE is core RE, not the GCSE Religious Studies subject.
+  're (pre)', 're pre', 'pre', 'core re', 're core',
+];
 
 function normaliseTitle(title: string): string {
   return title.toLowerCase().replace(/\s+/g, ' ').replace(/[.,;:]+$/g, '').trim();
 }
 
+/** Core RE, registration and other lessons that are not a GCSE subject. */
+export function isNonSubjectTitle(title: string): boolean {
+  const key = normaliseTitle(title);
+  return Boolean(key) && NON_SUBJECT_TITLES.some((n) => key === n || key.startsWith(`${n} `));
+}
+
+const JUNK_CLASS_CODE = /^\d{1,2}\s*[A-Z]{1,4}(?:[\s/\-–—(]|$)/;
+const JUNK_YEAR_TAG = /\(\s*(?:19|20)?\d{2}\s*[/\-–—]\s*(?:(?:19|20)?\d{2})?\s*\)/;
+const JUNK_CODE_PAIR = /^[A-Z]{2,4}(?:\s*[/\-]\s*[A-Z]{2,4})+(?:\s*\(.*\))?$/;
+
+/** True for meaningless calendar rows that some school exports generate, such as "11ABY/JBL (26/27)". */
+export function isJunkEventTitle(title: string): boolean {
+  const t = title.replace(/\s+/g, ' ').trim();
+  if (!t) return true;
+  if (JUNK_CLASS_CODE.test(t)) return true;
+  if (JUNK_YEAR_TAG.test(t)) return true;
+  if (JUNK_CODE_PAIR.test(t)) return true;
+  return false;
+}
+
 export function matchSubjectId(title: string, catalog: { id: string; name: string; short_name: string }[]): string | null {
   const key = normaliseTitle(title);
   if (!key) return null;
-  if (NON_SUBJECT_TITLES.some((n) => key === n || key.startsWith(`${n} `))) return null;
+  if (isJunkEventTitle(title)) return null;
+  if (isNonSubjectTitle(title)) return null;
   const exists = (id: string) => catalog.some((s) => s.id === id);
   const alias = SUBJECT_ALIASES[key];
   if (alias && exists(alias)) return alias;
@@ -898,6 +924,7 @@ export function importIcsText(
       const e = sameDay ? hhmmFromLocal(occEnd) : '23:59';
       if (minutesOf(e) <= minutesOf(s)) continue;
       const title = ev.summary.slice(0, 80);
+      if (isJunkEventTitle(title)) continue;
       const key = `${d}|${s}|${e}|${title.toLowerCase()}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -1023,7 +1050,7 @@ export function calendarActive(calendar: SchoolCalendar | null): boolean {
 
 export function eventsOnDate(calendar: SchoolCalendar | null, date: string): SchoolEvent[] {
   if (!calendar) return [];
-  return calendar.events.filter((e) => e.d === date).sort((a, b) => a.s.localeCompare(b.s) || a.t.localeCompare(b.t));
+  return calendar.events.filter((e) => e.d === date && !isJunkEventTitle(e.t)).sort((a, b) => a.s.localeCompare(b.s) || a.t.localeCompare(b.t));
 }
 
 function overlapsEvents(startMin: number, endMin: number, events: SchoolEvent[]): boolean {
@@ -1342,7 +1369,7 @@ export interface TimetableExport {
  */
 export function exportTimetableIcs(calendar: SchoolCalendar, now = Date.now()): TimetableExport {
   const events = [...calendar.events]
-    .filter((ev) => /^\d{4}-\d{2}-\d{2}$/.test(ev.d) && /^\d{2}:\d{2}$/.test(ev.s) && /^\d{2}:\d{2}$/.test(ev.e) && minutesOf(ev.e) > minutesOf(ev.s) && ev.t.trim().length > 0)
+    .filter((ev) => /^\d{4}-\d{2}-\d{2}$/.test(ev.d) && /^\d{2}:\d{2}$/.test(ev.s) && /^\d{2}:\d{2}$/.test(ev.e) && minutesOf(ev.e) > minutesOf(ev.s) && ev.t.trim().length > 0 && !isJunkEventTitle(ev.t))
     .sort((a, b) => a.d.localeCompare(b.d) || a.s.localeCompare(b.s) || a.t.localeCompare(b.t));
   const stamp = icsUtcStamp(now);
   const lines: string[] = [

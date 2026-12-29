@@ -355,8 +355,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         app.render();
         break;
       case 'recall-source': {
-        const next = (target.dataset.source || 'all') as 'all' | 'builtin' | 'mine';
-        app.ui.recallSource = next === 'builtin' || next === 'mine' ? next : 'all';
+        app.ui.recallSource = target.dataset.source === 'mine' ? 'mine' : 'builtin';
         app.ui.recallLimit = 20;
         app.render();
         break;
@@ -1262,6 +1261,7 @@ async function submitCardEditor(app: App, form: HTMLFormElement): Promise<void> 
     app.applyState(res.state);
     app.ui.modal = null;
     app.ui.cardDraft = null;
+    app.ui.recallSource = 'mine';
     if (app.ui.route === 'subject') app.ui.subjectPage.tab = 'flashcards';
     app.refreshAnalytics();
     app.scheduleCloudSync();
@@ -1287,6 +1287,7 @@ async function submitDeckEditor(app: App, form: HTMLFormElement): Promise<void> 
     app.applyState(res.state);
     app.ui.modal = null;
     app.ui.deckDraft = null;
+    app.ui.recallSource = 'mine';
     app.scheduleCloudSync();
     app.toast(d.id ? 'Deck saved.' : 'Deck created.', 'success');
     app.render();
@@ -1319,6 +1320,7 @@ async function submitImportTsv(app: App, form: HTMLFormElement): Promise<void> {
     const res = command<{ count: number }>('import_anki_tsv', { deck_id: deckId, text: importText });
     app.applyState(res.state);
     app.ui.modal = null;
+    app.ui.recallSource = 'mine';
     app.ui.importText = '';
     app.ui.importError = '';
     app.refreshAnalytics();

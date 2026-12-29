@@ -248,7 +248,7 @@ body {
   .ko-card-side { flex: none; gap: 6px; }
   .ko-card-meta { white-space: normal; }
   .ko-card-actions { gap: 6px; }
-  .ko-subjects .chip { white-space: normal; }
+  .ko-subjects .chip { flex: none; white-space: nowrap; }
   .chip-row .chip, .chip-row .choice-chip, .chip-row .choice-chip { white-space: normal; }
 
   .seg-tabs, .section-tabs, .modal-tabs, .ko-subjects, .rag-subjects, .pq-subjects,
@@ -256,11 +256,14 @@ body {
     max-width: 100%;
     overflow-x: auto;
     flex-wrap: nowrap;
+    align-items: center;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
   }
-  .seg-tabs::-webkit-scrollbar, .section-tabs::-webkit-scrollbar, .modal-tabs::-webkit-scrollbar { display: none; }
+  .seg-tabs::-webkit-scrollbar, .section-tabs::-webkit-scrollbar, .modal-tabs::-webkit-scrollbar,
+  .ko-subjects::-webkit-scrollbar, .rag-subjects::-webkit-scrollbar, .pq-subjects::-webkit-scrollbar { display: none; }
   .seg-tab, .section-tab { flex: none; }
+  .ko-subjects .chip, .ko-subjects .chip.is-active { flex: none; white-space: nowrap; }
 
   .settings-nav { grid-template-columns: 1fr 1fr; }
   .settings-nav-item span { white-space: normal; overflow-wrap: anywhere; }

@@ -1,22 +1,22 @@
 // Compact snapshots for the Android home screen widgets.
 // Android widgets cannot read the WebView storage, so the web app turns the current
-// tasks, weekly timetable and agenda into small JSON and sends it to the native shell.
+// school day, calendar and homework due dates into small JSON and sends it to the native shell.
 
 import type { App } from './app';
 import { nativeInvoke } from './core';
 import { subjectIds, subjectInfo, taskBuckets } from './derive';
 import type { TaskView } from './taskSystem';
 import {
-  addDaysKey, buildWeekPlan, dateKeyFromLocal, defaultRevisionSubjects, keyFromUtcMs, loadCalendar,
-  loadRevisionStore, loadUserEvents, mondayOf, normalizeRevisionConfig, weekdayIndex,
+  addDaysKey, buildWeekPlan, dateKeyFromLocal, defaultRevisionSubjects, eventsOnDate, keyFromUtcMs,
+  loadCalendar, loadRevisionStore, loadUserEvents, mondayOf, normalizeRevisionConfig,
 } from './revision';
-import type { WeekDayPlan } from './revision';
+import type { SchoolCalendar, WeekDayPlan } from './revision';
 
 export interface WidgetTaskItem {
   title: string;
   subject: string;
   color: string;
-  /** Local date key YYYY-MM-DD, or empty for no due date. */
+  /** Local date key YYYY-MM-DD. */
   due: string;
   priority: string;
   /** List name, for example Homework or Brain dump. */
@@ -52,18 +52,24 @@ export interface WidgetAgendaItem {
   color: string;
 }
 
+export interface WidgetSchoolDay {
+  hasCalendar: boolean;
+  enabled: boolean;
+  /** Local date key for today's lessons. */
+  date: string;
+  /** Today's real lessons from the imported school timetable, sorted by start time. */
+  lessons: WidgetLessonItem[];
+  /** The next school day with lessons, when today has none; null otherwise. */
+  next: { date: string; lessons: WidgetLessonItem[] } | null;
+}
+
 export interface WidgetSnapshot {
   updatedAt: number;
   today: string;
   weekMonday: string;
   tasks: WidgetTaskItem[];
   hasAnyTasks: boolean;
-  timetable: {
-    hasCalendar: boolean;
-    enabled: boolean;
-    /** Seven lists, Monday (0) to Sunday (6). */
-    days: WidgetLessonItem[][];
-  };
+  school: WidgetSchoolDay;
   calendar: {
     /** Day counts for four weeks from the current Monday, for the week strip dots. */
     days: WidgetDayCount[];
@@ -76,18 +82,40 @@ const DAY_MS = 86400000;
 const NEUTRAL_COLOR = '#64748b';
 const AGENDA_DAYS = 14;
 const AGENDA_LIMIT = 90;
+const WIDGET_TASK_LIMIT = 12;
 
 function cleanColor(subjectIdValue: string | null | undefined, catalog: App['catalog']): string {
   if (!subjectIdValue) return NEUTRAL_COLOR;
   return subjectInfo(catalog, subjectIdValue).color || NEUTRAL_COLOR;
 }
 
+function schoolEvents(calendar: SchoolCalendar | null, date: string) {
+  if (!calendar || !calendar.enabled) return [];
+  return eventsOnDate(calendar, date);
+}
+
+function lessonsFor(app: App, calendar: SchoolCalendar | null, date: string): WidgetLessonItem[] {
+  return schoolEvents(calendar, date).map((event) => {
+    const subject = event.k ? app.catalog.find((s) => s.id === event.k) : null;
+    return {
+      start: event.s,
+      end: event.e,
+      title: event.t,
+      room: event.r || '',
+      color: subject ? subject.color || NEUTRAL_COLOR : NEUTRAL_COLOR,
+    };
+  });
+}
+
 export function buildWidgetSnapshot(app: App, now = new Date()): WidgetSnapshot {
   const today = dateKeyFromLocal(now);
   const buckets = taskBuckets(app.ws, today);
-  const ordered: TaskView[] = [...buckets.overdue, ...buckets.today, ...buckets.upcoming, ...buckets.noDate];
 
-  const tasks: WidgetTaskItem[] = ordered.slice(0, 40).map((task) => {
+  // Homework and study tasks with a due date. Brain dump notes and starter checklist
+  // items stay off the widget, so it only shows real work that is due.
+  const scheduled: TaskView[] = [...buckets.overdue, ...buckets.today, ...buckets.upcoming]
+    .filter((task) => Boolean(task.due_date) && task.listKind !== 'brain' && task.listId !== 'brain-dump');
+  const tasks: WidgetTaskItem[] = scheduled.slice(0, WIDGET_TASK_LIMIT).map((task) => {
     const subject = task.subject_id ? subjectInfo(app.catalog, task.subject_id) : null;
     return {
       title: task.title,
@@ -101,28 +129,19 @@ export function buildWidgetSnapshot(app: App, now = new Date()): WidgetSnapshot 
     };
   });
 
-  // Weekly timetable pattern: the usual lessons for each weekday, taken from the imported calendar.
+  // Today's real school day from the imported calendar. No repeating "usual week" guess.
   const calendar = loadCalendar();
-  const timetableDays: WidgetLessonItem[][] = [[], [], [], [], [], [], []];
-  if (calendar && calendar.enabled) {
-    const seen = new Set<string>();
-    for (const event of calendar.events) {
-      const weekday = weekdayIndex(event.d);
-      const key = `${weekday}|${event.s}|${event.e}|${event.t.trim().toLowerCase()}|${event.r.trim().toLowerCase()}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const subject = event.k ? app.catalog.find((s) => s.id === event.k) : null;
-      timetableDays[weekday].push({
-        start: event.s,
-        end: event.e,
-        title: event.t,
-        room: event.r || '',
-        color: subject ? subject.color || NEUTRAL_COLOR : NEUTRAL_COLOR,
-      });
-    }
-    for (const list of timetableDays) {
-      list.sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end) || a.title.localeCompare(b.title));
-      if (list.length > 16) list.length = 16;
+  const enabled = Boolean(calendar && calendar.enabled);
+  const todayLessons = enabled ? lessonsFor(app, calendar, today) : [];
+  let nextSchool: WidgetSchoolDay['next'] = null;
+  if (enabled && todayLessons.length === 0) {
+    for (let i = 1; i <= AGENDA_DAYS; i += 1) {
+      const date = addDaysKey(today, i);
+      const lessons = lessonsFor(app, calendar, date);
+      if (lessons.length > 0) {
+        nextSchool = { date, lessons };
+        break;
+      }
     }
   }
 
@@ -140,7 +159,7 @@ export function buildWidgetSnapshot(app: App, now = new Date()): WidgetSnapshot 
   }
 
   const tasksByDue = new Map<string, TaskView[]>();
-  for (const task of ordered) {
+  for (const task of scheduled) {
     if (!task.due_date) continue;
     const list = tasksByDue.get(task.due_date) || [];
     list.push(task);
@@ -153,8 +172,7 @@ export function buildWidgetSnapshot(app: App, now = new Date()): WidgetSnapshot 
 
   const dayCounts = new Map<string, number>();
   for (const [date, day] of dayMap) {
-    let count = (calendarOn ? day.events.length : 0) + day.blocks.length + (tasksByDue.get(date)?.length || 0);
-    dayCounts.set(date, count);
+    dayCounts.set(date, (calendarOn ? day.events.length : 0) + day.blocks.length + (tasksByDue.get(date)?.length || 0));
   }
   const days: WidgetDayCount[] = [];
   for (let i = 0; i < 28; i += 1) {
@@ -229,10 +247,12 @@ export function buildWidgetSnapshot(app: App, now = new Date()): WidgetSnapshot 
     weekMonday: mondayKey,
     tasks,
     hasAnyTasks: allTasks.length > 0,
-    timetable: {
+    school: {
       hasCalendar: Boolean(calendar),
-      enabled: Boolean(calendar && calendar.enabled),
-      days: timetableDays,
+      enabled,
+      date: today,
+      lessons: todayLessons,
+      next: nextSchool,
     },
     calendar: {
       days,

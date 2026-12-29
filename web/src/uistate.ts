@@ -405,8 +405,8 @@ export interface UIState {
   subjectCategory: string;
   recallSearch: string;
   recallSubject: string;
-  /** Show all cards, Keystone's built-in cards, or the cards the student made. */
-  recallSource: 'all' | 'builtin' | 'mine';
+  /** Flashcard library tab: Keystone's built-in cards, or the cards the student made. */
+  recallSource: 'builtin' | 'mine';
   recallLimit: number;
   notes: {
     selectedId: string | null;

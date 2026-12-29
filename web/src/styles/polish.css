@@ -356,8 +356,8 @@ html[data-theme='dark'] .topbar-avatar, html[data-theme='contrast'] .topbar-avat
 .panel, .library-panel, .deck-card, .stat-tile, .mix-card, .settings-block, .data-card,
 .version-card, .update-row, .backup-block, .sp-card-list, .sp-paper, .vault-rail, .vault-list-col,
 .vault-editor, .tech-card, .school-panel, .pomo-stage, .pomo-config, .pomo-stats, .pomo-tip-grid article,
-.cal-grid-wrap, .cal-plan, .cal-sessions, .pq-runner, .pq-card, .ko-card, .rag-topic, .choice-card,
-.option-card, .account-auth-card, .account-switch, .profile-subject, .backup-row {
+.cal-grid-wrap, .cal-plan, .cal-sessions, .pq-runner, .pq-card, .ko-card, .rag-overview, .rag-stat, .rag-subject,
+.rag-topic, .choice-card, .option-card, .account-auth-card, .account-switch, .profile-subject, .backup-row {
   background: var(--card);
   border: 1px solid var(--line);
   box-shadow: none;
@@ -1608,6 +1608,7 @@ html[data-theme='dark'] .res-link, html[data-theme='contrast'] .res-link { color
 .res-disclaimer .lucide { width: 14px; height: 14px; flex: none; margin-top: 2px; }
 .knowledge-body { margin-top: 14px; }
 .knowledge-view .seg-tabs { margin-top: 2px; max-width: 100%; overflow-x: auto; }
+.recall-tabs { margin: 16px 0 0; }
 
 /* ----------------------------- flashcard legacy surfaces ----------------------------- */
 
@@ -1927,3 +1928,35 @@ html[data-platform="android"] .spotify-host { bottom: calc(16px + env(safe-area-
   .cal-export-actions .btn { flex: 1 1 100%; justify-content: center; }
   .spotify-host { left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: auto; }
 }
+
+/* ==========================================================================
+   Dark-mode repairs: RAG tracker, knowledge filters and flashcard surfaces
+   ========================================================================== */
+
+html[data-theme='dark'] .chip.is-active b,
+html[data-theme='contrast'] .chip.is-active b { color: inherit; }
+
+html[data-theme='dark'] .rag-dial-bg,
+html[data-theme='contrast'] .rag-dial-bg { stroke: rgba(255, 255, 255, 0.14); }
+html[data-theme='dark'] .rag-stack,
+html[data-theme='contrast'] .rag-stack { background: rgba(255, 255, 255, 0.12); }
+html[data-theme='dark'] .rag-seg-untested,
+html[data-theme='contrast'] .rag-seg-untested { background: rgba(255, 255, 255, 0.16); }
+html[data-theme='dark'] .rag-row,
+html[data-theme='contrast'] .rag-row { border-bottom-color: rgba(255, 255, 255, 0.07); }
+html[data-theme='dark'] .rag-dot,
+html[data-theme='contrast'] .rag-dot { background: rgba(255, 255, 255, 0.24); }
+html[data-theme='dark'] .rag-board,
+html[data-theme='contrast'] .rag-board { background: var(--card-2); color: var(--ink-soft); }
+html[data-theme='dark'] .rag-subject.is-active,
+html[data-theme='contrast'] .rag-subject.is-active { box-shadow: 0 0 0 3px var(--subj-tint); }
+html[data-theme='dark'] .ko-card.is-open,
+html[data-theme='contrast'] .ko-card.is-open { border-color: var(--line-strong); }
+html[data-theme='dark'] .lib-row:hover,
+html[data-theme='contrast'] .lib-row:hover { background: var(--paper-2); }
+html[data-theme='dark'] .deck-add,
+html[data-theme='contrast'] .deck-add { background: var(--card-2); }
+html[data-theme='dark'] .stat-tile .stat-icon,
+html[data-theme='contrast'] .stat-tile .stat-icon { background: var(--paper-2); color: var(--accent); }
+html[data-theme='dark'] .library-toolbar,
+html[data-theme='contrast'] .library-toolbar { background: var(--card-2); }

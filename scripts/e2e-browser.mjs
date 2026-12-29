@@ -750,8 +750,8 @@ async function main() {
         afterSchool: schoolDayBlocks.every((b) => toMin(b.start) >= 16 * 60 + 30),
       };
     });
-    // 27 timed events are stored: 25 match a subject and 2 are non-subject events shown in grey.
-    check('imported lessons appear on the calendar as a school week', school.badge === 'School week' && school.events === 25 && school.otherEvents === 2 && school.subjects >= 8, `${school.badge}: ${school.events} lessons, ${school.otherEvents} other events, ${school.subjects} matched subjects`);
+    // 27 timed events are stored: 24 match a GCSE subject; 3 are non-subject events (registration, core PE and core RE) shown in grey.
+    check('imported lessons appear on the calendar as a school week', school.badge === 'School week' && school.events === 24 && school.otherEvents === 3 && school.subjects >= 8, `${school.badge}: ${school.events} lessons, ${school.otherEvents} other events, ${school.subjects} matched subjects`);
     check('revision blocks never overlap lessons and start after school', !school.overlap && school.blocks > 0 && school.afterSchool && /^1[6-9]:\d\d$/.test(school.earliestSchoolBlock || ''), `${school.blocks} blocks; first after-school block at ${school.earliestSchoolBlock}`);
 
     await page.click('[data-action="tt-week"][data-delta="1"]');

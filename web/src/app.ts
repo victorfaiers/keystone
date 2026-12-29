@@ -105,7 +105,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.34';
+  version = '0.1.35';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -408,7 +408,7 @@ export class App {
       subjectCategory: 'all',
       recallSearch: '',
       recallSubject: 'all',
-      recallSource: 'all',
+      recallSource: 'builtin',
       recallLimit: 20,
       notes: { selectedId: null, search: '', mode: 'live', draft: null, tagFilter: '', subjectFilter: 'all', editingBlock: null, showMarkdownHelp: false },
       subjectPage: { id: null, tab: 'rag', openTopicId: null, focusTopicId: null, focusSubtopicId: null },
