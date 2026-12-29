@@ -478,7 +478,8 @@ function attemptHtml(app: App, subjectId?: string): string {
 
 function boardLinksHtml(app: App, subjectId: string): string {
   const board = normaliseBoard(app.ws.profile?.exam_boards?.[subjectId] || defaultBoardFor(subjectId) || '');
-  const links = PAPER_LINKS.filter((l) => l.subjectId === subjectId || l.subjectId === 'all').sort((a, b) => Number(b.board === board) - Number(a.board === board));
+  const matchesBoard = (linkBoard: string) => Boolean(board) && normaliseBoard(linkBoard) === board;
+  const links = PAPER_LINKS.filter((l) => l.subjectId === subjectId || l.subjectId === 'all').sort((a, b) => Number(matchesBoard(b.board)) - Number(matchesBoard(a.board)));
   if (links.length === 0) return '';
   return `<section class="pq-links">
     <header>
@@ -486,8 +487,8 @@ function boardLinksHtml(app: App, subjectId: string): string {
       <p>${board ? `Showing ${esc(board)} first. Official papers are hosted by the exam board and Physics &amp; Maths Tutor.` : 'Open the official papers and mark schemes on the exam board or Physics & Maths Tutor. Set your board in Settings to put it first.'}</p>
     </header>
     <div class="pq-link-grid">
-      ${links.map((l) => `<a class="pq-link-card ${board && l.board === board ? 'is-board' : ''}" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">
-        <span class="pq-link-board">${esc(l.board)}${board && l.board === board ? ' · Your board' : ''}</span>
+      ${links.map((l) => `<a class="pq-link-card ${matchesBoard(l.board) ? 'is-board' : ''}" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">
+        <span class="pq-link-board">${esc(l.board)}${matchesBoard(l.board) ? ' · Your board' : ''}</span>
         <strong>${esc(l.note.split('.')[0])} ${icon('external-link')}</strong>
         <span>${esc(l.note)}</span>
       </a>`).join('')}

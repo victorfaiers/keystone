@@ -531,12 +531,12 @@ async function main() {
     // ---- Past-paper practice ----
     await gotoRoute(page, 'papers', '.papers-view');
     const papersExpected = [
-      { subject: 'Chemistry', count: 2, papers: { 'Paper 1': 15, 'Paper 2': 8 }, boardLink: 'AQA · GCSE Chemistry 8462 (Triple Science)' },
-      { subject: 'Biology', count: 2, papers: { 'Paper 1': 25, 'Paper 2': 8 }, boardLink: 'AQA · GCSE Biology 8461 (Triple Science)' },
-      { subject: 'Physics', count: 2, papers: { 'Paper 1': 26, 'Paper 2': 7 }, boardLink: 'AQA · GCSE Physics 8463 (Triple Science)' },
-      { subject: 'Maths', count: 1, papers: { 'Exam-style questions': 8 }, boardLink: 'Edexcel (Pearson) · GCSE Mathematics (9–1) 1MA1' },
-      { subject: 'English Language', count: 2, papers: { 'Paper 1': 3, 'Paper 2': 3 }, boardLink: 'AQA · GCSE English Language 8700' },
-      { subject: 'English Literature', count: 2, papers: { 'Paper 1': 5, 'Paper 2': 3 }, boardLink: 'AQA · GCSE English Literature 8702' },
+      { subject: 'Chemistry', count: 2, papers: { 'Paper 1': 15, 'Paper 2': 8 }, boardLink: 'AQA', boardUrl: 'aqa.org.uk/subjects/chemistry/gcse/chemistry-8462' },
+      { subject: 'Biology', count: 2, papers: { 'Paper 1': 25, 'Paper 2': 8 }, boardLink: 'AQA', boardUrl: 'aqa.org.uk/subjects/biology/gcse/biology-8461' },
+      { subject: 'Physics', count: 2, papers: { 'Paper 1': 26, 'Paper 2': 7 }, boardLink: 'AQA', boardUrl: 'aqa.org.uk/subjects/physics/gcse/physics-8463' },
+      { subject: 'Maths', count: 1, papers: { 'Exam-style questions': 8 }, boardLink: 'Edexcel (Pearson)', boardUrl: 'qualifications.pearson.com/en/qualifications/edexcel-gcses/mathematics-2015.html' },
+      { subject: 'English Language', count: 2, papers: { 'Paper 1': 3, 'Paper 2': 3 }, boardLink: 'AQA', boardUrl: 'aqa.org.uk/subjects/english/gcse/english-language-8700' },
+      { subject: 'English Literature', count: 2, papers: { 'Paper 1': 5, 'Paper 2': 3 }, boardLink: 'AQA', boardUrl: 'aqa.org.uk/subjects/english/gcse/english-literature-8702' },
     ];
     const paperTabs = await page.$$eval('.pq-subject', (els) => els.map((el) => ({
       label: el.querySelector('strong')?.textContent.trim() || '',
@@ -576,15 +576,15 @@ async function main() {
       for (const [paper, count] of Object.entries(expected.papers)) {
         if (actual.counts[paper] !== count) paperMismatch.push(`${expected.subject} ${paper}: ${actual.counts[paper]} != ${count}`);
       }
-      const official = actual.links.find((l) => l.board.includes(expected.boardLink));
+      const official = actual.links.find((l) => l.board.includes(expected.boardLink) && l.href.includes(expected.boardUrl));
       if (!official || !/^https:\/\//.test(official.href) || official.target !== '_blank') {
         paperMismatch.push(`${expected.subject}: official link ${JSON.stringify(official)}`);
       }
     }
     check('every subject has its paper tabs, question counts and official exam-board link', paperMismatch.length === 0 && totalQuestions === 111, paperMismatch.length ? paperMismatch.join('; ') : `${papersExpected.length} subjects, ${totalQuestions} questions checked`);
     const mathsLinks = paperResults.find((r) => r.subject === 'Maths')?.links || [];
-    const edexcelAt = mathsLinks.findIndex((l) => /Edexcel/.test(l.board) && /Mathematics/.test(l.board));
-    const aqaAltAt = mathsLinks.findIndex((l) => /AQA/.test(l.board) && /alternative board/.test(l.board));
+    const edexcelAt = mathsLinks.findIndex((l) => /Edexcel/.test(l.board) && /edexcel-gcses\/mathematics/.test(l.href));
+    const aqaAltAt = mathsLinks.findIndex((l) => /AQA/.test(l.board) && /mathematics-8300/.test(l.href));
     check('Maths lists Edexcel first with AQA as the alternative board', edexcelAt >= 0 && aqaAltAt > edexcelAt && mathsLinks.some((l) => /Physics & Maths Tutor/.test(l.board)), mathsLinks.map((l) => l.board).join(' | '));
 
     await clickLabelled(page, '.pq-subject', 'Maths');
