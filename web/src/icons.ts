@@ -18,6 +18,7 @@ import {
   Printer, Quote, Film, Video, LayoutGrid, CirclePlay, CloudDownload, Highlighter,
   Captions, CaptionsOff, HardDriveDownload, MousePointerClick,
   Crown, Star, Gem, BellRing, BellOff, Handshake, Gauge, UserRoundX, Image as ImageIcon,
+  Flag, Ban, Compass, CalendarClock, ScanEye, Archive,
 } from 'lucide';
 
 /** Only icons actually used are included, which keeps the JS bundle small. */
@@ -40,6 +41,7 @@ export const ICONS: Record<string, unknown> = {
   Printer, Quote, Film, Video, LayoutGrid, CirclePlay, CloudDownload, Highlighter,
   Captions, CaptionsOff, HardDriveDownload, MousePointerClick,
   Crown, Star, Gem, BellRing, BellOff, Handshake, Gauge, UserRoundX, Image: ImageIcon,
+  Flag, Ban, Compass, CalendarClock, ScanEye, Archive,
 };
 
 /** Replace <i data-lucide="..."> placeholders with inline SVGs. Safe to call after partial DOM updates. */

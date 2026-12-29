@@ -8,6 +8,7 @@ import { ACCENTS, loadPrefs } from '../examStore';
 import { isMobileShell, isTauri, isTouchUI } from '../vault';
 import { modalHeader } from './sync';
 import { feedbackButton } from './feedback';
+import { deviceSummary, installSteps, pwaInfo } from '../pwa';
 import { aiPlanPanel, notificationsPanel, profileIdentityPanel, profileSocialPanel } from './profileSettings';
 
 /** One-line summary of the admin update check for the server admin card. */
@@ -289,19 +290,18 @@ function dataPanel(app: App): string {
     ${appShell && updatesError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(updatesError)}</span></div>` : ''}
     ${appShell && updatesOk ? `<div class="ai-test-result is-ok">${icon('circle-check')} <span>${esc(updatesOk)}</span></div>` : ''}
     ${accountIsAdmin && check.message && !appShell ? `<div class="ai-test-result ${check.ok === true ? 'is-ok' : check.ok === false ? 'is-error' : ''}">${icon(check.ok === true ? 'circle-check' : check.ok === false ? 'circle-alert' : 'info')} <span>${esc(check.message)}</span></div>` : ''}
-    <div class="data-grid">
-      <div class="data-card">
-        <span class="data-icon">${icon('download')}</span>
-        <div><strong>Download my backup</strong><p>One file with your workspace and device data: profile, cards, notes, tasks, review history, calendar, revision plan, exam attempts, mistakes, mocks and custom papers.</p></div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="account-backup">${icon('download')} Export .json</button>
-      </div>
-      <div class="data-card">
-        <span class="data-icon">${icon('upload')}</span>
-        <div><strong>Restore a backup</strong><p>Replace this device's work with a backup file. If you are signed in with cloud sync on, your account copy is updated too.</p></div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="import-workspace">${icon('upload')} Choose .json</button>
+    <div class="settings-block student-backup-block">
+      <div class="settings-block-head"><h3>${icon('archive')} Student backup</h3><span>One file · study data + profile + settings</span></div>
+      <p class="field-help">Save everything in one file: subjects, cards, notes, tasks, review history, calendar, revision plan, practice mistakes, streaks, profile picture, bio, tags, badges, privacy switches, theme and notification settings. Restore it on a new phone, laptop or browser to pick up where you left off. Your AI API key is never written into a backup.</p>
+      <div class="head-actions backup-actions" style="width:auto">
+        <button type="button" class="btn btn-primary" data-action="account-backup">${icon('download')} Save backup file</button>
+        <button type="button" class="btn btn-secondary" data-action="import-workspace">${icon('upload')} Restore from file</button>
         <input type="file" id="import-workspace-input" accept=".json,application/json,.keystone" hidden />
-        ${app.ui.importErrorSettings ? `<p class="form-error">${icon('circle-alert')} ${esc(app.ui.importErrorSettings)}</p>` : ''}
       </div>
+      ${app.ui.importErrorSettings ? `<p class="form-error">${icon('circle-alert')} ${esc(app.ui.importErrorSettings)}</p>` : ''}
+      <p class="field-help">${icon('cloud')} <span>On a new device you can also press <strong>Restore a backup</strong> on the welcome screen. If you are signed in with cloud sync on, the restored copy also updates your account.${app.ui.account ? '' : ' Signed out? The file still restores on this device.'}</span></p>
+    </div>
+    <div class="data-grid">
       <div class="data-card">
         <span class="data-icon">${icon('file-down')}</span>
         <div><strong>Offline transfer</strong><p>Create or open a <code>.keystone</code> file to merge records offline by USB cable or Bluetooth.</p></div>
@@ -333,6 +333,14 @@ function dataPanel(app: App): string {
         <button type="button" class="btn btn-secondary btn-sm" data-action="pin-widget" data-widget="calendar">${icon('calendar-days')} Add Calendar widget</button>
       </div>
     </div>` : ''}
+    <div class="settings-block pwa-block">
+      <div class="settings-block-head"><h3>${icon('smartphone')} Install app &amp; offline use</h3><span>${esc(deviceSummary())}</span></div>
+      ${pwaInfo().mode === 'browser'
+        ? `<p class="field-help">Keystone runs as a web app (PWA). Install it on this device for a full-screen app icon, faster start and offline use. Your study data stays on the device and syncs when you reconnect.</p>
+          <ol class="pwa-steps">${installSteps().map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
+          ${pwaInfo().ios ? '' : `<div class="head-actions" style="width:auto;margin-top:10px"><button type="button" class="btn btn-primary btn-sm" data-action="pwa-install">${icon('download')} ${pwaInfo().canInstall ? 'Install Keystone' : 'Install from browser menu'}</button></div>`}`
+        : `<p class="field-help">${pwaInfo().mode === 'installed' ? 'Keystone is installed on this device. It opens like an app and works offline. Study data and focus sessions stay on the device and sync with your account when you reconnect.' : 'You are using the packaged Keystone app. It already works offline, starts fast and holds every feature.'}</p>`}
+    </div>
     <div class="danger-zone">
       <div><strong>${icon('triangle-alert')} Reset this device</strong><span>Erase the workspace stored in this browser and start setup again. Export first!</span></div>
       <button type="button" class="btn btn-danger btn-sm" data-action="ask-reset">${icon('trash-2')} Reset…</button>

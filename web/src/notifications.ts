@@ -2,7 +2,7 @@
 // Battery-friendly: work is throttled, notifications are grouped and de-duplicated,
 // quiet hours silence the app, and Android uses one inexact daily alarm for task digests.
 import type { App } from './app';
-import { apiFetch, isAppShell, isMobileShell, isOnline, nativeInvoke } from './core';
+import { apiFetch, isAppShell, isMobileShell, isOnline, nativeBackgroundAuth, nativeInvoke } from './core';
 import { defaultRevisionSubjects, buildWeekPlan, keyFromUtcMs, loadCalendar, loadRevisionStore, loadUserEvents, mondayOf, normalizeRevisionConfig } from './revision';
 import { dateKeyFromLocal } from './revision';
 import { subjectIds, subjectInfo, taskBuckets } from './derive';
@@ -65,11 +65,11 @@ export const DEFAULT_NOTIFY: NotifySettings = {
 };
 
 export const NOTIFY_CATEGORIES: { key: NotifyCategory; label: string; description: string; icon: string }[] = [
-  { key: 'updates', label: 'App and server updates', description: 'When a newer Keystone app or server version is ready.', icon: 'download' },
-  { key: 'tasks', label: 'Task reminders', description: 'One short daily reminder when homework is due or overdue.', icon: 'list-checks' },
-  { key: 'study', label: 'Study blocks', description: 'A nudge 10 minutes before a revision block on your timetable.', icon: 'timer' },
-  { key: 'social', label: 'Friends', description: 'New friend requests and accepted requests.', icon: 'users' },
-  { key: 'admin', label: 'Admin alerts', description: 'New feedback and server updates. Only for admin accounts.', icon: 'shield-check' },
+  { key: 'updates', label: 'App and server updates', description: 'When a newer Keystone app or server version is ready. On Android, closed-app checks run about every 6 hours.', icon: 'download' },
+  { key: 'tasks', label: 'Task reminders', description: 'One short daily reminder when homework is due or overdue. On Android this works even when Keystone is closed.', icon: 'list-checks' },
+  { key: 'study', label: 'Study blocks', description: 'A nudge 10 minutes before a revision block on your timetable (while Keystone is open).', icon: 'timer' },
+  { key: 'social', label: 'Friends', description: 'New friend requests and accepted requests. On Android, also checked in the background about every 6 hours.', icon: 'users' },
+  { key: 'admin', label: 'Admin alerts', description: 'New feedback and server updates. Only for admin accounts. On Android, also checked in the background about every 6 hours.', icon: 'shield-check' },
 ];
 
 function clampHour(v: unknown, fallback: number): number {
@@ -269,6 +269,42 @@ export async function syncNativeSchedule(): Promise<void> {
   }
 }
 
+/**
+ * Closed-app background check for Android (WorkManager, periodic every 6 hours).
+ * The native worker polls GET /api/inbox with the session token, needs a network connection,
+ * skips when the battery is low and respects quiet hours. It sends nothing when nothing is new.
+ * On every other platform this is a no-op.
+ */
+export async function syncNativeBackground(app?: App): Promise<void> {
+  if (!isMobileShell()) return;
+  const s = loadNotifySettings();
+  const auth = nativeBackgroundAuth();
+  const profileReady = Boolean(app?.ws?.profile && !app.ui.onboarding && !app.ui.authGate);
+  const isAdmin = Boolean(app?.ui.account?.is_admin);
+  const canPoll = profileReady && Boolean(auth.token) && Boolean(auth.serverUrl);
+  try {
+    await nativeInvoke('background_configure', {
+      configJson: JSON.stringify({
+        enabled: s.enabled && canPoll,
+        updates: s.updates,
+        social: s.social,
+        admin: s.admin && isAdmin,
+        quiet: s.quiet,
+        quietStart: s.quietStart,
+        quietEnd: s.quietEnd,
+        taskHour: s.taskHour,
+        serverUrl: auth.serverUrl,
+        token: auth.token,
+        code: auth.code,
+        since: Date.now(),
+      }),
+    });
+  } catch (error) {
+    // Older builds or non-Android shells do not have this command: ignore quietly.
+    console.warn('Could not configure Android background sync', error);
+  }
+}
+
 /** Daily task digest: one notification when tasks are due or overdue, at the chosen hour. */
 export async function checkTaskDigest(app: App, opts: { force?: boolean } = {}): Promise<boolean> {
   if (!app.ws?.profile || app.ui.onboarding || app.ui.authGate) return false;
@@ -411,6 +447,7 @@ let notifyTimer: number | null = null;
 /** Start the lightweight notification loop (one timer, once) and run the first checks. */
 export function initNotifications(app: App): void {
   void syncNativeSchedule();
+  void syncNativeBackground(app);
   if (notifyTimer === null) {
     notifyTimer = window.setInterval(() => {
       void checkTaskDigest(app);
@@ -426,6 +463,7 @@ export function initNotifications(app: App): void {
 /** Runs when the app returns to the foreground or reconnects: catch up quietly. */
 export function notificationsOnResume(app: App): void {
   void syncNativeSchedule();
+  void syncNativeBackground(app);
   void checkTaskDigest(app);
   void checkAdminAlerts(app);
 }

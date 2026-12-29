@@ -1,5 +1,5 @@
 import type { App } from '../app';
-import type { AdminAccount, AdminCheck, FeedbackItem } from '../types';
+import type { AdminAccount, AdminCheck, AdminReport, FeedbackItem } from '../types';
 import type { AdminTab } from '../uistate';
 import { AI_PROVIDER_PRESETS, adminCan, adminTabAllowed, permissionLabel, providerKeyFor } from '../actions-admin';
 import { esc, fmtRelative, icon, plural } from '../ui';
@@ -12,9 +12,12 @@ const TABS: { id: AdminTab; label: string; icon: string; perm: string }[] = [
   { id: 'backups', label: 'Backups', icon: 'database', perm: 'backups' },
   { id: 'ai', label: 'AI config', icon: 'sparkles', perm: 'ai' },
   { id: 'feedback', label: 'Feedback', icon: 'message-square', perm: 'feedback' },
+  { id: 'reports', label: 'Reports', icon: 'flag', perm: 'accounts' },
   { id: 'server', label: 'Server', icon: 'server', perm: 'server' },
 ];
 
+// Must match the server's ADMIN_PERMISSIONS whitelist exactly: an unknown key would be dropped
+// and an empty list means "all permissions", so never send a key the server does not know.
 const ALL_PERMISSIONS = ['backups', 'accounts', 'health', 'ai', 'server', 'feedback'];
 
 function formatSize(bytes: number): string {
@@ -307,6 +310,59 @@ function feedbackHtml(app: App): string {
     </div>`;
 }
 
+// ----------------------------- reports -----------------------------
+
+function reportReasonLabel(reason: string): string {
+  switch (reason) {
+    case 'harassment': return 'Harassment or bullying';
+    case 'spam': return 'Spam or unwanted requests';
+    case 'inappropriate': return 'Inappropriate name, picture or bio';
+    case 'fake_account': return 'Fake account or impersonation';
+    default: return 'Something else';
+  }
+}
+
+function reportsHtml(app: App): string {
+  const ui = app.ui.admin;
+  const open = ui.reports.filter((r) => r.status === 'open');
+  const closed = ui.reports.filter((r) => r.status !== 'open');
+  const card = (r: AdminReport): string => {
+    const id = esc(r.id);
+    const statusTag = r.status === 'resolved'
+      ? '<span class="admin-tag">Resolved</span>'
+      : r.status === 'dismissed'
+        ? '<span class="admin-tag">Dismissed</span>'
+        : '<span class="admin-owner-badge is-admin">Open</span>';
+    return `<div class="admin-card">
+      <div class="admin-card-top">
+        <div class="admin-card-who">
+          <strong>${icon('flag')} ${esc(reportReasonLabel(r.reason))} ${statusTag}</strong>
+          <small>Reporter: ${esc(r.reporter_name || 'Unknown')} (@${esc(r.reporter_username || 'unknown')}) · Target: ${esc(r.target_name || 'Unknown')} (@${esc(r.target_username || 'unknown')}) · ${esc(fmtRelative(r.created_at))}</small>
+        </div>
+        <div class="admin-card-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-action="admin-report-status" data-id="${id}" data-status="resolved" ${r.status === 'resolved' ? 'disabled' : ''}>${icon('check')} Resolve</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="admin-report-status" data-id="${id}" data-status="dismissed" ${r.status === 'dismissed' ? 'disabled' : ''}>${icon('x')} Dismiss</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="admin-report-status" data-id="${id}" data-status="open" ${r.status === 'open' ? 'disabled' : ''}>${icon('rotate-ccw')} Reopen</button>
+        </div>
+      </div>
+      ${r.note ? `<div class="admin-feedback-msg">${esc(r.note)}</div>` : ''}
+      <p class="field-help">${icon('info')} <span>Reporter ID: <code>${esc(r.reporter)}</code> · Target ID: <code>${esc(r.target)}</code>. To stop contact, the student can block the account from their friends list. Blocking hides both profiles from each other and cancels the friendship.</span></p>
+    </div>`;
+  };
+  return `<div class="admin-head">
+      <div>
+        <h3>${icon('flag')} Safety reports</h3>
+        <p>${plural(open.length, 'open report')} · ${closed.length} handled. Students send these from the Friends panel: harassment, spam, inappropriate content, fake accounts or other.</p>
+      </div>
+      ${refreshButton(app)}
+    </div>
+    <div class="admin-list">
+      ${open.map(card).join('')}
+      ${closed.map(card).join('')}
+      ${ui.reports.length === 0 ? `<div class="empty-soft"><p>No reports yet. Students can report an account from Friends with the flag button.</p></div>` : ''}
+    </div>`;
+}
+
 // ----------------------------- server -----------------------------
 
 function serverHtml(app: App): string {
@@ -355,7 +411,7 @@ export function renderAdminModal(app: App): string {
   const roleBadge = owner
     ? `<span class="admin-owner-badge">${icon('shield-check')} Owner</span>`
     : `<span class="admin-owner-badge is-admin">${icon('key-round')} Admin</span>`;
-  const content = tab === 'accounts' ? accountsHtml(app) : tab === 'backups' ? backupsHtml(app) : tab === 'ai' ? aiHtml(app) : tab === 'feedback' ? feedbackHtml(app) : tab === 'server' ? serverHtml(app) : overviewHtml(app);
+  const content = tab === 'accounts' ? accountsHtml(app) : tab === 'backups' ? backupsHtml(app) : tab === 'ai' ? aiHtml(app) : tab === 'feedback' ? feedbackHtml(app) : tab === 'reports' ? reportsHtml(app) : tab === 'server' ? serverHtml(app) : overviewHtml(app);
   return `<div class="modal-backdrop" data-action="modal-backdrop">
     <div class="modal modal-xl" role="dialog" aria-modal="true" aria-label="Admin panel">
       ${modalHeader(`Admin · @${account.user.username || account.user.name || 'account'}`, 'Admin <em>panel.</em>')}

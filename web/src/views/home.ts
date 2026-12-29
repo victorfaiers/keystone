@@ -1,7 +1,9 @@
 import type { App } from '../app';
 import { examSprint, subjectIds, subjectInfo, subjectStats, taskBuckets } from '../derive';
 import { findTaskSubtopic, subjectRagCounts } from '../taskLinks';
+import { studyStats } from '../studyStats';
 import { dateKey, dueLabel, esc, examCountdown, greeting, icon, plural, tint, todayKey } from '../ui';
+import { formatFocusMinutes } from './friends';
 
 function subjectMeta(profile: { maths_tier: string; science_tier: string; science_route: string }, subject: { id: string; qualification: string }): string {
   if (subject.id === 'mathematics') return `Maths · ${profile.maths_tier === 'higher' ? 'Higher' : 'Foundation'}`;
@@ -30,6 +32,9 @@ export function renderHome(app: App): string {
   const ids = subjectIds(profile);
   const subjects = ids.map((id) => ({ subject: subjectInfo(catalog, id), stats: subjectStats(ws, id, now), rag: subjectRagCounts(app, id) }));
   const retention = analytics.retention_30d > 0 ? `${analytics.retention_30d}%` : '—';
+  // A true study streak: days in a row with at least one recorded focus session (local or synced).
+  const focus = studyStats(app);
+  const streakDays = Math.max(analytics.streak, focus.streak_days);
 
   return `<div class="view home-view">
     <header class="view-head home-head">
@@ -142,8 +147,8 @@ export function renderHome(app: App): string {
           <div class="mini-card streak-mini">
             <span class="mini-icon flame">${icon('flame')}</span>
             <span class="mini-label">Study streak</span>
-            <span class="mini-big">${analytics.streak}<small>${analytics.streak === 1 ? 'day' : 'days'}</small></span>
-            <span class="mini-sub">${plural(analytics.reviews_last_7_days.reduce((n, d) => n + d.reviews, 0), 'review')} this week</span>
+            <span class="mini-big">${streakDays}<small>${streakDays === 1 ? 'day' : 'days'}</small></span>
+            <span class="mini-sub">${focus.week_minutes > 0 ? `${esc(formatFocusMinutes(focus.week_minutes))} focus this week · best ${focus.best_streak} days` : `${plural(analytics.reviews_last_7_days.reduce((n, d) => n + d.reviews, 0), 'review')} this week · log a focus session`}</span>
           </div>
         </div>
         <section class="panel home-stats">

@@ -363,6 +363,8 @@ export function renderAuthGate(app: App): string {
       </div>
       <div class="auth-gate-skip-row">
         <button type="button" class="btn btn-secondary" data-action="auth-gate-sync">${icon('key-round')} Sync without an account</button>
+        <button type="button" class="btn btn-secondary" data-action="ob-restore-backup">${icon('upload')} Restore a backup</button>
+        <input type="file" id="ob-restore-input" accept=".json,application/json,.keystone" hidden />
         <button type="button" class="btn btn-ghost" data-action="auth-gate-skip">Continue without an account</button>
         <p class="field-help">${icon('info')} <span>Without an account, your work stays on this device, or you can share one sync code across your devices. You can sign in later in Settings → Data &amp; updates → Account.</span></p>
       </div>

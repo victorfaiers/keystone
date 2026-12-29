@@ -14,6 +14,7 @@ export type Route =
   | 'papers'
   | 'progress'
   | 'tutor'
+  | 'coach'
   | 'notes'
   | 'tasks'
   | 'focus'
@@ -198,6 +199,10 @@ export interface UserProfile {
   show_badges: boolean;
   share_study_time: boolean;
   allow_friends: boolean;
+  /** When true, only accepted friends can see the photo, bio, badges and focus time. */
+  private_profile?: boolean;
+  /** Current study streak in days, worked out from merged focus sessions. */
+  streak_days?: number;
 }
 
 /** Limits of the server AI for the signed-in account's plan. */
@@ -225,8 +230,17 @@ export interface SocialPerson {
   /** Focus minutes this week, or null when the friend does not share study time. */
   week_minutes: number | null;
   sharing: boolean;
+  private_profile?: boolean;
+  /** Current study streak in days (hidden on private profiles until you are friends). */
+  streak_days?: number;
   friendship_id?: string;
   request_id?: string;
+}
+
+export interface BlockedPerson {
+  id: string;
+  name: string;
+  username: string;
 }
 
 export interface SocialPayload {
@@ -234,10 +248,53 @@ export interface SocialPayload {
   message?: string;
   error?: string;
   week_key: string;
-  me: { friend_code: string; study_minutes: number; share_study_time: boolean; allow_friends: boolean };
+  me: {
+    friend_code: string;
+    study_minutes: number;
+    share_study_time: boolean;
+    allow_friends: boolean;
+    private_profile?: boolean;
+    streak_days?: number;
+    best_streak?: number;
+    today_minutes?: number;
+  };
   friends: SocialPerson[];
   incoming: SocialPerson[];
   outgoing: SocialPerson[];
+  blocked?: BlockedPerson[];
+}
+
+/** Focus minutes and streak worked out from merged study sessions. */
+export interface StudyStats {
+  week_minutes: number;
+  today_minutes: number;
+  streak_days: number;
+  best_streak: number;
+  total_minutes: number;
+  total_sessions: number;
+}
+
+/** Reply from POST /api/study/sync. */
+export interface StudySyncReply extends StudyStats {
+  ok: boolean;
+  merged: number;
+  received: number;
+  week_key: string;
+}
+
+/** One safety report shown in the admin panel. */
+export interface AdminReport {
+  id: string;
+  reporter: string;
+  reporter_name: string;
+  reporter_username: string;
+  target: string;
+  target_name: string;
+  target_username: string;
+  reason: string;
+  note: string;
+  status: string;
+  created_at: number;
 }
 
 /** A key the student saved on this device to use their own AI provider. */

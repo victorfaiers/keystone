@@ -1,5 +1,5 @@
 import type {
-  AccountState, AdminAccount, AdminAiConfig, AdminBackup, AdminOverview, Card, CardType, ChatMsg, FeedbackItem,
+  AccountState, AdminAccount, AdminAiConfig, AdminBackup, AdminOverview, AdminReport, Card, CardType, ChatMsg, FeedbackItem,
   GeneratedCard, NoteLinks, OnboardingInput, P2PStatus, Priority, Profile, Route, ScienceRoute, ServerUpdateStatus,
   TaskKind, TaskListKind, Tier, VaultPlan,
 } from './types';
@@ -329,7 +329,7 @@ export interface FeedbackDraft {
   sent: boolean;
 }
 
-export type AdminTab = 'overview' | 'accounts' | 'backups' | 'ai' | 'feedback' | 'server';
+export type AdminTab = 'overview' | 'accounts' | 'backups' | 'ai' | 'feedback' | 'reports' | 'server';
 
 /** Admin panel state (only used by owner and admin accounts). */
 export interface AdminUi {
@@ -345,6 +345,7 @@ export interface AdminUi {
   editingAccountId: string | null;
   backups: AdminBackup[];
   feedback: FeedbackItem[];
+  reports: AdminReport[];
   aiDraft: { provider: string; base_url: string; api_key: string; model: string };
   ai: AdminAiConfig | null;
   aiSavedToFile: boolean;
@@ -389,6 +390,18 @@ export interface FriendsUi {
   query: string;
   online: boolean;
   loaded: boolean;
+  /** Account open in the report form, or null when the form is closed. */
+  report: { id: string; name: string; username: string } | null;
+}
+
+/** AI study coach page: reads real results and suggests what to review next. */
+export interface CoachUi {
+  loading: boolean;
+  error: string;
+  text: string;
+  at: number | null;
+  /** True when the last plan came from the student's own AI key. */
+  ownKey: boolean;
 }
 
 export type ModalKind =
@@ -473,6 +486,8 @@ export interface UIState {
   };
   tasks: { filter: 'today' | 'upcoming' | 'open' | 'done'; subject: string; list: string };
   tutor: { subjectId: string; messages: ChatMsg[]; loading: boolean; error: string; input: string; useKnowledge: boolean };
+  /** AI study coach: plan text, timestamp and loading state. */
+  coach: CoachUi;
   paletteQuery: string;
   study: StudyState | null;
   focus: FocusState;

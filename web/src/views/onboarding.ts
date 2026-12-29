@@ -59,6 +59,8 @@ function stepOne(app: App): string {
       <div class="head-actions" style="width:auto;gap:8px">
         <button type="button" class="btn btn-secondary btn-sm" data-action="ob-sync">${icon('log-in')} Log in</button>
         <button type="button" class="btn btn-ghost btn-sm" data-action="auth-gate-sync">${icon('key-round')} Sync without an account</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="ob-restore-backup">${icon('upload')} Restore a backup</button>
+        <input type="file" id="ob-restore-input" accept=".json,application/json,.keystone" hidden />
       </div>
     </div>`}
   </div>`;

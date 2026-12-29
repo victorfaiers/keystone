@@ -9,7 +9,7 @@ import { copyText, generateSyncCode } from './ui';
 import { subjectIds, subjectInfo } from './derive';
 import { applyTheme, loadPrefs, savePrefs } from './examStore';
 import type { AccentName, DensityName, FontName, FontSizeName } from './examStore';
-import type { AdminAccount, AdminAiConfig, AdminBackup, AdminOverview, FeedbackItem, ServerUpdateStatus } from './types';
+import type { AdminAccount, AdminAiConfig, AdminBackup, AdminOverview, AdminReport, FeedbackItem, ServerUpdateStatus } from './types';
 import type { AdminTab } from './uistate';
 import {
   DEFAULT_PAUSED_SUBJECTS, defaultRevisionSubjects, loadRevisionStore, normalizeRevisionConfig, revisionMinutes, saveRevisionStore,
@@ -73,6 +73,7 @@ const TAB_PERMISSION: Record<AdminTab, string> = {
   backups: 'backups',
   ai: 'ai',
   feedback: 'feedback',
+  reports: 'accounts',
   server: 'server',
 };
 
@@ -83,7 +84,7 @@ export function adminTabAllowed(app: App, tab: AdminTab): boolean {
 
 function firstAllowedTab(app: App, wanted: AdminTab): AdminTab {
   if (adminTabAllowed(app, wanted)) return wanted;
-  const order: AdminTab[] = ['overview', 'accounts', 'backups', 'ai', 'feedback', 'server'];
+  const order: AdminTab[] = ['overview', 'accounts', 'backups', 'ai', 'feedback', 'reports', 'server'];
   return order.find((t) => adminTabAllowed(app, t)) || 'overview';
 }
 
@@ -133,6 +134,9 @@ export async function loadAdmin(app: App): Promise<void> {
     } else if (ui.tab === 'feedback') {
       const res = await adminRequest<{ feedback: FeedbackItem[] }>('/api/admin/feedback');
       ui.feedback = res.feedback || [];
+    } else if (ui.tab === 'reports') {
+      const res = await adminRequest<{ reports: AdminReport[] }>('/api/admin/reports');
+      ui.reports = res.reports || [];
     } else if (ui.tab === 'server') {
       await loadServerStatus(app);
     }
@@ -301,7 +305,7 @@ export async function handleCustomAction(app: App, action: string, target: HTMLE
         return true;
       case 'admin-tab': {
         const tab = ds.tab as AdminTab;
-        if (!['overview', 'accounts', 'backups', 'ai', 'feedback', 'server'].includes(tab)) return true;
+        if (!['overview', 'accounts', 'backups', 'ai', 'feedback', 'reports', 'server'].includes(tab)) return true;
         if (!adminTabAllowed(app, tab)) {
           app.toast('This admin account does not have permission for that tab.', 'info');
           return true;
@@ -437,6 +441,14 @@ export async function handleCustomAction(app: App, action: string, target: HTMLE
         const res = await adminRequest<{ feedback: FeedbackItem[]; message?: string }>('/api/admin/feedback/delete', { id });
         ui.feedback = res.feedback || [];
         ui.message = res.message || '';
+        ui.ok = true;
+        app.render();
+        return true;
+      }
+      case 'admin-report-status': {
+        const res = await adminRequest<{ reports: AdminReport[]; message?: string }>('/api/admin/reports/status', { id, status: ds.status || 'resolved' });
+        ui.reports = res.reports || [];
+        ui.message = res.message || 'Report updated.';
         ui.ok = true;
         app.render();
         return true;
@@ -711,6 +723,10 @@ export async function handleCustomForm(app: App, form: HTMLFormElement): Promise
       // The account is deleted on the server. Clear this device and return to the sign-in screen.
       clearAuthToken();
       setGuestMode(false);
+      try {
+        const { syncNativeBackground } = await import('./notifications');
+        await syncNativeBackground();
+      } catch { /* ignore */ }
       await clearNativeStorage();
       const meta = getCloudMeta();
       saveCloudMeta({ ...meta, connected: false, code: '', cursor: 0, lastSyncAt: null, sessionToken: '' });

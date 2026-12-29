@@ -15,6 +15,7 @@ import { questionInRagTopic } from './data/topicAliases';
 import type { KnowledgeEntry, PaperQuestion } from './data/schema';
 import { clampConfig, loadPomo, modeMinutes, nextAfterFinish, savePomo } from './pomodoro';
 import type { PomoTarget } from './pomodoro';
+import { syncStudyActivity } from './profileStore';
 import { findSubtopic, subjectRagCounts, subtopicSelectHtml } from './taskLinks';
 import {
   applyTheme, checkedPoints, customPaperId, customPaperKey, dismissNotice, gradeFromPoints, loadActiveAttempt, loadCustomPapers,
@@ -1099,6 +1100,8 @@ function logFocusSession(app: App, minutes: number): void {
   store.log.push({ at: Date.now(), minutes, mode: 'focus', subjectId: store.target?.subjectId || store.subjectId, label });
   store.log = store.log.slice(-200);
   savePomo(store);
+  // Fill the shared weekly total and streak by themselves: upload the new session now.
+  void syncStudyActivity(app);
 }
 
 function setFocusMode(app: App, mode: PomodoroMode, resetRound = false): void {
@@ -2483,6 +2486,11 @@ async function signOut(app: App): Promise<void> {
   clearAuthToken();
   clearAccountCache();
   setGuestMode(false);
+  // Stop the Android background inbox check: there is no signed-in account any more.
+  try {
+    const { syncNativeBackground } = await import('./notifications');
+    await syncNativeBackground();
+  } catch { /* ignore */ }
   const optedOut = app.ui.account?.settings.cloud_sync === false;
   app.ui.account = null;
   app.ui.modal = null;

@@ -12,6 +12,8 @@ import { activeCards, activeDecks, activeNotes, subjectIds, subjectInfo } from '
 import { choiceQuestion } from './choiceCards';
 import { handleCustomAction, handleCustomChange, handleCustomForm } from './actions-admin';
 import { handleAvatarFile, handleProfileAction, handleProfileChange, handleProfileForm, handleProfileInput } from './actions-profile';
+import { handleCoachAction } from './coach';
+import { saveLocalProfile } from './profileStore';
 import { notifyUpdateAvailable } from './notifications';
 import { composeNoteFolder, parseNoteFolder, subjectLabelForId, treeForFolder } from './noteTopics';
 import { mountIcons } from './icons';
@@ -99,6 +101,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
   const id = ds.id || '';
   try {
     if (await handleProfileAction(app, action, target)) return;
+    if (handleCoachAction(app, action)) return;
     if (await handleCustomAction(app, action, target)) return;
     switch (action) {
       // ---------- shell & modals ----------
@@ -222,6 +225,11 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         app.ui.onboarding = null;
         app.render();
         break;
+      case 'ob-restore-backup': {
+        const input = document.getElementById('ob-restore-input') as HTMLInputElement | null;
+        input?.click();
+        break;
+      }
       case 'ob-sync':
         openSync(app);
         break;
@@ -2721,6 +2729,21 @@ async function processBackupRestore(app: App, file: File): Promise<void> {
     app.ws = ws;
     invalidateDocs();
     applyTheme();
+    // Put the backed-up profile (picture, bio, tags, badges, privacy switches) back in place.
+    // saveLocalProfile marks it pending, so a signed-in account is updated online or on reconnect.
+    if (parsed.kind === 'full' && parsed.profile) {
+      const p = parsed.profile;
+      saveLocalProfile(app, {
+        bio: typeof p.bio === 'string' ? p.bio : '',
+        avatar: typeof p.avatar === 'string' ? p.avatar : '',
+        tags: Array.isArray(p.tags) ? p.tags.slice(0, 5) : [],
+        badges: Array.isArray(p.badges) ? p.badges.slice(0, 40) : [],
+        show_badges: p.show_badges !== false,
+        share_study_time: p.share_study_time !== false,
+        allow_friends: p.allow_friends !== false,
+        private_profile: p.private_profile === true,
+      });
+    }
     app.ui.importErrorSettings = '';
     app.ui.notes.draft = null;
     app.ui.notes.selectedId = null;
@@ -2735,6 +2758,9 @@ async function processBackupRestore(app: App, file: File): Promise<void> {
       return;
     }
     app.ensureNoteDraft(null, true);
+    // A restored backup with a profile is a ready desk: leave onboarding and the welcome gate.
+    app.ui.onboarding = null;
+    app.ui.authGate = false;
     app.ui.modal = null;
     app.ui.route = 'home';
     setHash('home');
@@ -2965,7 +2991,7 @@ export async function handleChange(app: App, el: HTMLInputElement | HTMLTextArea
       await processVaultPicked(app, files);
       return;
     }
-    if (target.id === 'import-workspace-input') {
+    if (target.id === 'import-workspace-input' || target.id === 'ob-restore-input') {
       const file = target.files?.[0];
       target.value = '';
       if (file) await processBackupRestore(app, file);

@@ -12,10 +12,14 @@ import './styles/customisation.css';
 import './styles/sheets.css';
 import './styles/mobile.css';
 import './styles/profile.css';
+import './styles/coach.css';
 import { App } from './app';
 import { isMobileShell } from './core';
+import { initPwa } from './pwa';
 
 if (isMobileShell()) document.documentElement.classList.add('is-mobile-shell');
+// Recognise the device, catch the PWA install prompt early and ask to keep the offline copy.
+initPwa();
 
 const root = document.getElementById('app');
 if (!root) throw new Error('Missing #app root element.');
@@ -44,7 +48,12 @@ if ('serviceWorker' in navigator && !('__TAURI_INTERNALS__' in window) && window
   });
 }
 
-App.boot(root).catch((error: unknown) => {
+App.boot(root).then((app) => {
+  // The install prompt arrived late, or the app was just installed: refresh the settings card.
+  window.addEventListener('keystone:pwa', () => {
+    if (app.ui.modal === 'settings') app.render();
+  });
+}).catch((error: unknown) => {
   console.error('Keystone failed to start', error);
   const message = error instanceof Error ? error.message : String(error);
   root.innerHTML = `<div class="boot-screen boot-error">

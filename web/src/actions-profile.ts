@@ -3,21 +3,22 @@ import type { App } from './app';
 import { AI_PROVIDER_PRESETS } from './actions-admin';
 import { checkBadges } from './badges';
 import {
-  fetchAiPlan, isOnline, loadOwnAiKey, saveOwnAiKey, saveAccountCache, socialRemove, socialRequest, socialRespond, updateAccountProfile,
+  fetchAiPlan, isOnline, loadOwnAiKey, saveOwnAiKey, saveAccountCache, socialBlock, socialRemove, socialReport, socialRequest, socialRespond, socialUnblock, updateAccountProfile,
 } from './core';
 import { mountIcons } from './icons';
 import {
   checkAdminAlerts, checkTaskDigest, clearNotifyHistory, getNotify, markAllRead, markNotifyRead,
-  pushNotification, refreshNotifyDots, requestNotifyPermission, saveNotifySettings, syncNativeSchedule,
+  pushNotification, refreshNotifyDots, requestNotifyPermission, saveNotifySettings, syncNativeBackground, syncNativeSchedule,
 } from './notifications';
 import {
   CURATED_TAGS, afterAccountLoaded, clearSocialCache, loadSocialCache, localProfile, pushLocalProfile, refreshSocial, saveLocalProfile, saveSocialCache, syncStudyActivity,
 } from './profileStore';
 import type { Route, SocialPayload } from './types';
+import { promptPwaInstall } from './pwa';
 import { copyText, icon } from './ui';
 
 const MAX_TAGS = 5;
-const PROFILE_TOGGLES = ['social_enabled', 'allow_friends', 'share_study_time', 'show_badges'] as const;
+const PROFILE_TOGGLES = ['social_enabled', 'allow_friends', 'share_study_time', 'show_badges', 'private_profile'] as const;
 const NOTIFY_TOGGLES = ['enabled', 'updates', 'tasks', 'study', 'social', 'admin'] as const;
 
 function msg(error: unknown): string {
@@ -111,11 +112,12 @@ function openNotifyTarget(app: App, route: string): void {
   }
   if (target === 'friends') {
     app.ui.modal = 'friends';
+    app.ui.friends.report = null;
     app.render();
     void refreshSocial(app);
     return;
   }
-  const routes: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'notes', 'tasks', 'focus', 'videos', 'answers'];
+  const routes: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'coach', 'notes', 'tasks', 'focus', 'videos', 'answers'];
   if (routes.includes(target as Route)) app.go(target as Route);
   else app.render();
 }
@@ -127,15 +129,73 @@ export async function handleProfileAction(app: App, action: string, target: HTML
   const id = ds.id || '';
   const ui = app.ui.friends;
   switch (action) {
+    case 'pwa-install': {
+      const result = await promptPwaInstall();
+      if (result === 'ios') app.toast('On iPhone: tap Share, then Add to Home Screen.', 'info');
+      else if (result === 'unavailable') app.toast('Use the browser menu: Install app or Add to Home screen.', 'info');
+      else if (result === 'accepted') app.toast('Keystone is installing. It will appear with your apps.', 'success');
+      else if (result === 'dismissed') app.toast('Install cancelled. You can install again any time.', 'info');
+      app.render();
+      return true;
+    }
     case 'open-friends': {
       ui.message = '';
       ui.error = '';
+      ui.report = null;
       app.ui.modal = 'friends';
       app.render();
       if (app.ui.account && localProfile(app).social_enabled) {
         void syncStudyActivity(app);
         void refreshSocial(app);
       }
+      return true;
+    }
+    case 'friend-block': {
+      if (!id) return true;
+      const name = ds.name || 'this account';
+      if (!window.confirm(`Block ${name}? They can no longer send you friend requests or see your profile details. You can unblock them later.`)) return true;
+      ui.busy = true;
+      ui.error = '';
+      ui.message = '';
+      app.render();
+      try {
+        const payload = await socialBlock(id);
+        ui.report = null;
+        applySocial(app, payload);
+        app.toast(payload.message || 'Account blocked.', 'success');
+      } catch (error) {
+        failSocial(app, error);
+        app.toast(msg(error), 'error');
+      }
+      return true;
+    }
+    case 'friend-unblock': {
+      if (!id) return true;
+      ui.busy = true;
+      ui.error = '';
+      ui.message = '';
+      app.render();
+      try {
+        const payload = await socialUnblock(id);
+        applySocial(app, payload);
+        app.toast(payload.message || 'Account unblocked.', 'success');
+      } catch (error) {
+        failSocial(app, error);
+        app.toast(msg(error), 'error');
+      }
+      return true;
+    }
+    case 'friend-report-open': {
+      if (!id) return true;
+      ui.report = { id, name: ds.name || 'this account', username: ds.username || '' };
+      ui.error = '';
+      ui.message = '';
+      app.render();
+      return true;
+    }
+    case 'friend-report-cancel': {
+      ui.report = null;
+      app.render();
       return true;
     }
     case 'friends-refresh':
@@ -309,6 +369,8 @@ export async function handleProfileChange(app: App, el: HTMLInputElement | HTMLT
       if (value) void syncStudyActivity(app);
     } else if (key === 'allow_friends') {
       app.toast(value ? 'Others can send you friend requests.' : 'Friend requests are off. Nobody can add you right now.', 'info');
+    } else if (key === 'private_profile') {
+      app.toast(value ? 'Private profile on. Only accepted friends can see your picture, bio, badges and focus time.' : 'Private profile off. People who are not friends yet can see your picture, bio and badges again.', 'info');
     }
     app.render();
     return true;
@@ -321,6 +383,7 @@ export async function handleProfileChange(app: App, el: HTMLInputElement | HTMLT
     if (key === 'enabled' && value) void requestNotifyPermission();
     if (key === 'admin' && value) void checkAdminAlerts(app, { force: true });
     void syncNativeSchedule();
+    void syncNativeBackground(app);
     app.render();
     return true;
   }
@@ -330,6 +393,7 @@ export async function handleProfileChange(app: App, el: HTMLInputElement | HTMLT
     if (key === 'quietStart' || key === 'quietEnd' || key === 'taskHour') {
       saveNotifySettings({ [key]: hour });
       void syncNativeSchedule();
+      void syncNativeBackground(app);
       app.render();
     }
     return true;
@@ -404,6 +468,34 @@ export async function handleProfileForm(app: App, form: HTMLFormElement): Promis
       ui.query = '';
       applySocial(app, payload);
       app.toast(payload.message || 'Friend request sent.', 'success');
+    } catch (error) {
+      failSocial(app, error);
+      app.toast(msg(error), 'error');
+    }
+    return true;
+  }
+  if (which === 'friend-report') {
+    if (!app.ui.account) return true;
+    const report = ui.report;
+    const id = field(form, 'input[name="id"]').trim() || report?.id || '';
+    const reason = field(form, 'select[name="reason"]').trim() || 'other';
+    const note = field(form, 'textarea[name="note"]').trim().slice(0, 500);
+    if (!id) return true;
+    if (!isOnline()) {
+      ui.error = 'You are offline. Reports need a connection — try again when you reconnect.';
+      ui.message = '';
+      app.render();
+      return true;
+    }
+    ui.busy = true;
+    ui.error = '';
+    ui.message = '';
+    app.render();
+    try {
+      const payload = await socialReport(id, reason, note);
+      ui.report = null;
+      applySocial(app, payload);
+      app.toast(payload.message || 'Report sent. Thank you.', 'success');
     } catch (error) {
       failSocial(app, error);
       app.toast(msg(error), 'error');

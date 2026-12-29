@@ -15,6 +15,7 @@ import type { AccountRole, SocialPayload } from '../types';
 import { esc, fmtRelative, icon, plural } from '../ui';
 import { isTauri } from '../vault';
 import { formatFocusMinutes } from './friends';
+import { studyStats } from '../studyStats';
 
 const MAX_TAGS = 5;
 
@@ -105,7 +106,8 @@ export function profileSocialPanel(app: App): string {
   const local = localProfile(app);
   const cache: SocialPayload | null = loadSocialCache();
   const incoming = cache?.incoming.length || 0;
-  const minutes = focusMinutesThisWeek(app);
+  // Merged focus time (local log plus sessions synced from other devices).
+  const minutes = studyStats(app).week_minutes;
   const toggle = (key: keyof typeof local, title: string, desc: string, checked: boolean, iconName: string): string => `<label class="prefs-toggle profile-toggle">
       <input type="checkbox" data-change="profile-toggle" data-key="${key}" ${checked ? 'checked' : ''} />
       <span class="profile-toggle-icon">${icon(iconName)}</span>
@@ -116,14 +118,15 @@ export function profileSocialPanel(app: App): string {
       ${toggle('social_enabled', 'Friends and study sharing', 'turn the whole social system on or off. When off, nobody can find or add you and your study time is not shared.', local.social_enabled, 'handshake')}
       <div class="profile-toggle-group ${local.social_enabled ? '' : 'is-disabled'}">
         ${toggle('allow_friends', 'Let others add me', 'friends can send requests with your friend code or @username.', local.allow_friends, 'user-plus')}
-        ${toggle('share_study_time', 'Share my weekly focus time', `friends see how long you focused this week. You focused ${formatFocusMinutes(minutes)} this week.`, local.share_study_time, 'timer')}
+        ${toggle('share_study_time', 'Share my weekly focus time', `friends see how long you focused this week. You focused ${formatFocusMinutes(minutes)} this week, and your streak is merged from every device.`, local.share_study_time, 'timer')}
         ${toggle('show_badges', 'Show my badges to friends', 'friends see the badges you share on your friend row.', local.show_badges, 'award')}
+        ${toggle('private_profile', 'Private profile', 'only accepted friends can see your picture, bio, tags, badges and focus time. Everyone else sees just your name, username and plan badge.', local.private_profile, 'lock')}
       </div>
       <div class="profile-social-actions">
         <button type="button" class="btn btn-primary btn-sm" data-action="open-friends" ${local.social_enabled ? '' : 'disabled'}>${icon('users')} Open friends ${incoming > 0 ? `<span class="count-pill">${incoming}</span>` : ''}</button>
         ${cache?.me.friend_code ? `<button type="button" class="btn btn-secondary btn-sm" data-action="copy-friend-code" data-code="${esc(cache.me.friend_code)}">${icon('copy')} Copy friend code <code>${esc(cache.me.friend_code)}</code></button>` : ''}
       </div>
-      <p class="field-help">${icon('cloud-off')} <span>${account ? 'Works offline: your switches, friends list and focus time are saved on this device and sync when you reconnect.' : 'Friends need a free account. The switches and your profile still work on this device.'}</span></p>
+      <p class="field-help">${icon('shield-check')} <span>Safety tools are in the friends list: block anyone (they cannot send requests or see your profile), report an account to the server owner, and use request limits to stop spam. ${account ? 'Your switches, friends list and focus sessions are saved on this device and sync when you reconnect.' : 'Friends need a free account. The switches and your profile still work on this device.'}</span></p>
     </div>`;
 }
 
@@ -224,7 +227,7 @@ export function notificationsPanel(app: App): string {
   const history = loadNotifyHistory().slice(0, 5);
   const unread = unreadCount();
   const platformNote = isMobileShell()
-    ? 'On Android, the daily task reminder uses one inexact alarm, so it can arrive even when Keystone is closed. Update, friend and study reminders arrive while Keystone is open. No polling and no wake-locks: the battery cost is negligible.'
+    ? 'On Android, Keystone keeps a lightweight background check (WorkManager). About every 6 hours, only when a network is available and the battery is not low, it asks the server for new app updates, friend requests and admin alerts, then sleeps again. The daily task reminder uses one inexact alarm. There is no constant polling, no wake-locks and no foreground service, so the battery cost is barely measurable.'
     : isTauri()
       ? 'On Windows, notifications arrive while Keystone is running. Task, study, update and admin checks are throttled, and nothing runs in the background after you close the app.'
       : 'In the browser, notifications appear in the bell menu inside Keystone. Device notifications need the Windows or Android app.';

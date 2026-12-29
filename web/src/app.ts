@@ -28,6 +28,7 @@ import { renderHome } from './views/home';
 import { renderSubjects } from './views/subjects';
 import { renderRecall } from './views/recall';
 import { renderTutor } from './views/tutor';
+import { renderCoach } from './views/coach';
 import { clearLiveCache, commitLiveBlock, noteBelongsToSubject, renderNoteListHtml, renderNoteLiveBodyHtml, renderNotes } from './views/notes';
 import { renderSubjectPage } from './views/subjectPage';
 import { renderStudyHub } from './views/studyHub';
@@ -70,11 +71,11 @@ import { buildKnowledgeContext, retrieveKnowledge, sourceLabels } from './retrie
 import { buildWidgetSnapshot, takeWidgetLaunchRoute } from './androidWidgets';
 import { renderFriendsModal } from './views/friends';
 import { renderNotificationsModal } from './views/notificationInbox';
-import { applyServerProfile, avatarContent, profileAvatar, refreshSocial } from './profileStore';
+import { applyServerProfile, avatarContent, profileAvatar, refreshSocial, syncStudyActivity } from './profileStore';
 import { checkStudyBlocks, initNotifications, notificationsOnResume, notifyUpdateAvailable, unreadCount } from './notifications';
 import { profileBoot, profileOnReconnect } from './actions-profile';
 
-const ROUTES: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'notes', 'tasks', 'focus', 'videos', 'answers'];
+const ROUTES: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'coach', 'notes', 'tasks', 'focus', 'videos', 'answers'];
 
 const NAV_GROUPS: { label: string; items: { route: Route; label: string; icon: string }[] }[] = [
   {
@@ -95,6 +96,7 @@ const NAV_GROUPS: { label: string; items: { route: Route; label: string; icon: s
       { route: 'papers', label: 'Practice', icon: 'clipboard-check' },
       { route: 'notes', label: 'Vault', icon: 'notebook-pen' },
       { route: 'tutor', label: 'Tutor', icon: 'sparkles' },
+      { route: 'coach', label: 'Coach', icon: 'compass' },
     ],
   },
 ];
@@ -126,7 +128,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.37';
+  version = '0.1.38';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -469,6 +471,7 @@ export class App {
       studyHub: { picker: 'tasks', quickTitle: '', quickSubject: '', quickSubtopic: '' },
       tasks: { filter: 'open', subject: 'all', list: 'all' },
       tutor: { subjectId: '', messages: [], loading: false, error: '', input: '', useKnowledge: true },
+      coach: { loading: false, error: '', text: '', at: null, ownKey: false },
       paletteQuery: '',
       study: null,
       focus,
@@ -560,11 +563,12 @@ export class App {
         ai: null,
         aiSavedToFile: true,
         repo: null,
+        reports: [],
       },
       guestSync: { code: '', active: false, message: '', error: '' },
       deleteAccount: { open: false, error: '', busy: false },
       feedback: { kind: 'idea', message: '', busy: false, error: '', sent: false },
-      friends: { loading: false, busy: false, error: '', message: '', query: '', online: false, loaded: false },
+      friends: { loading: false, busy: false, error: '', message: '', query: '', online: false, loaded: false, report: null },
       importErrorSettings: '',
       noteLinks: null,
       handoffMessage: '',
@@ -866,6 +870,8 @@ export class App {
         return renderProgress(this);
       case 'tutor':
         return renderTutor(this);
+      case 'coach':
+        return renderCoach(this);
       case 'notes':
         this.ensureNoteDraft();
         return renderNotes(this);
@@ -1122,6 +1128,8 @@ export class App {
         return 'Vault';
       case 'tutor':
         return 'Tutor';
+      case 'coach':
+        return 'Study coach';
       case 'videos':
         return 'Videos';
       case 'answers':
@@ -1620,6 +1628,8 @@ export class App {
       this.ui.cloudStatus = 'synced';
       this.ui.cloudUnreachable = false;
       this.ui.cloudMessage = `Synced ${fmtRelative(next.lastSyncAt)}`;
+      // Sessions merged from another device are merged on the server too, so streaks stay true.
+      if (this.ui.account) void syncStudyActivity(this);
       this.cloudRetryDelay = 4000;
       this.clearCloudRetry();
       if (applied > 0) {

@@ -386,7 +386,8 @@ pub fn run() {
     let builder = builder
         .plugin(android_update::init())
         .plugin(android_widget::init())
-        .plugin(notifications::android_plugin());
+        .plugin(notifications::android_plugin())
+        .plugin(notifications::android_background_plugin());
     builder.invoke_handler(tauri::generate_handler![
         sync_vault_folder,
         preview_vault_folder,
@@ -398,6 +399,7 @@ pub fn run() {
         notifications::notify_send,
         notifications::notify_permission,
         notifications::notify_schedule,
+        notifications::background_configure,
         native_state_load,
         native_state_save,
         native_state_clear

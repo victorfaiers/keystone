@@ -24,6 +24,7 @@ function items(app: App): PaletteItem[] {
     { route: 'progress', title: 'Progress', sub: 'Readiness, mistakes, mocks and exam planner', icon: 'chart-column' },
     { route: 'notes', title: 'Vault', sub: 'Markdown notes and Obsidian sync', icon: 'notebook-pen' },
     { route: 'tutor', title: 'AI Tutor', sub: 'Ask a question from your organisers', icon: 'sparkles' },
+    { route: 'coach', title: 'Study coach', sub: 'What to revise next from your real results', icon: 'compass' },
     { route: 'rag', title: 'RAG tracker', sub: 'All subjects', icon: 'chart-column' },
     { route: 'knowledge', title: 'Knowledge organisers', sub: 'Full-page revision sheets, edit, flashcards and Obsidian notes', icon: 'book-open' },
     { route: 'recall', title: 'Flashcards', sub: 'All decks and cards', icon: 'layers' },

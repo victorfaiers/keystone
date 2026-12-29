@@ -2,14 +2,14 @@
 // The profile works offline: changes are saved on this device first and pushed to the
 // account when a connection is available. Friends and shared study time need an account.
 import type { App } from './app';
-import { fetchSocial, pushStudyActivity, saveAccountCache, updateAccountProfile } from './core';
+import { fetchSocial, saveAccountCache, updateAccountProfile } from './core';
 import { loadPomo } from './pomodoro';
+import { syncStudySessions } from './studyStats';
 import type { AccountPayload, AccountRole, SocialPayload, UserProfile } from './types';
 import { esc, initials } from './ui';
 
 const PROFILE_KEY = 'keystone.profile.v1';
 const SOCIAL_KEY = 'keystone.social.v1';
-const PUSH_KEY = 'keystone.social.push.v1';
 const WEEK_MS = 7 * 86400000;
 
 export interface LocalProfile {
@@ -20,6 +20,8 @@ export interface LocalProfile {
   show_badges: boolean;
   share_study_time: boolean;
   allow_friends: boolean;
+  /** When true, only accepted friends can see the photo, bio, tags, badges and focus time. */
+  private_profile: boolean;
   /** Local switch: turn the whole friends and sharing system off. */
   social_enabled: boolean;
   /** True when profile changes made offline still need to reach the account. */
@@ -59,7 +61,7 @@ export function roleChip(role?: string | null, extra = ''): string {
 }
 
 function emptyLocal(): LocalProfile {
-  return { bio: '', avatar: '', tags: [], badges: [], show_badges: true, share_study_time: true, allow_friends: true, social_enabled: true, pending: false };
+  return { bio: '', avatar: '', tags: [], badges: [], show_badges: true, share_study_time: true, allow_friends: true, private_profile: false, social_enabled: true, pending: false };
 }
 
 function readMap(): Record<string, LocalProfile> {
@@ -93,6 +95,7 @@ function fromServer(profile?: Partial<UserProfile>): LocalProfile {
     show_badges: profile?.show_badges !== false,
     share_study_time: profile?.share_study_time !== false,
     allow_friends: profile?.allow_friends !== false,
+    private_profile: profile?.private_profile === true,
     social_enabled: true,
     pending: false,
   };
@@ -164,6 +167,7 @@ export async function pushLocalProfile(app: App): Promise<boolean> {
       show_badges: profile.show_badges,
       share_study_time: profile.share_study_time,
       allow_friends: profile.allow_friends,
+      private_profile: profile.private_profile,
     });
     const map = readMap();
     const current = map[who];
@@ -246,18 +250,21 @@ export function focusWeekDays(app: App, now = new Date()): { label: string; minu
   return labels.map((label, i) => ({ label, minutes: totals[i], today: i === todayIdx }));
 }
 
-/** Push this week's focus minutes when they changed since the last push. */
+/**
+ * Upload real focus sessions (merged on the server by session id) and keep the friends
+ * cache in step. Runs after sign-in, reconnect, sync and each finished focus block.
+ */
 export async function syncStudyActivity(app: App): Promise<void> {
   if (!app.ui.account) return;
-  const week = weekKey();
-  const minutes = focusMinutesThisWeek(app);
-  try {
-    const last = JSON.parse(localStorage.getItem(PUSH_KEY) || '{}') as { week?: string; minutes?: number };
-    if (last.week === week && last.minutes === minutes) return;
-    await pushStudyActivity(minutes);
-    localStorage.setItem(PUSH_KEY, JSON.stringify({ week, minutes }));
-  } catch {
-    /* offline: pushed again on the next connection or boot */
+  const stats = await syncStudySessions(app);
+  if (!stats) return;
+  const social = loadSocialCache();
+  if (social) {
+    social.me.study_minutes = stats.week_minutes;
+    social.me.streak_days = stats.streak_days;
+    social.me.best_streak = stats.best_streak;
+    social.me.today_minutes = stats.today_minutes;
+    saveSocialCache(social);
   }
 }
 
@@ -339,6 +346,8 @@ export async function afterAccountLoaded(app: App): Promise<void> {
   await pushLocalProfile(app);
   await syncStudyActivity(app);
   void socialAfterLoad(app, before, hadCache);
+  const { syncNativeBackground } = await import('./notifications');
+  void syncNativeBackground(app);
 }
 
 export function socialWeekStartMs(now = new Date()): number {

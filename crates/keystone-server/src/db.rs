@@ -187,9 +187,48 @@ pub struct Profile {
     pub show_badges: bool,
     pub share_study_time: bool,
     pub allow_friends: bool,
+    /// When true, only accepted friends can see the photo, bio, badges and focus time.
+    pub private_profile: bool,
     /// ISO week key (YYYY-Www) and focus minutes for that week.
     pub study_week: String,
     pub study_minutes: i64,
+}
+
+/// One focus session recorded on a device and merged here. The id is made by the device, so
+/// the same session uploaded twice (or from two devices with the same synced log) counts once.
+pub struct StudySessionInput {
+    pub id: String,
+    pub at: i64,
+    pub minutes: i64,
+    pub subject_id: String,
+    pub label: String,
+}
+
+/// Study totals worked out from the merged focus sessions.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct StudyStats {
+    pub week_minutes: i64,
+    pub today_minutes: i64,
+    pub streak_days: i64,
+    pub best_streak: i64,
+    pub total_minutes: i64,
+    pub total_sessions: i64,
+}
+
+/// One safety report sent by a student.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReportRow {
+    pub id: String,
+    pub reporter: String,
+    pub reporter_name: String,
+    pub reporter_username: String,
+    pub target: String,
+    pub target_name: String,
+    pub target_username: String,
+    pub reason: String,
+    pub note: String,
+    pub status: String,
+    pub created_at: i64,
 }
 
 /// One row of the friendships table (pending or accepted).
@@ -200,6 +239,7 @@ pub struct FriendshipRow {
     pub addressee: String,
     pub status: String,
     pub created_at: i64,
+    pub accepted_at: Option<i64>,
 }
 
 fn parse_list(raw: &str) -> Vec<String> {
@@ -290,6 +330,7 @@ fn profile_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
         allow_friends: r.get::<_, i64>(8)? != 0,
         study_week: r.get(9)?,
         study_minutes: r.get(10)?,
+        private_profile: r.get::<_, i64>(11)? != 0,
     })
 }
 
@@ -456,6 +497,32 @@ impl Db {
                study_minutes INTEGER NOT NULL DEFAULT 0,
                updated_at INTEGER NOT NULL DEFAULT 0
              );
+             CREATE TABLE IF NOT EXISTS study_sessions (
+               user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               id TEXT NOT NULL,
+               at INTEGER NOT NULL,
+               minutes INTEGER NOT NULL,
+               subject_id TEXT NOT NULL DEFAULT '',
+               label TEXT NOT NULL DEFAULT '',
+               created_at INTEGER NOT NULL,
+               PRIMARY KEY (user_id, id)
+             );
+             CREATE INDEX IF NOT EXISTS idx_study_sessions_user_at ON study_sessions(user_id, at);
+             CREATE TABLE IF NOT EXISTS blocks (
+               blocker TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               blocked TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               created_at INTEGER NOT NULL,
+               PRIMARY KEY (blocker, blocked)
+             );
+             CREATE TABLE IF NOT EXISTS reports (
+               id TEXT PRIMARY KEY,
+               reporter TEXT NOT NULL,
+               target TEXT NOT NULL,
+               reason TEXT NOT NULL,
+               note TEXT NOT NULL DEFAULT '',
+               status TEXT NOT NULL DEFAULT 'open',
+               created_at INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS friendships (
                id TEXT PRIMARY KEY,
                requester TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -487,6 +554,7 @@ impl Db {
         ensure_column(&conn, "users", "permissions", "TEXT NOT NULL DEFAULT '[]'")?;
         ensure_column(&conn, "users", "deleted_at", "INTEGER")?;
         ensure_column(&conn, "users", "deleted_by", "TEXT NOT NULL DEFAULT ''")?;
+        ensure_column(&conn, "profiles", "private_profile", "INTEGER NOT NULL DEFAULT 0")?;
         // Older accounts get a username from their name.
         let unnamed: Vec<(String, String, String)> = {
             let mut stmt = conn
@@ -941,7 +1009,7 @@ impl Db {
         let conn = self.lock()?;
         ensure_profile_row(&conn, user_id)?;
         conn.query_row(
-            "SELECT user_id, friend_code, bio, avatar, profile_tags, badges, show_badges, share_study_time, allow_friends, study_week, study_minutes FROM profiles WHERE user_id = ?1",
+            "SELECT user_id, friend_code, bio, avatar, profile_tags, badges, show_badges, share_study_time, allow_friends, study_week, study_minutes, private_profile FROM profiles WHERE user_id = ?1",
             params![user_id],
             profile_from_row,
         )
@@ -953,7 +1021,7 @@ impl Db {
         let conn = self.lock()?;
         ensure_profile_row(&conn, &p.user_id)?;
         conn.execute(
-            "UPDATE profiles SET bio = ?1, avatar = ?2, profile_tags = ?3, badges = ?4, show_badges = ?5, share_study_time = ?6, allow_friends = ?7, updated_at = ?8 WHERE user_id = ?9",
+            "UPDATE profiles SET bio = ?1, avatar = ?2, profile_tags = ?3, badges = ?4, show_badges = ?5, share_study_time = ?6, allow_friends = ?7, updated_at = ?8, private_profile = ?9 WHERE user_id = ?10",
             params![
                 p.bio,
                 p.avatar,
@@ -963,6 +1031,7 @@ impl Db {
                 if p.share_study_time { 1 } else { 0 },
                 if p.allow_friends { 1 } else { 0 },
                 now_ms() as i64,
+                if p.private_profile { 1 } else { 0 },
                 p.user_id,
             ],
         )
@@ -1037,9 +1106,9 @@ impl Db {
     pub fn friendship_by_id(&self, id: &str) -> Result<Option<FriendshipRow>, AuthError> {
         let conn = self.lock()?;
         conn.query_row(
-            "SELECT id, requester, addressee, status, created_at FROM friendships WHERE id = ?1",
+            "SELECT id, requester, addressee, status, created_at, accepted_at FROM friendships WHERE id = ?1",
             params![id],
-            |r| Ok(FriendshipRow { id: r.get(0)?, requester: r.get(1)?, addressee: r.get(2)?, status: r.get(3)?, created_at: r.get(4)? }),
+            |r| Ok(FriendshipRow { id: r.get(0)?, requester: r.get(1)?, addressee: r.get(2)?, status: r.get(3)?, created_at: r.get(4)?, accepted_at: r.get(5)? }),
         )
         .optional()
         .map_err(|e| AuthError::Internal(format!("Could not read the friend request: {e}")))
@@ -1048,10 +1117,10 @@ impl Db {
     pub fn friendship_with(&self, a: &str, b: &str) -> Result<Option<FriendshipRow>, AuthError> {
         let conn = self.lock()?;
         conn.query_row(
-            "SELECT id, requester, addressee, status, created_at FROM friendships
+            "SELECT id, requester, addressee, status, created_at, accepted_at FROM friendships
              WHERE (requester = ?1 AND addressee = ?2) OR (requester = ?2 AND addressee = ?1) LIMIT 1",
             params![a, b],
-            |r| Ok(FriendshipRow { id: r.get(0)?, requester: r.get(1)?, addressee: r.get(2)?, status: r.get(3)?, created_at: r.get(4)? }),
+            |r| Ok(FriendshipRow { id: r.get(0)?, requester: r.get(1)?, addressee: r.get(2)?, status: r.get(3)?, created_at: r.get(4)?, accepted_at: r.get(5)? }),
         )
         .optional()
         .map_err(|e| AuthError::Internal(format!("Could not read the friendship: {e}")))
@@ -1062,13 +1131,13 @@ impl Db {
         let conn = self.lock()?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, requester, addressee, status, created_at FROM friendships
+                "SELECT id, requester, addressee, status, created_at, accepted_at FROM friendships
                  WHERE requester = ?1 OR addressee = ?1 ORDER BY created_at ASC",
             )
             .map_err(|e| AuthError::Internal(format!("Could not read friends: {e}")))?;
         let rows = stmt
             .query_map(params![user_id], |r| {
-                Ok(FriendshipRow { id: r.get(0)?, requester: r.get(1)?, addressee: r.get(2)?, status: r.get(3)?, created_at: r.get(4)? })
+                Ok(FriendshipRow { id: r.get(0)?, requester: r.get(1)?, addressee: r.get(2)?, status: r.get(3)?, created_at: r.get(4)?, accepted_at: r.get(5)? })
             })
             .map_err(|e| AuthError::Internal(format!("Could not read friends: {e}")))?;
         Ok(rows.filter_map(|r| r.ok()).collect())
@@ -1083,7 +1152,7 @@ impl Db {
             params![id, requester, addressee, now],
         )
         .map_err(|e| AuthError::Internal(format!("Could not send the friend request: {e}")))?;
-        Ok(FriendshipRow { id, requester: requester.to_string(), addressee: addressee.to_string(), status: "pending".into(), created_at: now })
+        Ok(FriendshipRow { id, requester: requester.to_string(), addressee: addressee.to_string(), status: "pending".into(), created_at: now, accepted_at: None })
     }
 
     pub fn accept_friendship(&self, id: &str) -> Result<(), AuthError> {
@@ -1099,6 +1168,267 @@ impl Db {
             .execute("DELETE FROM friendships WHERE id = ?1", params![id])
             .map_err(|e| AuthError::Internal(format!("Could not remove the friend: {e}")))?;
         Ok(removed > 0)
+    }
+
+    /// True when either account has blocked the other.
+    pub fn either_blocked(&self, a: &str, b: &str) -> Result<bool, AuthError> {
+        let conn = self.lock()?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM blocks WHERE (blocker = ?1 AND blocked = ?2) OR (blocker = ?2 AND blocked = ?1)",
+                params![a, b],
+                |r| r.get(0),
+            )
+            .map_err(|e| AuthError::Internal(format!("Could not check blocks: {e}")))?;
+        Ok(count > 0)
+    }
+
+    /// Block an account and remove any friendship or pending request between the two.
+    pub fn block_user(&self, blocker: &str, blocked: &str) -> Result<(), AuthError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT OR IGNORE INTO blocks (blocker, blocked, created_at) VALUES (?1, ?2, ?3)",
+            params![blocker, blocked, now_ms() as i64],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not block that account: {e}")))?;
+        conn.execute(
+            "DELETE FROM friendships WHERE (requester = ?1 AND addressee = ?2) OR (requester = ?2 AND addressee = ?1)",
+            params![blocker, blocked],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not remove the friendship: {e}")))?;
+        Ok(())
+    }
+
+    pub fn unblock_user(&self, blocker: &str, blocked: &str) -> Result<bool, AuthError> {
+        let conn = self.lock()?;
+        let removed = conn
+            .execute("DELETE FROM blocks WHERE blocker = ?1 AND blocked = ?2", params![blocker, blocked])
+            .map_err(|e| AuthError::Internal(format!("Could not unblock that account: {e}")))?;
+        Ok(removed > 0)
+    }
+
+    /// Account ids the user has blocked, newest first.
+    pub fn list_blocked_ids(&self, user_id: &str) -> Result<Vec<String>, AuthError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT blocked FROM blocks WHERE blocker = ?1 ORDER BY created_at DESC")
+            .map_err(|e| AuthError::Internal(format!("Could not read your blocked list: {e}")))?;
+        let rows = stmt
+            .query_map(params![user_id], |r| r.get::<_, String>(0))
+            .map_err(|e| AuthError::Internal(format!("Could not read your blocked list: {e}")))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    /// How many friend requests this account is still waiting on.
+    pub fn count_outgoing_pending(&self, user_id: &str) -> Result<i64, AuthError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM friendships WHERE requester = ?1 AND status = 'pending'",
+            params![user_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not count friend requests: {e}")))
+    }
+
+    /// Friend requests sent since a time (used for the daily request limit).
+    pub fn count_requests_sent_since(&self, user_id: &str, since_ms: i64) -> Result<i64, AuthError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM friendships WHERE requester = ?1 AND created_at >= ?2",
+            params![user_id, since_ms],
+            |r| r.get(0),
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not count friend requests: {e}")))
+    }
+
+    /// Pending requests waiting in an account's inbox.
+    pub fn count_incoming_pending(&self, user_id: &str) -> Result<i64, AuthError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM friendships WHERE addressee = ?1 AND status = 'pending'",
+            params![user_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not count friend requests: {e}")))
+    }
+
+    /// Store a report about another account. Returns the new report id.
+    pub fn add_report(&self, reporter: &str, target: &str, reason: &str, note: &str) -> Result<String, AuthError> {
+        let conn = self.lock()?;
+        let id = format!("rp-{}", hex(&random_bytes(10)));
+        conn.execute(
+            "INSERT INTO reports (id, reporter, target, reason, note, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6)",
+            params![id, reporter, target, reason, note, now_ms() as i64],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not save the report: {e}")))?;
+        Ok(id)
+    }
+
+    /// True when this student already has an open report about that account.
+    pub fn open_report_exists(&self, reporter: &str, target: &str) -> Result<bool, AuthError> {
+        let conn = self.lock()?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM reports WHERE reporter = ?1 AND target = ?2 AND status = 'open'",
+                params![reporter, target],
+                |r| r.get(0),
+            )
+            .map_err(|e| AuthError::Internal(format!("Could not read reports: {e}")))?;
+        Ok(count > 0)
+    }
+
+    /// Reports sent by one account since a time (rate limit).
+    pub fn reports_since(&self, reporter: &str, since_ms: i64) -> Result<i64, AuthError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT COUNT(*) FROM reports WHERE reporter = ?1 AND created_at >= ?2",
+            params![reporter, since_ms],
+            |r| r.get(0),
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not count reports: {e}")))
+    }
+
+    /// Every report, newest first, with the names of the reporter and the reported account.
+    pub fn list_reports(&self) -> Result<Vec<ReportRow>, AuthError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT r.id, r.reporter, COALESCE(ru.name, ''), COALESCE(ru.username, ''),
+                        r.target, COALESCE(tu.name, ''), COALESCE(tu.username, ''),
+                        r.reason, r.note, r.status, r.created_at
+                 FROM reports r
+                 LEFT JOIN users ru ON ru.id = r.reporter
+                 LEFT JOIN users tu ON tu.id = r.target
+                 ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END, r.created_at DESC",
+            )
+            .map_err(|e| AuthError::Internal(format!("Could not read reports: {e}")))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ReportRow {
+                    id: r.get(0)?,
+                    reporter: r.get(1)?,
+                    reporter_name: r.get(2)?,
+                    reporter_username: r.get(3)?,
+                    target: r.get(4)?,
+                    target_name: r.get(5)?,
+                    target_username: r.get(6)?,
+                    reason: r.get(7)?,
+                    note: r.get(8)?,
+                    status: r.get(9)?,
+                    created_at: r.get(10)?,
+                })
+            })
+            .map_err(|e| AuthError::Internal(format!("Could not read reports: {e}")))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    /// Mark a report as open, resolved or dismissed.
+    pub fn set_report_status(&self, id: &str, status: &str) -> Result<bool, AuthError> {
+        let conn = self.lock()?;
+        let changed = conn
+            .execute("UPDATE reports SET status = ?1 WHERE id = ?2", params![status, id])
+            .map_err(|e| AuthError::Internal(format!("Could not update the report: {e}")))?;
+        Ok(changed > 0)
+    }
+
+    // ----------------------------- study sessions -----------------------------
+
+    /// Merge focus sessions recorded on a device. The same session id is stored only once,
+    /// so devices that studied offline can upload their sessions in any order. Returns how
+    /// many new sessions were added.
+    pub fn merge_study_sessions(&self, user_id: &str, sessions: &[StudySessionInput]) -> Result<usize, AuthError> {
+        let mut guard = self.lock()?;
+        let tx = guard
+            .transaction()
+            .map_err(|e| AuthError::Internal(format!("Could not save study sessions: {e}")))?;
+        let mut added = 0usize;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO study_sessions (user_id, id, at, minutes, subject_id, label, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                )
+                .map_err(|e| AuthError::Internal(format!("Could not save study sessions: {e}")))?;
+            let now = now_ms() as i64;
+            for s in sessions {
+                added += stmt
+                    .execute(params![user_id, s.id, s.at, s.minutes, s.subject_id, s.label, now])
+                    .map_err(|e| AuthError::Internal(format!("Could not save study sessions: {e}")))?;
+            }
+        }
+        tx.commit().map_err(|e| AuthError::Internal(format!("Could not save study sessions: {e}")))?;
+        Ok(added)
+    }
+
+    /// Total focus minutes for a range [from_ms, to_ms).
+    pub fn study_minutes_between(&self, user_id: &str, from_ms: i64, to_ms: i64) -> Result<i64, AuthError> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT COALESCE(SUM(minutes), 0) FROM study_sessions WHERE user_id = ?1 AND at >= ?2 AND at < ?3",
+            params![user_id, from_ms, to_ms],
+            |r| r.get(0),
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not read study sessions: {e}")))
+    }
+
+    /// Streak and totals worked out from the merged study sessions (UTC days).
+    pub fn study_stats(&self, user_id: &str, week_start_ms: i64, today_start_ms: i64) -> Result<StudyStats, AuthError> {
+        let conn = self.lock()?;
+        let week_minutes: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(minutes), 0) FROM study_sessions WHERE user_id = ?1 AND at >= ?2",
+                params![user_id, week_start_ms],
+                |r| r.get(0),
+            )
+            .map_err(|e| AuthError::Internal(format!("Could not read study sessions: {e}")))?;
+        let today_minutes: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(minutes), 0) FROM study_sessions WHERE user_id = ?1 AND at >= ?2",
+                params![user_id, today_start_ms],
+                |r| r.get(0),
+            )
+            .map_err(|e| AuthError::Internal(format!("Could not read study sessions: {e}")))?;
+        let (total_minutes, total_sessions): (i64, i64) = conn
+            .query_row(
+                "SELECT COALESCE(SUM(minutes), 0), COUNT(*) FROM study_sessions WHERE user_id = ?1",
+                params![user_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| AuthError::Internal(format!("Could not read study sessions: {e}")))?;
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT at / 86400000 AS day FROM study_sessions WHERE user_id = ?1 AND minutes > 0 ORDER BY day DESC LIMIT 400")
+            .map_err(|e| AuthError::Internal(format!("Could not read study sessions: {e}")))?;
+        let days: Vec<i64> = stmt
+            .query_map(params![user_id], |r| r.get::<_, i64>(0))
+            .map_err(|e| AuthError::Internal(format!("Could not read study sessions: {e}")))?
+            .filter_map(|r| r.ok())
+            .collect();
+        let today = today_start_ms.div_euclid(86_400_000);
+        // A streak counts today when there is a session today, otherwise yesterday keeps it alive.
+        let mut expected = if days.first().copied() == Some(today) { today } else { today - 1 };
+        let mut streak_days = 0i64;
+        for day in &days {
+            if *day == expected {
+                streak_days += 1;
+                expected -= 1;
+            } else if *day < expected {
+                break;
+            }
+        }
+        let mut best_streak = 0i64;
+        let mut run = 0i64;
+        let mut prev: Option<i64> = None;
+        for day in days.iter().rev() {
+            run = match prev {
+                Some(p) if *day == p + 1 => run + 1,
+                _ => 1,
+            };
+            if run > best_streak {
+                best_streak = run;
+            }
+            prev = Some(*day);
+        }
+        Ok(StudyStats { week_minutes, today_minutes, streak_days, best_streak, total_minutes, total_sessions })
     }
 
     /// Feedback counts for admin alerts: (open total, new since the given time).

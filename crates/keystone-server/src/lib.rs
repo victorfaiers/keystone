@@ -4,7 +4,7 @@ pub mod backup;
 pub mod db;
 pub mod video;
 
-use crate::db::{Account, AuthError, Db, FriendshipRow, Profile, SESSION_COOKIE};
+use crate::db::{Account, AuthError, Db, FriendshipRow, Profile, StudySessionInput, StudyStats, SESSION_COOKIE};
 use axum::body::Body;
 use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -571,6 +571,7 @@ fn profile_json(p: &Profile) -> Value {
         "show_badges": p.show_badges,
         "share_study_time": p.share_study_time,
         "allow_friends": p.allow_friends,
+        "private_profile": p.private_profile,
         "study_week": p.study_week,
         "study_minutes": p.study_minutes,
     })
@@ -587,6 +588,7 @@ fn empty_profile(user_id: &str) -> Profile {
         show_badges: true,
         share_study_time: true,
         allow_friends: true,
+        private_profile: false,
         study_week: String::new(),
         study_minutes: 0,
     }
@@ -1344,6 +1346,8 @@ pub struct ProfileUpdateRequest {
     share_study_time: Option<bool>,
     #[serde(default)]
     allow_friends: Option<bool>,
+    #[serde(default)]
+    private_profile: Option<bool>,
 }
 
 /// Save the signed-in account's profile: picture, bio, tags, achievements and privacy toggles.
@@ -1444,6 +1448,9 @@ pub async fn account_profile(
     if let Some(v) = req.allow_friends {
         profile.allow_friends = v;
     }
+    if let Some(v) = req.private_profile {
+        profile.private_profile = v;
+    }
     if let Err(e) = state.db.save_profile(&profile) {
         return auth_error(e);
     }
@@ -1465,26 +1472,51 @@ fn week_key_now() -> String {
     chrono::Utc::now().format("%G-W%V").to_string()
 }
 
-/// What a friend sees about an account. Hiding switches are applied here, on the server.
-fn social_person(state: &AppState, account: &Account) -> Value {
+/// Start of the current UTC day, in milliseconds. Shared sessions use UTC days.
+fn utc_day_start_ms() -> i64 {
+    let now = chrono::Utc::now();
+    chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(now.date_naive().and_hms_opt(0, 0, 0).unwrap(), chrono::Utc).timestamp_millis()
+}
+
+/// Start of the current ISO week (Monday 00:00 UTC), in milliseconds.
+fn utc_week_start_ms() -> i64 {
+    use chrono::Datelike;
+    let now = chrono::Utc::now();
+    let today = now.date_naive();
+    let monday = today - chrono::Duration::days(today.weekday().num_days_from_monday() as i64);
+    chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(monday.and_hms_opt(0, 0, 0).unwrap(), chrono::Utc).timestamp_millis()
+}
+
+/// Streak and focus minutes worked out from the study sessions merged on the server.
+fn study_stats_for(state: &AppState, user_id: &str) -> StudyStats {
+    state.db.study_stats(user_id, utc_week_start_ms(), utc_day_start_ms()).unwrap_or_default()
+}
+
+/// What a friend sees about an account. Hiding switches and the private profile are applied
+/// here, on the server, so other apps cannot read hidden details.
+fn social_person(state: &AppState, account: &Account, is_friend: bool) -> Value {
     let role = effective_role(state, account);
     let profile = state.db.profile_of(&account.id).unwrap_or_else(|_| empty_profile(&account.id));
     let week = week_key_now();
-    let minutes = if profile.share_study_time {
-        json!(if profile.study_week == week { profile.study_minutes.max(0) } else { 0 })
-    } else {
-        Value::Null
-    };
+    let stats = study_stats_for(state, &account.id);
+    let legacy = if profile.study_week == week { profile.study_minutes.max(0) } else { 0 };
+    let minutes_this_week = stats.week_minutes.max(legacy);
+    // A private profile shows only the name, username and plan badge to people who are not friends yet.
+    let hidden = profile.private_profile && !is_friend;
+    let minutes = if profile.share_study_time && !hidden { json!(minutes_this_week) } else { Value::Null };
     json!({
         "id": account.id,
         "name": account.name,
         "username": account.username,
         "role": role,
-        "avatar": profile.avatar,
-        "badges": if profile.show_badges { json!(profile.badges) } else { json!([]) },
-        "badges_hidden": !profile.show_badges,
+        "avatar": if hidden { "" } else { profile.avatar.as_str() },
+        "badges": if profile.show_badges && !hidden { json!(profile.badges) } else { json!([]) },
+        "badges_hidden": !profile.show_badges || hidden,
         "week_minutes": minutes,
         "sharing": profile.share_study_time,
+        "private_profile": profile.private_profile,
+        // The streak is part of shared study time: hidden when the student does not share time.
+        "streak_days": if profile.share_study_time && !hidden { stats.streak_days } else { 0 },
     })
 }
 
@@ -1501,8 +1533,13 @@ fn social_payload(state: &AppState, account: &Account) -> Result<Value, AuthErro
         if other.deleted_at.is_some() {
             continue;
         }
-        let mut person = social_person(state, &other);
-        if row.status == "accepted" {
+        // A blocked account never shows up in any list, even if an old row is still present.
+        if state.db.either_blocked(&account.id, &other.id).unwrap_or(false) {
+            continue;
+        }
+        let accepted = row.status == "accepted";
+        let mut person = social_person(state, &other, accepted);
+        if accepted {
             person["friendship_id"] = json!(row.id);
             friends.push(person);
         } else if row.addressee == account.id {
@@ -1520,18 +1557,33 @@ fn social_payload(state: &AppState, account: &Account) -> Result<Value, AuthErro
             a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
         })
     });
+    let me_stats = study_stats_for(state, &account.id);
+    let me_legacy = if me_profile.study_week == week { me_profile.study_minutes.max(0) } else { 0 };
+    let blocked: Vec<Value> = state
+        .db
+        .list_blocked_ids(&account.id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|id| state.db.account_by_id(&id).ok().flatten())
+        .map(|a| json!({ "id": a.id, "name": a.name, "username": a.username }))
+        .collect();
     Ok(json!({
         "ok": true,
         "week_key": week,
         "me": {
             "friend_code": me_profile.friend_code,
-            "study_minutes": if me_profile.study_week == week { me_profile.study_minutes.max(0) } else { 0 },
+            "study_minutes": me_stats.week_minutes.max(me_legacy),
             "share_study_time": me_profile.share_study_time,
             "allow_friends": me_profile.allow_friends,
+            "private_profile": me_profile.private_profile,
+            "streak_days": me_stats.streak_days,
+            "best_streak": me_stats.best_streak,
+            "today_minutes": me_stats.today_minutes,
         },
         "friends": friends,
         "incoming": incoming,
         "outgoing": outgoing,
+        "blocked": blocked,
     }))
 }
 
@@ -1585,6 +1637,10 @@ pub async fn social_request(State(state): State<AppState>, headers: HeaderMap, J
         Ok(_) => return error_json(StatusCode::NOT_FOUND, "friend_not_found", "No account matches that friend code or username."),
         Err(e) => return auth_error(e),
     };
+    // A block works in both directions: neither account can send the other a request.
+    if state.db.either_blocked(&account.id, &target.id).unwrap_or(false) {
+        return error_json(StatusCode::FORBIDDEN, "request_blocked", "You cannot send a friend request to this account.");
+    }
     let target_profile = match state.db.profile_of(&target.id) {
         Ok(p) => p,
         Err(e) => return auth_error(e),
@@ -1607,6 +1663,28 @@ pub async fn social_request(State(state): State<AppState>, headers: HeaderMap, J
     }
     if !target_profile.allow_friends {
         return error_json(StatusCode::FORBIDDEN, "friends_off", format!("@{} does not accept friend requests right now.", target.username));
+    }
+    // Request limits keep the friend system calm and stop spam before many students join.
+    const MAX_PENDING_OUTGOING: i64 = 15;
+    const MAX_REQUESTS_PER_DAY: i64 = 20;
+    const MAX_PENDING_INCOMING: i64 = 60;
+    if state.db.count_outgoing_pending(&account.id).unwrap_or(0) >= MAX_PENDING_OUTGOING {
+        return error_json(
+            StatusCode::TOO_MANY_REQUESTS,
+            "request_limit",
+            format!("You already have {MAX_PENDING_OUTGOING} friend requests waiting for an answer. Cancel some or wait for replies before sending more."),
+        );
+    }
+    let day_ago = chrono::Utc::now().timestamp_millis() - 24 * 60 * 60 * 1000;
+    if state.db.count_requests_sent_since(&account.id, day_ago).unwrap_or(0) >= MAX_REQUESTS_PER_DAY {
+        return error_json(
+            StatusCode::TOO_MANY_REQUESTS,
+            "request_limit",
+            format!("You reached today's friend request limit ({MAX_REQUESTS_PER_DAY}). Try again tomorrow."),
+        );
+    }
+    if state.db.count_incoming_pending(&target.id).unwrap_or(0) >= MAX_PENDING_INCOMING {
+        return error_json(StatusCode::TOO_MANY_REQUESTS, "request_limit", format!("@{} has too many friend requests waiting right now. Try again later.", target.username));
     }
     if let Err(e) = state.db.insert_friendship(&account.id, &target.id) {
         return auth_error(e);
@@ -1708,6 +1786,300 @@ pub async fn social_activity(State(state): State<AppState>, headers: HeaderMap, 
     let profile = state.db.profile_of(&account.id).ok();
     let visible = profile.as_ref().map(|p| p.share_study_time).unwrap_or(true);
     Json(json!({ "ok": true, "week_key": week, "study_minutes": minutes, "visible_to_friends": visible })).into_response()
+}
+
+// ----------------------------- friend safety -----------------------------
+
+/// Find the account behind an account id, friend code or @username.
+fn resolve_social_target(state: &AppState, raw: &str) -> Result<Account, Response> {
+    let key = raw.trim();
+    if key.is_empty() {
+        return Err(error_json(StatusCode::BAD_REQUEST, "invalid_request", "Choose an account first."));
+    }
+    let found = match state.db.account_by_id(key) {
+        Ok(Some(a)) => Some(a),
+        Ok(None) => match state.db.find_account_by_handle(key) {
+            Ok(Some(id)) => state.db.account_by_id(&id).map_err(auth_error)?,
+            Ok(None) => None,
+            Err(e) => return Err(auth_error(e)),
+        },
+        Err(e) => return Err(auth_error(e)),
+    };
+    match found {
+        Some(a) if a.deleted_at.is_none() => Ok(a),
+        _ => Err(error_json(StatusCode::NOT_FOUND, "friend_not_found", "No account matches that code or username.")),
+    }
+}
+
+/// Block an account. Any friendship or pending request between the two is removed.
+pub async fn social_block(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<SocialRemoveBody>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let target = match resolve_social_target(&state, &req.id) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if target.id == account.id {
+        return error_json(StatusCode::BAD_REQUEST, "self_block", "You cannot block your own account.");
+    }
+    if let Err(e) = state.db.block_user(&account.id, &target.id) {
+        return auth_error(e);
+    }
+    social_reply(&state, &account, format!("Blocked @{}. They can no longer send you requests or see your profile.", target.username))
+}
+
+/// Remove a block. The other account can send a friend request again.
+pub async fn social_unblock(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<SocialRemoveBody>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let target = match resolve_social_target(&state, &req.id) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Err(e) = state.db.unblock_user(&account.id, &target.id) {
+        return auth_error(e);
+    }
+    social_reply(&state, &account, format!("Unblocked @{}. They can send you a friend request again.", target.username))
+}
+
+#[derive(Deserialize)]
+pub struct SocialReportBody {
+    id: String,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    note: String,
+}
+
+/// Report an account to the server owner. Reports are limited to stop spam.
+pub async fn social_report(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<SocialReportBody>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let target = match resolve_social_target(&state, &req.id) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if target.id == account.id {
+        return error_json(StatusCode::BAD_REQUEST, "self_report", "You cannot report your own account.");
+    }
+    let reason = match req.reason.trim().to_lowercase().as_str() {
+        "harassment" | "bullying" => "harassment",
+        "spam" => "spam",
+        "fake_account" | "fake_account_profile" | "fake" => "fake_account",
+        "inappropriate" | "inappropriate_name" | "inappropriate_content" => "inappropriate",
+        "impersonation" => "impersonation",
+        _ => "other",
+    };
+    let note: String = req.note.trim().chars().filter(|c| !c.is_control() || *c == '\n').take(500).collect();
+    let now = chrono::Utc::now().timestamp_millis();
+    if state.db.open_report_exists(&account.id, &target.id).unwrap_or(false) {
+        return error_json(StatusCode::CONFLICT, "already_reported", "You already reported this account. The server owner will review it.");
+    }
+    if state.db.reports_since(&account.id, now - 24 * 60 * 60 * 1000).unwrap_or(0) >= 10 {
+        return error_json(StatusCode::TOO_MANY_REQUESTS, "report_limit", "You reached the report limit for today. Try again tomorrow.");
+    }
+    if let Err(e) = state.db.add_report(&account.id, &target.id, reason, &note) {
+        return auth_error(e);
+    }
+    social_reply(&state, &account, format!("Report about @{} sent to the server owner. Thank you.", target.username))
+}
+
+/// Admin-only: every safety report, newest open ones first.
+pub async fn admin_reports_list(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = require_panel(&state, &headers, None) {
+        return r;
+    }
+    match state.db.list_reports() {
+        Ok(reports) => Json(json!({ "ok": true, "reports": reports })).into_response(),
+        Err(e) => auth_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AdminReportStatusRequest {
+    id: String,
+    status: String,
+}
+
+/// Admin-only: mark a report as open, resolved or dismissed.
+pub async fn admin_reports_status(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminReportStatusRequest>) -> Response {
+    if let Err(r) = require_panel(&state, &headers, None) {
+        return r;
+    }
+    let status = match req.status.trim().to_lowercase().as_str() {
+        "open" => "open",
+        "resolved" => "resolved",
+        "dismissed" => "dismissed",
+        _ => return error_json(StatusCode::BAD_REQUEST, "invalid_status", "Use open, resolved or dismissed."),
+    };
+    match state.db.set_report_status(req.id.trim(), status) {
+        Ok(true) => match state.db.list_reports() {
+            Ok(reports) => Json(json!({ "ok": true, "message": "Report updated.", "reports": reports })).into_response(),
+            Err(e) => auth_error(e),
+        },
+        Ok(false) => error_json(StatusCode::NOT_FOUND, "report_missing", "That report no longer exists."),
+        Err(e) => auth_error(e),
+    }
+}
+
+// ----------------------------- focus sessions -----------------------------
+
+#[derive(Deserialize)]
+pub struct StudySessionBody {
+    id: String,
+    at: i64,
+    #[serde(default)]
+    minutes: i64,
+    #[serde(default)]
+    subject_id: String,
+    #[serde(default)]
+    label: String,
+}
+
+#[derive(Deserialize)]
+pub struct StudySyncRequest {
+    #[serde(default)]
+    sessions: Vec<StudySessionBody>,
+}
+
+/// Merge the focus sessions recorded on this device. The id of a session is made on the device,
+/// so the same block uploaded from two devices (or uploaded twice) counts once.
+pub async fn study_sync(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<StudySyncRequest>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if req.sessions.len() > 500 {
+        return error_json(StatusCode::PAYLOAD_TOO_LARGE, "too_many_sessions", "Send at most 500 focus sessions in one request.");
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let oldest = now - 5 * 365 * 24 * 60 * 60 * 1000;
+    // A small clock skew is fine; sessions in the future would break streaks and the week total.
+    let newest = now + 10 * 60 * 1000;
+    let mut clean: Vec<StudySessionInput> = Vec::new();
+    let mut total_minutes: i64 = 0;
+    for s in req.sessions {
+        let id: String = s.id.trim().chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.')).take(90).collect();
+        if id.is_empty() || s.at < oldest || s.at > newest {
+            continue;
+        }
+        let minutes = s.minutes.clamp(1, 240);
+        total_minutes += minutes;
+        let subject_id: String = s.subject_id.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+        let label: String = s.label.trim().chars().filter(|c| !c.is_control() && *c != '\n').take(80).collect();
+        clean.push(StudySessionInput { id, at: s.at, minutes, subject_id, label });
+    }
+    // One request can never claim more than a week of round-the-clock focus time.
+    if total_minutes > 7 * 24 * 60 {
+        return error_json(StatusCode::BAD_REQUEST, "invalid_sessions", "That is more focus time than a week can hold. Check the device clock and try again.");
+    }
+    let received = clean.len();
+    let merged = match state.db.merge_study_sessions(&account.id, &clean) {
+        Ok(n) => n,
+        Err(e) => return auth_error(e),
+    };
+    let stats = study_stats_for(&state, &account.id);
+    let week = week_key_now();
+    // Keep the older weekly number in step, so friend rows from older apps show the same total.
+    if let Ok(mut profile) = state.db.profile_of(&account.id) {
+        if profile.study_week != week || profile.study_minutes != stats.week_minutes {
+            profile.study_week = week.clone();
+            profile.study_minutes = stats.week_minutes;
+            let _ = state.db.save_profile(&profile);
+        }
+    }
+    Json(json!({
+        "ok": true,
+        "merged": merged,
+        "received": received,
+        "week_key": week,
+        "week_minutes": stats.week_minutes,
+        "today_minutes": stats.today_minutes,
+        "streak_days": stats.streak_days,
+        "best_streak": stats.best_streak,
+        "total_minutes": stats.total_minutes,
+        "total_sessions": stats.total_sessions,
+    }))
+    .into_response()
+}
+
+// ----------------------------- background inbox -----------------------------
+
+/// Small summary used by the Android background worker (and available to any signed-in app):
+/// friend requests, accepted requests, a newer app build and admin alerts. It does no writes.
+pub async fn inbox(State(state): State<AppState>, headers: HeaderMap, Query(params): Query<HashMap<String, String>>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let platform = params.get("platform").map(|p| p.to_lowercase()).unwrap_or_else(|| "android".to_string());
+    let version = params.get("version").cloned().unwrap_or_default();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let since = params.get("since").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0).max(0);
+    let cutoff = if since > 0 { since } else { now_ms - 7 * 24 * 60 * 60 * 1000 };
+
+    let rows = state.db.list_friendships(&account.id).unwrap_or_default();
+    let mut requests: Vec<Value> = Vec::new();
+    let mut accepts: Vec<Value> = Vec::new();
+    for row in rows {
+        if state.db.either_blocked(&account.id, &row.requester).unwrap_or(false) || state.db.either_blocked(&account.id, &row.addressee).unwrap_or(false) {
+            continue;
+        }
+        if row.status == "pending" && row.addressee == account.id {
+            if let Ok(Some(other)) = state.db.account_by_id(&row.requester) {
+                if other.deleted_at.is_none() && requests.len() < 20 {
+                    requests.push(json!({ "id": row.id, "name": other.name, "username": other.username, "created_at": row.created_at }));
+                }
+            }
+        } else if row.status == "accepted" && row.requester == account.id && row.accepted_at.unwrap_or(0) > cutoff {
+            if let Ok(Some(other)) = state.db.account_by_id(&row.addressee) {
+                if other.deleted_at.is_none() && accepts.len() < 20 {
+                    accepts.push(json!({ "id": row.id, "name": other.name, "username": other.username, "accepted_at": row.accepted_at }));
+                }
+            }
+        }
+    }
+
+    let build = match platform.as_str() {
+        "android" => latest_android_build(&state).await,
+        "windows" => latest_windows_build(&state).await,
+        _ => None,
+    };
+    let update = match build {
+        Some(b) => {
+            let available = version.trim().is_empty() || version_is_newer(&b.version, &version);
+            json!({ "available": available, "latest_version": b.version, "file": b.file })
+        }
+        None => json!({ "available": false, "latest_version": Value::Null }),
+    };
+
+    let admin = if can_admin(&state, &account) {
+        let (open_feedback, new_feedback) = if has_permission(&state, &account, "feedback") {
+            state.db.feedback_counts(cutoff).unwrap_or((0, 0))
+        } else {
+            (0, 0)
+        };
+        let open_reports = state.db.list_reports().map(|list| list.iter().filter(|r| r.status == "open").count()).unwrap_or(0);
+        json!({ "open_feedback": open_feedback, "new_feedback": new_feedback, "open_reports": open_reports })
+    } else {
+        Value::Null
+    };
+
+    Json(json!({
+        "ok": true,
+        "server_time": now_ms,
+        "friend_requests": requests,
+        "friend_accepts": accepts,
+        "update": update,
+        "admin": admin,
+    }))
+    .into_response()
 }
 
 /// Admin-only alerts: new feedback and server updates. Normal accounts get 403.
@@ -3427,8 +3799,15 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/social/respond", post(social_respond))
         .route("/api/social/remove", post(social_remove))
         .route("/api/social/activity", post(social_activity))
+        .route("/api/social/block", post(social_block))
+        .route("/api/social/unblock", post(social_unblock))
+        .route("/api/social/report", post(social_report))
+        .route("/api/study/sync", post(study_sync))
+        .route("/api/inbox", get(inbox))
         .route("/api/feedback", post(feedback_submit))
         .route("/api/admin/overview", get(admin_overview))
+        .route("/api/admin/reports", get(admin_reports_list))
+        .route("/api/admin/reports/status", post(admin_reports_status))
         .route("/api/admin/notifications", get(admin_notifications))
         .route("/api/admin/accounts", get(admin_accounts_list))
         .route("/api/admin/accounts/create-admin", post(admin_accounts_create))

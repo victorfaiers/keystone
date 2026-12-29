@@ -1,15 +1,19 @@
 {
   "name": "Keystone — the ultimate GCSE revision tool",
   "short_name": "Keystone",
-  "description": "The ultimate GCSE revision tool: RAG subtopic tracker, knowledge organisers, flashcards, past-paper practice, Pomodoro, AI tutor and sync.",
+  "description": "The ultimate GCSE revision tool: RAG subtopic tracker, knowledge organisers, flashcards, past-paper practice, Pomodoro, AI study coach and sync. Installs as an app and works offline.",
   "id": "/",
   "start_url": "/app/",
   "scope": "/",
+  "lang": "en-GB",
+  "dir": "ltr",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
   "background_color": "#f4f3ee",
   "theme_color": "#0b1b2b",
   "categories": ["education", "productivity"],
+  "prefer_related_applications": false,
   "icons": [
     {
       "src": "/icons/icon-192.png",
@@ -34,6 +38,29 @@
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Study timer",
+      "short_name": "Focus",
+      "description": "Start a focus session and keep your streak",
+      "url": "/app/#/focus",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Study coach",
+      "short_name": "Coach",
+      "description": "See what to revise next from your real results",
+      "url": "/app/#/coach",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Recall",
+      "short_name": "Recall",
+      "description": "Review your due flashcards",
+      "url": "/app/#/recall",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]
 }

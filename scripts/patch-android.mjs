@@ -10,6 +10,9 @@
 //   6. Match the Android launch theme/splash to the app colours (no white flash, no spinner).
 //   7. Add the School day, Tasks and Calendar home screen widgets (WidgetPlugin.kt, providers,
 //      layouts, drawables, metadata and manifest receivers).
+//   8. Add BackgroundPlugin.kt: a WorkManager job (about every 6 hours, network only, skipped
+//      on low battery) that checks /api/inbox for updates, friend requests and admin alerts
+//      while the app is closed, plus the notification bridge.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +54,13 @@ if (existsSync(gradlePath)) {
     next = next.replace(
       /(defaultConfig\s*\{)/,
       '$1\n        manifestPlaceholders["usesCleartextTraffic"] = "true"',
+    );
+  }
+  // WorkManager for the closed-app inbox check (BackgroundPlugin.kt).
+  if (!next.includes('androidx.work:work-runtime')) {
+    next = next.replace(
+      /(dependencies\s*\{)/,
+      '$1\n    implementation("androidx.work:work-runtime:2.9.1")',
     );
   }
   if (next !== gradle) write(gradlePath, next);
@@ -1565,5 +1575,10 @@ writeIfChanged(join(kotlinDir, 'WidgetRenderer.kt'), widgetRenderer);
 // scripts/android/next to this script so it stays easy to read.
 writeIfChanged(join(resDir, 'drawable/ic_stat_keystone.xml'), read(join(scriptDir, 'android/ic_stat_keystone.xml')));
 writeIfChanged(join(kotlinDir, 'NotificationPlugin.kt'), read(join(scriptDir, 'android/NotificationPlugin.kt')));
+
+// ------------------------------------------------------------- Background (WorkManager)
+// One periodic WorkManager job, about every 6 hours, with network + not-low-battery
+// constraints. It polls GET /api/inbox and posts a notification only when something is new.
+writeIfChanged(join(kotlinDir, 'BackgroundPlugin.kt'), read(join(scriptDir, 'android/BackgroundPlugin.kt')));
 
 console.log('Android project patches applied.');

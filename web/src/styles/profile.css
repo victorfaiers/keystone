@@ -189,3 +189,37 @@ html[data-theme="dark"] .role-chip.role-admin { background: #1c3344; color: #9cc
   .notify-toolbar { align-items: flex-start; }
   .friends-foot-actions .btn { flex: 1; justify-content: center; }
 }
+
+/* ---------- friend safety, ranking, streaks and backup ---------- */
+.friend-rank { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; flex: none; border-radius: 50%; background: var(--bg-2, #eef1ec); color: var(--muted); font-size: 0.76rem; font-weight: 700; }
+.friend-rank.is-top { background: var(--accent); color: #fff; }
+.friend-rank.is-top-1 { background: #d9a327; color: #2a1e00; }
+.friend-rank.is-top-2 { background: #9aa6b2; color: #10161c; }
+.friend-rank.is-top-3 { background: #b9794a; color: #fff; }
+.friend-rank.is-hidden { opacity: 0.6; }
+.friend-streak { display: inline-flex; align-items: center; gap: 2px; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, #e8842c 14%, transparent); color: #b45309; font-size: 0.72rem; font-weight: 700; vertical-align: middle; }
+.friend-handle { display: block; }
+.friend-bar { display: block; height: 5px; margin-top: 5px; border-radius: 999px; background: var(--bg-2, #eef1ec); overflow: hidden; max-width: 280px; }
+.friend-bar span { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+.friend-row-actions { display: flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
+.friend-block-btn:hover { color: var(--coral, #c8503c); border-color: var(--coral, #c8503c); }
+.friends-rank { display: inline-flex; align-items: center; gap: 4px; font-size: 0.8rem; color: var(--muted); }
+.friends-rank strong { color: var(--ink); }
+.friend-report-card { margin-bottom: 14px; padding: 14px; border: 1px solid color-mix(in srgb, var(--coral, #c8503c) 36%, var(--line)); border-radius: 16px; background: color-mix(in srgb, var(--coral, #c8503c) 5%, var(--panel)); }
+.friend-report-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.friend-report-head h4 { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 0.95rem; }
+.friend-report-form { display: flex; flex-direction: column; gap: 10px; }
+.friend-report-form .field { margin: 0; }
+.friends-blocked h4 { color: var(--muted); }
+.friend-blocked-row { opacity: 0.92; }
+.btn-danger { background: var(--coral, #c8503c); color: #fff; border: 1px solid transparent; }
+.btn-danger:hover { filter: brightness(0.95); }
+.student-backup-block { border-color: color-mix(in srgb, var(--accent) 28%, var(--line)); }
+.backup-actions { margin: 10px 0 8px; gap: 8px; flex-wrap: wrap; }
+.pwa-steps { margin: 8px 0 4px; padding-left: 1.25em; display: flex; flex-direction: column; gap: 4px; font-size: 0.86rem; color: var(--ink); }
+@media (max-width: 640px) {
+  .friend-row-actions { width: 100%; margin-left: 0; justify-content: flex-end; }
+  .friend-blocked-row .btn { width: 100%; justify-content: center; }
+  .friends-code-side { gap: 6px; }
+  .backup-actions .btn { flex: 1; justify-content: center; }
+}

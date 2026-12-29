@@ -10,7 +10,7 @@ import init, {
 } from './wasm/keystone_wasm.js';
 import { DEFAULT_SERVER_URL, GITHUB_REPO, LEGACY_SERVER_URLS } from './serverConfig';
 import type {
-  AccountPayload, AccountState, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, OwnAiKey, PlanInfo, ServerInfo, ServerUpdateStatus, SocialPayload, Subject,
+  AccountPayload, AccountState, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, OwnAiKey, PlanInfo, ServerInfo, ServerUpdateStatus, SocialPayload, StudyStats, StudySyncReply, Subject,
   SyncRecord, VaultFile, VaultPlan, Workspace,
 } from './types';
 import { generateDeviceId, loadJson, randomNonceHex, saveJson, uid } from './ui';
@@ -670,6 +670,38 @@ export function socialRemove(id: string): Promise<SocialPayload> {
   return socialPost('/api/social/remove', { id });
 }
 
+/** Block an account. Any friendship or pending request is removed. */
+export function socialBlock(id: string): Promise<SocialPayload> {
+  return socialPost('/api/social/block', { id });
+}
+
+/** Remove a block. */
+export function socialUnblock(id: string): Promise<SocialPayload> {
+  return socialPost('/api/social/unblock', { id });
+}
+
+/** Report an account to the server owner. */
+export function socialReport(id: string, reason: string, note: string): Promise<SocialPayload> {
+  return socialPost('/api/social/report', { id, reason, note });
+}
+
+/** Merge the focus sessions recorded on this device with the account on the server. */
+export async function syncStudySessionsApi(sessions: { id: string; at: number; minutes: number; subject_id: string; label: string }[]): Promise<StudySyncReply> {
+  let res: Response;
+  try {
+    res = await apiFetch('/api/study/sync', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessions }),
+    });
+  } catch {
+    throw new Error('Could not reach the Keystone server.');
+  }
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not sync your focus sessions.'));
+  return data as unknown as StudySyncReply;
+}
+
 /** Share this week's focus minutes with friends. */
 export function pushStudyActivity(minutes: number): Promise<{ study_minutes: number; week_key: string }> {
   return socialPost('/api/social/activity', { minutes }).then((p) => ({ study_minutes: p.me?.study_minutes ?? minutes, week_key: p.week_key }));
@@ -1217,6 +1249,19 @@ export function setGuestMode(on: boolean): void {
 /** True when a signed-in session token is stored on this device (native apps). */
 export function hasAuthToken(): boolean {
   return Boolean(currentAuthToken());
+}
+
+/**
+ * What the Android background worker needs to check for alerts while the app is closed.
+ * It returns the saved server address and the app session token; the native side keeps
+ * them in private app storage and never sends them anywhere except that Keystone server.
+ */
+export function nativeBackgroundAuth(): { serverUrl: string; token: string; code: string } {
+  return {
+    serverUrl: apiBase(),
+    token: currentAuthToken(),
+    code: (getCloudMeta().code || '').trim(),
+  };
 }
 
 /** Quick check whether this browser or app is already signed in (used before the first screen). */

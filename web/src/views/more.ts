@@ -15,6 +15,7 @@ const PAGES: MenuItem[] = [
   { route: 'papers', label: 'Practice', icon: 'clipboard-check' },
   { route: 'notes', label: 'Vault', icon: 'notebook-pen' },
   { route: 'tutor', label: 'Tutor', icon: 'sparkles' },
+  { route: 'coach', label: 'Study coach', icon: 'compass' },
 ];
 
 /** Slide-up "More" menu used on phones and small tablets, and the topbar menu on desktop. */
