@@ -356,9 +356,32 @@ fn profile_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
     })
 }
 
+fn clean_username_part(raw: &str) -> String {
+    let mut out = String::new();
+    let mut sep = false;
+    for ch in raw.trim().chars() {
+        let c = ch.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
+            out.push(c);
+            sep = false;
+        } else if !out.is_empty() && !sep {
+            out.push('_');
+            sep = true;
+        }
+    }
+    let kept: String = out.chars().take(24).collect();
+    kept.trim_matches(|c| matches!(c, '_' | '.' | '-')).to_string()
+}
+
 fn default_username(name: &str, email: &str) -> String {
-    let raw = if !name.trim().is_empty() { name.trim().to_string() } else { email_local(email) };
-    raw.chars().take(40).collect()
+    // Generated usernames must pass the same 3-24 safe-character rule as chosen ones,
+    // or the account owner cannot save a display name or bio.
+    let from_name = clean_username_part(name);
+    let mut base = if from_name.chars().count() >= 3 { from_name } else { clean_username_part(&email_local(email)) };
+    if base.chars().count() < 3 {
+        base = "student".to_string();
+    }
+    base
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1835,5 +1858,24 @@ mod tests {
         db.save_workspace("ws-one", r#"{"cursor":4,"records":{}}"#).unwrap();
         assert_eq!(db.load_workspace("ws-one").unwrap().unwrap(), r#"{"cursor":4,"records":{}}"#);
         assert!(db.load_workspace("ws-two").unwrap().is_none());
+    }
+
+    #[test]
+    fn default_usernames_pass_validation() {
+        let valid = |u: &str| (3..=24).contains(&u.chars().count()) && u.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+        for (name, email) in [
+            ("Mobile Tester", "m@example.com"),
+            ("  Léa  O'Neil-Smith ", "l@example.com"),
+            ("李", "li.wei@example.com"),
+            ("Al", "al@example.com"),
+            ("!!!", "@example.com"),
+            ("A very long display name that goes past the limit", "x@example.com"),
+        ] {
+            let u = default_username(name, email);
+            assert!(valid(&u), "invalid generated username: {u}");
+        }
+        assert_eq!(default_username("Mobile Tester", "x@example.com"), "mobile_tester");
+        assert_eq!(default_username("李", "li.wei@example.com"), "li.wei");
+        assert_eq!(default_username("!!!", "x@example.com"), "student");
     }
 }

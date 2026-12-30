@@ -8,6 +8,7 @@ import type { KoDiagram, KnowledgeEntry } from '../data/schema';
 import { answersForOrganiser } from '../data/answers';
 import { hasKoEdit, koPersonalNotes, sheetFactCount, sheetKeywords, sheetSections, sheetTerms } from '../koTools';
 import { esc, icon, plural, renderMarkdown, tint } from '../ui';
+import { isAiConfigured } from '../core';
 import { sheetsForSubject } from './rag';
 
 export interface KoMeta {
@@ -240,7 +241,7 @@ export function renderKoSheet(app: App, entry: KnowledgeEntry): string {
   const meta = koMeta(app, entry);
   const editing = Boolean(state.sheetEdit);
   const ai = state.sheetAi;
-  const configured = Boolean(app.serverInfo?.ai_configured);
+  const configured = isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin));
   const edited = hasKoEdit(entry.id);
 
   const toolbar = `<div class="kos-toolbar no-print">
@@ -266,7 +267,7 @@ export function renderKoSheet(app: App, entry: KnowledgeEntry): string {
       <span class="kos-ai-badge">${icon('sparkles')}</span>
       <div>
         <strong>Study this sheet with AI</strong>
-        <small>${configured ? 'The tutor reads this sheet and answers from it.' : 'AI is not set up on this server yet. Add a key in Settings → AI to use these buttons.'}</small>
+        <small>${configured ? 'The tutor reads this sheet and answers from it.' : 'Add your own AI API key in Settings → AI to use these buttons.'}</small>
       </div>
     </div>
     <div class="kos-ai-actions">

@@ -1,0 +1,269 @@
+/* ==========================================================================
+   Keystone — theme repairs and new UI (loaded last)
+   Dark is the default look. These rules keep selection states, the setup
+   wizard and the timetable import popup readable in every theme.
+   ========================================================================== */
+
+/* ----------------------------- selected states in dark ----------------------------- */
+/* Light mode uses the dark ink colour as a fill for active chips. In dark mode ink is
+   light, so those controls turned into bright white blocks. Use the accent instead. */
+html[data-theme='dark'] .chip.is-active,
+html[data-theme='dark'] .chip.chip-active,
+html[data-theme='dark'] .settings-nav-item.is-active,
+html[data-theme='dark'] .pq-paper-tabs .seg-tab.is-active,
+html[data-theme='dark'] .pq-marks {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-color: var(--accent);
+}
+html[data-theme='dark'] .chip.is-active b { color: inherit; }
+html[data-theme='dark'] .chip.is-active .lucide,
+html[data-theme='dark'] .settings-nav-item.is-active .lucide,
+html[data-theme='dark'] .pq-paper-tabs .seg-tab.is-active .lucide {
+  color: var(--accent-contrast);
+}
+html[data-theme='dark'] .seg-tab.is-active .seg-count { background: var(--accent); color: var(--accent-contrast); }
+html[data-theme='dark'] .seg-tab.is-active { background: var(--card-2); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+
+/* Calm, clearly selected pills: soft accent fill instead of a heavy dark block. */
+html[data-theme='dark'] .filter-chip.is-active,
+html[data-theme='dark'] .choice-chip.is-selected,
+html[data-theme='dark'] .profile-tag-chip.is-selected,
+html[data-theme='dark'] .social-tab.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+html[data-theme='dark'] .social-tab.is-active .count-pill { background: var(--accent); color: var(--accent-contrast); }
+html[data-theme='dark'] .chat-bubble-row.is-me .chat-bubble {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--ink);
+}
+
+/* Switch knobs and radio buttons must stay visible on dark surfaces. */
+html[data-theme='dark'] .toggle { background: color-mix(in srgb, var(--ink) 22%, transparent); }
+html[data-theme='dark'] .toggle span { background: #f4f7f9; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5); }
+html[data-theme='dark'] .toggle.is-on { background: var(--accent); }
+html[data-theme='dark'] .toggle.is-on span { background: var(--accent-contrast); }
+html[data-theme='dark'] .choice-radio { background: var(--card-2); border-color: var(--line-strong); }
+html[data-theme='dark'] .choice-card.is-selected .choice-radio { background: var(--accent); border-color: var(--accent); }
+html[data-theme='dark'] .choice-card.is-selected .choice-radio::after { background: var(--accent-contrast); }
+html[data-theme='dark'] .choice-card.is-selected .choice-icon { background: var(--accent-soft); color: var(--accent-strong); }
+html[data-theme='dark'] .option-card.is-selected .option-check { background: var(--accent); color: var(--accent-contrast); }
+html[data-theme='dark'] .option-check { background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink-soft); }
+html[data-theme='dark'] .option-card:hover:not(:disabled),
+html[data-theme='dark'] .choice-card:hover,
+html[data-theme='dark'] .switch-card:hover { background: var(--card-2); border-color: var(--line-strong); }
+html[data-theme='dark'] .featured-chip { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+html[data-theme='dark'] .featured-chip:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+html[data-theme='dark'] .featured-chip.is-selected { background: var(--accent); color: var(--accent-contrast); border-color: var(--accent); }
+html[data-theme='dark'] .selected-tray.has-items { border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+
+/* Small dark-theme repairs for badges and switches. */
+html[data-theme='dark'] .badge-card.is-rank { border-color: #5c4a23; background: linear-gradient(160deg, #3b2f16, var(--card) 75%); }
+html[data-theme='dark'] .role-chip.role-admin { border-color: #2c4a60; }
+html[data-theme='dark'] .tt-switch { background: #374554; }
+html[data-theme='dark'] .tt-switch.is-on { background: var(--green); }
+html[data-theme='dark'] .option-icon { filter: brightness(1.22) saturate(1.05); }
+html[data-theme='dark'] .ob-section-icon { filter: brightness(1.25); }
+
+html[data-theme='dark'] .rag-tag-triple { background: #2f2246; color: #d3bdf0; }
+html[data-theme='dark'] .rag-tag-higher { background: #3a2c12; color: #f0c274; }
+html[data-theme='dark'] .rag-tag-required-practical { background: #133228; color: #7fdcb8; }
+html[data-theme='dark'] .rag-tag-exam-skill { background: #1f2a55; color: #b8c4ff; }
+html[data-theme='dark'] .cal-week-note.is-holiday { background: var(--green-soft); }
+html[data-theme='dark'] .mini-icon.flame { background: #3a2416; color: #ffb27a; }
+html[data-theme='dark'] .ob-brand { background: radial-gradient(90% 70% at 10% 0%, color-mix(in srgb, var(--lime) 18%, transparent), transparent 55%), radial-gradient(70% 60% at 100% 100%, #163b2d, transparent 65%), linear-gradient(160deg, #10352a 0%, #0a1d17 100%); }
+
+.field-label small { margin-left: 6px; }
+
+/* ----------------------------- setup wizard ----------------------------- */
+
+.ob-steps { gap: 6px; row-gap: 6px; }
+.ob-step { gap: 5px; }
+.ob-step-num { width: 22px; height: 22px; font-size: 10.5px; }
+.ob-steps-6 .ob-step-line { width: 9px; }
+.ob-step-label { white-space: nowrap; font-size: 11.5px; }
+.ob-top { padding-bottom: 2px; }
+
+/* Optional file upload card (step 4: school timetable) */
+.ob-upload {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px;
+  border-radius: var(--r-lg);
+  border: 1.5px dashed var(--line-strong);
+  background: var(--card);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.ob-upload.has-file { border-style: solid; border-color: var(--accent); background: var(--accent-soft); }
+.ob-upload.has-error { border-color: var(--red); background: var(--red-soft); }
+.ob-upload-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.ob-upload-icon .lucide { width: 20px; height: 20px; }
+.ob-upload-copy { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 180px; line-height: 1.35; }
+.ob-upload-copy strong { font-size: 14px; color: var(--ink); overflow-wrap: break-word; }
+.ob-upload-copy small { font-size: 12px; color: var(--muted); overflow-wrap: break-word; }
+.ob-upload-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.ob-points { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 8px; }
+.ob-points li { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.5; color: var(--ink-soft); }
+.ob-points li .lucide { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--accent); }
+
+/* Optional own AI key form (step 5) */
+.ob-form { display: flex; flex-direction: column; gap: 4px; max-width: 560px; }
+.ob-form .field-label { margin-top: 10px; }
+.ob-form .field-label:first-child { margin-top: 0; }
+.ob-form .input, .ob-form .select { width: 100%; }
+.ob-ai-note { margin-top: 12px; max-width: 620px; }
+
+/* Review (step 6) */
+.ob-review { display: grid; gap: 9px; }
+.ob-review-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--card);
+}
+.ob-review-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.ob-review-label {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.ob-review-value { font-size: 13px; line-height: 1.5; color: var(--ink-soft); overflow-wrap: break-word; }
+.ob-review-value strong { color: var(--ink); }
+.ob-review-chip {
+  display: inline-flex;
+  align-items: center;
+  margin: 2px 4px 2px 0;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.ob-review-row .btn { flex: none; }
+
+/* ----------------------------- timetable import popup ----------------------------- */
+.tt-import-drop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px;
+  margin: 12px 0;
+  border-radius: var(--r-lg);
+  border: 1.5px dashed var(--line-strong);
+  background: var(--card-2);
+}
+.tt-import-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.tt-import-icon .lucide { width: 19px; height: 19px; }
+.tt-import-copy { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 150px; line-height: 1.35; }
+.tt-import-copy strong { font-size: 13.5px; color: var(--ink); }
+.tt-import-copy small { font-size: 11.5px; color: var(--muted); }
+.tt-import-drop .btn { flex: none; }
+.settings-copy { font-size: 13.5px; line-height: 1.6; color: var(--ink-soft); margin-bottom: 10px; }
+
+/* Settings: own AI key block */
+.ai-own-form { margin-top: 10px; }
+.ai-own-block .ai-own-note { margin: 10px 0 0; }
+.ai-own-block .ai-test-result { margin-top: 10px; }
+.ai-own-block .form-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+/* ----------------------------- small screens ----------------------------- */
+/* On narrow phones the top bar row ran off the screen and cut the profile button.
+   Drop the streak chip there (the home page still shows it) so every control fits. */
+@media (max-width: 440px) {
+  .topbar-actions { gap: 5px; }
+  .topbar-streak { display: none; }
+  .topbar .search-trigger { min-width: 0; }
+  .topbar-avatar { width: 30px; height: 30px; }
+  .topbar-brand { gap: 7px; min-width: 0; }
+  .topbar-brand strong { font-size: 14px; }
+}
+
+@media (max-width: 760px) {
+  .ob-top { padding: 16px 16px 0; }
+  .ob-body { padding: 16px 16px 14px; }
+  .ob-actions { padding: 12px 16px calc(14px + env(safe-area-inset-bottom, 0px)); flex-wrap: wrap; }
+  .ob-actions-right { flex-wrap: wrap; justify-content: flex-end; }
+  .ob-steps { gap: 5px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+  .ob-steps::-webkit-scrollbar { display: none; }
+  .ob-steps-6 .ob-step-line, .ob-step-line { width: 8px; flex: none; }
+  .ob-step { flex: none; }
+  .ob-step-label { font-size: 11px; }
+  .ob-upload { padding: 12px; }
+  .ob-upload-actions { width: 100%; }
+  .ob-upload-actions .btn { flex: 1 1 auto; }
+  .ob-review-row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .ob-review-row .btn { align-self: flex-start; }
+  .tt-import-drop .btn { width: 100%; justify-content: center; }
+}
+@media (max-width: 480px) {
+  /* Keep only the current step label so the progress row stays calm and never wraps oddly. */
+  .ob-steps-6 .ob-step:not(.is-current) .ob-step-label { display: none; }
+  .ob-step-line { width: 10px; }
+}
+
+/* ---------- dark mode: text on accent, success, warning and danger fills ----------
+   In dark mode these fills are pastel, so white text on them is too light to read.
+   Use the dark accent ink instead (about 7:1 or better on every fill). */
+html[data-theme='dark'] .btn-danger,
+html[data-theme='dark'] .rag-subject-red.has-red,
+html[data-theme='dark'] .rag-btn-red.is-active,
+html[data-theme='dark'] .rag-btn-amber.is-active,
+html[data-theme='dark'] .rag-btn-green.is-active,
+html[data-theme='dark'] .pq-mark-full.is-active,
+html[data-theme='dark'] .pq-mark-partial.is-active,
+html[data-theme='dark'] .pq-mark-none.is-active,
+html[data-theme='dark'] .pomo-btn-primary,
+html[data-theme='dark'] .tt-week-badge,
+html[data-theme='dark'] .sheet-avatar,
+html[data-theme='dark'] .sheet-item.is-active .sheet-item-icon,
+html[data-theme='dark'] .knowledge-toggle.is-on b,
+html[data-theme='dark'] .mobile-nav-item .nav-badge,
+html[data-theme='dark'] .cal-tips-num,
+html[data-theme='dark'] .cal-drop-pin span,
+html[data-theme='dark'] .cal-tray-icon,
+html[data-theme='dark'] .cal-tray-picked,
+html[data-theme='dark'] .notify-dot,
+html[data-theme='dark'] .friend-rank.is-top,
+html[data-theme='dark'] .friend-rank.is-top-3,
+html[data-theme='dark'] .coach-step-num,
+html[data-theme='dark'] .sync-status-card.status-error .sync-status-icon,
+html[data-theme='dark'] .vault-result.is-error .vault-result-icon,
+html[data-theme='dark'] .study-choice.is-wrong .study-choice-key,
+html[data-theme='dark'] .pq-point-check input:checked + .pq-point-tick,
+html[data-theme='dark'] .cover-point-check input:checked + .cover-tick,
+html[data-theme='dark'] .match-item.is-correct .match-key,
+html[data-theme='dark'] .match-item.is-wrong .match-key {
+  color: var(--accent-contrast);
+}

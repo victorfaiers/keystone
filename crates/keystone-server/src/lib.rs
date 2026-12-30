@@ -1386,22 +1386,27 @@ pub async fn account_profile(
     }
     if let Some(raw) = &req.username {
         let clean = raw.trim().trim_start_matches('@').to_string();
-        let ok_len = (3..=24).contains(&clean.chars().count());
-        let ok_chars = clean.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
-        if !ok_len || !ok_chars {
-            return error_json(StatusCode::BAD_REQUEST, "invalid_username", "Usernames use 3–24 letters, numbers, dots, dashes or underscores.");
-        }
-        let reserved = ["admin", "owner", "keystone", "support", "moderator"];
-        if reserved.contains(&clean.to_lowercase().as_str()) && clean.to_lowercase() != account.username.to_lowercase() {
-            return error_json(StatusCode::BAD_REQUEST, "invalid_username", "That username is kept for Keystone. Choose another.");
-        }
-        match state.db.username_taken(&clean, &account.id) {
-            Ok(true) => return error_json(StatusCode::CONFLICT, "username_taken", "That username is already taken. Try another."),
-            Err(e) => return auth_error(e),
-            Ok(false) => {}
-        }
-        if clean != account.username {
-            username_update = Some(clean);
+        // Older accounts can have a handle that predates the safe-character rule. Keeping the
+        // same handle is always allowed, so saving a new display name or bio is never blocked.
+        let unchanged = clean.eq_ignore_ascii_case(&account.username);
+        if !unchanged {
+            let ok_len = (3..=24).contains(&clean.chars().count());
+            let ok_chars = clean.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+            if !ok_len || !ok_chars {
+                return error_json(StatusCode::BAD_REQUEST, "invalid_username", "Usernames use 3–24 letters, numbers, dots, dashes or underscores.");
+            }
+            let reserved = ["admin", "owner", "keystone", "support", "moderator"];
+            if reserved.contains(&clean.to_lowercase().as_str()) {
+                return error_json(StatusCode::BAD_REQUEST, "invalid_username", "That username is kept for Keystone. Choose another.");
+            }
+            match state.db.username_taken(&clean, &account.id) {
+                Ok(true) => return error_json(StatusCode::CONFLICT, "username_taken", "That username is already taken. Try another."),
+                Err(e) => return auth_error(e),
+                Ok(false) => {}
+            }
+            if clean != account.username {
+                username_update = Some(clean);
+            }
         }
     }
     if let Some(raw) = &req.bio {

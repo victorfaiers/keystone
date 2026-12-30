@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0b1b2b" />
+    <meta name="theme-color" content="#0f141a" />
     <meta name="description" content="Keystone — the ultimate GCSE revision tool: RAG subtopic tracker, knowledge organisers, flashcards, exam practice with AI marking, progress tools, Pomodoro, AI tutor and sync." />
     <!-- The app shell is served at /app/ on the website and at / inside the desktop/mobile bundles.
          "../" resolves to the site root in both places. -->
@@ -19,7 +19,8 @@
     <meta name="application-name" content="Keystone" />
     <!-- Paint the saved theme colour before any script or stylesheet loads, so there is no white flash. -->
     <style>
-      html { background: #f2f4f0; }
+      html { background: #0f141a; }
+      html[data-theme='light'] { background: #f2f4f0; }
       html[data-theme='dark'] { background: #0f141a; }
       html[data-theme='contrast'] { background: #000000; }
     </style>
@@ -27,12 +28,13 @@
       (function () {
         try {
           var prefs = JSON.parse(localStorage.getItem('keystone.ui.prefs.v1') || '{}');
-          var theme = prefs.theme === 'dark' || prefs.theme === 'contrast' ? prefs.theme : 'light';
+          // Dark is the default. Light and contrast stay available when saved.
+          var theme = prefs.theme === 'light' || prefs.theme === 'contrast' ? prefs.theme : 'dark';
           document.documentElement.dataset.theme = theme;
           document.documentElement.dataset.accent = prefs.accent || 'pine';
           if (theme !== 'light') {
             var meta = document.querySelector('meta[name="theme-color"]');
-            if (meta) meta.setAttribute('content', theme === 'dark' ? '#0e1622' : '#000000');
+            if (meta) meta.setAttribute('content', theme === 'dark' ? '#0f141a' : '#000000');
           }
         } catch (error) {}
       })();

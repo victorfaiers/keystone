@@ -219,9 +219,9 @@ async function runKoAi(app: App, entry: KnowledgeEntry, kind: 'explain' | 'plan'
     app.render();
     return;
   }
-  if (!isAiConfigured(app.serverInfo)) {
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
     ai.kind = kind;
-    ai.error = 'AI is not set up on this server yet. A server admin can add a key in the server AI settings, then try again.';
+    ai.error = 'Add your own AI API key in Settings → AI to use this.';
     ai.text = '';
     app.render();
     return;

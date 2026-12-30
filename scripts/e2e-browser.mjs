@@ -45,12 +45,13 @@ async function onboard(page, name) {
   await page.click('[data-action="edit-subjects"]');
   await page.waitForSelector('#ob-name');
   await page.fill('#ob-name', name);
-  for (let i = 0; i < 2; i += 1) {
-    await page.click('.ob-actions button[type="submit"]');
-    await page.waitForSelector('.ob-actions button[type="submit"]');
-  }
+  // Editing an existing profile has three steps: Basics, Core and Options.
   await page.click('.ob-actions button[type="submit"]');
-  await page.waitForSelector('.home-view');
+  await page.waitForFunction(() => /Step 2 of 3/i.test(document.querySelector('.ob-pane .eyebrow')?.textContent || ''), null, { timeout: 10000 });
+  await page.click('.ob-actions button[type="submit"]');
+  await page.waitForFunction(() => /Step 3 of 3/i.test(document.querySelector('.ob-pane .eyebrow')?.textContent || ''), null, { timeout: 10000 });
+  await page.click('.ob-actions button[type="submit"]');
+  await page.waitForSelector('.home-view', { timeout: 15000 });
   await page.waitForFunction((n) => {
     try {
       return JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').profile?.name === n;
@@ -180,6 +181,24 @@ async function main() {
     check('focus returns to the settings button after closing', await page.evaluate(() => document.activeElement?.classList.contains('profile-mini') || document.activeElement?.classList.contains('topbar-avatar')));
 
     await page.click('.topbar-avatar');
+    await page.waitForSelector('.settings-nav-item');
+    await page.click('.settings-nav-item[data-tab="ai"]');
+    await page.waitForSelector('#ai-own-key');
+    const aiSettings = await page.evaluate(() => {
+      const panel = document.querySelector('.settings-content');
+      const text = panel?.textContent.replace(/\s+/g, ' ').trim() || '';
+      return {
+        ownForm: Boolean(document.querySelector('#ai-own-provider') && document.querySelector('#ai-own-base') && document.querySelector('#ai-own-model') && document.querySelector('#ai-own-key')),
+        testBtn: Array.from(document.querySelectorAll('.settings-content [data-action="ai-test"]')).map((b) => b.textContent.replace(/\s+/g, ' ').trim()).join('|'),
+        serverDetails: /Free Plan|Keystone server|AI ready|Test AI connection|server owner|Server AI/i.test(text),
+        localNote: /Stored only on this device/.test(text),
+      };
+    });
+    check('normal users see only their own AI key form with one Test button', aiSettings.ownForm && aiSettings.testBtn === 'Test' && aiSettings.localNote && !aiSettings.serverDetails, `button: ${aiSettings.testBtn}`);
+    await page.click('.settings-nav-item[data-tab="profile"]');
+    await page.waitForSelector('.profile-identity');
+    const profileText = (await page.textContent('.settings-content')) || '';
+    check('normal users never see an Owner rank or plan-owner sentence', !/\bOwner\b/.test(profileText) && !/server owner can change/i.test(profileText));
     await page.click('.settings-nav-item[data-tab="data"]');
     await page.waitForSelector('[data-action="local-backup-now"]');
     await page.click('[data-action="local-backup-now"]');
@@ -235,33 +254,17 @@ async function main() {
       return Boolean(reg && reg.active);
     }).catch(() => false);
     check('offline service worker is registered and active', sw);
-    if (health.ai_configured) {
-      await page.click('.nav-item[data-route="tutor"]');
-      await page.waitForSelector('.tutor-view');
-      const prompt = await page.getAttribute('.quick-prompt:last-child', 'data-prompt');
-      check('revise-next prompt includes real study data', /Subject progress:/.test(prompt || '') && /My weakest subject/.test(prompt || ''));
-      await page.fill('#tutor-input', 'Explain natural selection briefly');
-      await page.press('#tutor-input', 'Enter');
-      await page.waitForSelector('.msg-streaming', { timeout: 8000 }).catch(() => {});
-      const streamingSeen = Boolean(await page.$('.msg-streaming'));
-      await page.waitForSelector('.msg-streaming', { state: 'detached', timeout: 30000 });
-      const reply = await page.$$eval('.msg-assistant .msg-content', (els) => els.map((e) => e.textContent.trim()));
-      check('tutor answer arrives', reply.length > 0 && reply[0].length > 10, streamingSeen ? 'streamed' : 'returned as one reply');
-      if (health.ai_base_url) {
-        await page.fill('#tutor-input', 'Give me a revision plan for forces');
-        await page.press('#tutor-input', 'Enter');
-        await page.waitForSelector('[data-action="tutor-cancel"]', { timeout: 5000 }).catch(() => {});
-        if (await page.$('[data-action="tutor-cancel"]')) {
-          await page.waitForTimeout(450);
-          await page.click('[data-action="tutor-cancel"]').catch(() => {});
-          await page.waitForSelector('.msg-streaming', { state: 'detached', timeout: 5000 }).catch(() => {});
-          check('Cancel stops the answer and clears the stop button', !(await page.$('[data-action="tutor-cancel"]')) && !(await page.$('.msg-streaming')));
-        }
-      }
-      await page.click('.nav-item[data-route="home"]');
-    } else {
-      console.log('SKIP  AI tutor streaming checks — this server has no AI key (set it in ai.config.json or OMNIROUTE_API_KEY to include them)');
-    }
+    // AI now uses the student's own API key saved on this device. A live streaming answer needs a
+    // real provider key, so this suite checks the own-key prompt state and skips the live call.
+    await page.click('.nav-item[data-route="tutor"]');
+    await page.waitForSelector('.tutor-view');
+    const tutorOwn = await page.evaluate(() => ({
+      text: document.querySelector('.tutor-view')?.textContent || '',
+      disabled: Boolean(document.querySelector('.chat-composer .send-btn')?.disabled),
+    }));
+    check('tutor asks for your own AI key instead of using server AI', /Add your own AI API key/i.test(tutorOwn.text) && /stays on this device/i.test(tutorOwn.text) && tutorOwn.disabled, tutorOwn.disabled ? 'send disabled' : 'send enabled');
+    await page.click('.nav-item[data-route="home"]');
+    console.log('SKIP  AI tutor streaming checks — they need a live own AI API key in this browser');
     await addTask(page, 'Works offline');
     await context.setOffline(true);
     await page.evaluate(() => window.dispatchEvent(new Event('offline')));
@@ -272,6 +275,120 @@ async function main() {
     const offlineTask = await page.evaluate(() => JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').tasks.some((t) => !t.deleted && t.title === 'Works offline'));
     check('page reloads from the offline cache with work intact', offlineTask);
     await context.setOffline(false);
+    await context.close();
+  }
+
+  // 2b. Fresh account: dark default, the six-step setup wizard, search typing, Further Maths, own AI.
+  {
+    const { context, page } = await newPage(browser);
+    const email = `e2e-wizard-${Date.now().toString(36)}@example.com`;
+    await page.goto(`${APP_URL}?auth=register`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#auth-name');
+    const firstLook = await page.evaluate(() => ({
+      theme: document.documentElement.dataset.theme || '',
+      bg: getComputedStyle(document.body).backgroundColor,
+    }));
+    const rgb = (firstLook.bg.match(/\d+/g) || []).map(Number);
+    check('the app opens in dark mode by default', firstLook.theme === 'dark' && rgb.length >= 3 && rgb[0] < 40 && rgb[1] < 40 && rgb[2] < 55, `${firstLook.theme} ${firstLook.bg}`);
+    await page.fill('#auth-name', 'Wizard Tester');
+    await page.fill('#auth-email', email);
+    await page.fill('#auth-password', 'e2e-password-123');
+    await page.click('form[data-form="account-auth"] button[type="submit"]');
+    await page.waitForSelector('.onboarding', { timeout: 20000 });
+    const stepOne = await page.evaluate(() => ({
+      steps: document.querySelectorAll('.ob-steps-6 .ob-step').length,
+      labels: Array.from(document.querySelectorAll('.ob-step-label')).map((e) => e.textContent.trim()),
+      title: document.querySelector('.ob-title')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      theme: document.documentElement.dataset.theme,
+    }));
+    check('a fresh account opens the six-step setup wizard in dark mode', stepOne.steps === 6 && stepOne.labels.join('|') === 'Basics|Core|Options|Timetable|AI key|Review' && stepOne.theme === 'dark', `${stepOne.title}: ${stepOne.labels.join(' → ')}`);
+    if (!(await page.inputValue('#ob-name'))) await page.fill('#ob-name', 'Wizard Tester');
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForFunction(() => /Step 2 of 6/i.test(document.querySelector('.ob-pane .eyebrow')?.textContent || ''));
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForSelector('#ob-option-search');
+    await page.click('#ob-option-search');
+    await page.type('#ob-option-search', 'Further Maths', { delay: 45 });
+    await page.waitForTimeout(180);
+    const search = await page.evaluate(() => ({
+      value: document.querySelector('#ob-option-search')?.value || '',
+      focused: document.activeElement?.id === 'ob-option-search',
+      options: Array.from(document.querySelectorAll('.option-card .option-name')).map((e) => e.textContent.trim()),
+    }));
+    check('typing in the setup search keeps the whole word', search.value === 'Further Maths' && search.focused, `"${search.value}"`);
+    check('Further Maths is offered as an option subject', search.options.includes('Further Mathematics'), search.options.slice(0, 4).join(', '));
+    await page.locator('.option-card').filter({ has: page.locator('.option-name', { hasText: exactText('Further Mathematics') }) }).first().click();
+    await page.waitForTimeout(140);
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForSelector('.ob-upload');
+    const stepFour = await page.evaluate(() => ({
+      kicker: document.querySelector('.ob-pane .eyebrow')?.textContent.trim() || '',
+      skip: Boolean(document.querySelector('[data-action="ob-skip"]')),
+    }));
+    check('timetable import is step 4 and can be skipped', /Step 4 of 6/i.test(stepFour.kicker) && stepFour.skip, stepFour.kicker);
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForSelector('#ob-ai-provider');
+    await page.selectOption('#ob-ai-provider', 'omniroute');
+    await page.waitForTimeout(140);
+    const aiStep = await page.evaluate(() => ({
+      kicker: document.querySelector('.ob-pane .eyebrow')?.textContent.trim() || '',
+      note: document.querySelector('.ob-ai-note')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      key: Boolean(document.querySelector('#ob-ai-key')),
+    }));
+    check('own AI key step explains Omniroute needs a public connection address', /Step 5 of 6/i.test(aiStep.kicker) && aiStep.key && /public HTTPS connection address/i.test(aiStep.note) && /not just a public IP/i.test(aiStep.note), aiStep.note.slice(0, 80));
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForSelector('.ob-review');
+    const review = await page.evaluate(() => ({
+      rows: document.querySelectorAll('.ob-review-row').length,
+      text: document.querySelector('.ob-review')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      edits: document.querySelectorAll('.ob-review [data-action="ob-goto"]').length,
+    }));
+    check('the final review step sums up every choice', review.rows === 5 && review.edits === 5 && /Further Mathematics/.test(review.text) && /timetable/i.test(review.text) && /AI key/i.test(review.text), `${review.rows} rows`);
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForSelector('.home-view', { timeout: 20000 });
+    const finished = await page.evaluate(() => {
+      const st = JSON.parse(localStorage.getItem('keystone.state.v1') || '{}');
+      return {
+        name: st.profile?.name || '',
+        options: st.profile?.options || [],
+        furtherCards: (st.cards || []).filter((c) => !c.deleted && c.subject_id === 'further-maths').length,
+        totalCards: (st.cards || []).filter((c) => !c.deleted).length,
+      };
+    });
+    check('finishing the wizard builds the desk with Further Mathematics', finished.name === 'Wizard Tester' && finished.options.includes('further-maths') && finished.furtherCards >= 8, `${finished.options.join(', ')}; ${finished.furtherCards} Further Maths cards of ${finished.totalCards}`);
+    // Settings -> Profile: the generated username is valid, and a new display name saves to the
+    // account and to the synced desk profile.
+    await page.click('.topbar-avatar');
+    await page.waitForSelector('.settings-nav-item');
+    await page.click('.settings-nav-item[data-tab="profile"]');
+    await page.waitForSelector('#profile-name-input');
+    const beforeRename = await page.evaluate(() => ({
+      username: document.querySelector('#profile-username-input')?.value || '',
+      name: document.querySelector('#profile-name-input')?.value || '',
+    }));
+    check('a new account gets a valid generated username', /^[A-Za-z0-9_.-]{3,24}$/.test(beforeRename.username) && beforeRename.name === 'Wizard Tester', `@${beforeRename.username}`);
+    await page.fill('#profile-name-input', 'Wizard Renamed');
+    await page.click('form[data-form="profile-identity"] button[type="submit"]');
+    await page.waitForFunction(() => {
+      try {
+        return JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').profile?.name === 'Wizard Renamed';
+      } catch {
+        return false;
+      }
+    }, null, { timeout: 10000 });
+    const renamed = await page.evaluate(() => {
+      const cache = JSON.parse(localStorage.getItem('keystone.account.v1') || '{}');
+      const user = cache.payload?.user || cache.user || {};
+      return {
+        workspace: JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').profile?.name || '',
+        account: user.name || '',
+        username: user.username || '',
+        error: document.querySelector('#profile-identity-error')?.textContent?.trim() || '',
+      };
+    });
+    check('saving a new display name updates the account and the synced desk profile', renamed.workspace === 'Wizard Renamed' && renamed.account === 'Wizard Renamed' && renamed.username === beforeRename.username && !renamed.error, `${renamed.workspace} / ${renamed.account} / @${renamed.username}${renamed.error ? ` / ${renamed.error}` : ''}`);
+    await page.click('.modal-head [data-action="close-modal"]');
+    await page.waitForSelector('.home-view');
     await context.close();
   }
 
@@ -784,12 +901,12 @@ async function main() {
     await page.waitForSelector('.cal-view');
     const calDefault = await page.evaluate(() => ({
       badge: document.querySelector('.tt-week-badge')?.textContent.trim(),
-      setup: Boolean(document.querySelector('.cal-setup')),
+      setupCard: Boolean(document.querySelector('.cal-setup')),
       lessons: document.querySelectorAll('.cal-event[data-kind="lesson"]').length,
       events: document.querySelectorAll('.cal-event').length,
       blocks: document.querySelectorAll('.cal-block[data-kind="revision"]').length,
     }));
-    check('calendar starts with no school timetable and a default revision plan', calDefault.badge === 'Default week' && calDefault.setup && calDefault.lessons === 0 && calDefault.events === 0 && calDefault.blocks > 0, `${calDefault.badge}: ${calDefault.blocks} blocks, ${calDefault.lessons} lessons`);
+    check('calendar starts with no timetable card or import alert and a default revision plan', calDefault.badge === 'Default week' && !calDefault.setupCard && calDefault.lessons === 0 && calDefault.events === 0 && calDefault.blocks > 0, `${calDefault.badge}: ${calDefault.blocks} blocks, ${calDefault.lessons} lessons`);
 
     // School calendar for this week in local wall-clock time (Mon-Fri lessons); next week is empty (holiday).
     const now = new Date();
@@ -822,6 +939,20 @@ async function main() {
       tab: document.querySelector('.settings-nav-item.is-active')?.textContent.replace(/\s+/g, ' ').trim(),
     }));
     check('Settings has a Timetable tab and cannot enable a timetable before import', beforeImport.tab === 'Timetable' && beforeImport.switchDisabled, JSON.stringify(beforeImport));
+    const ttPanel = await page.evaluate(() => {
+      const text = document.querySelector('.settings-content')?.textContent.replace(/\s+/g, ' ').trim() || '';
+      return {
+        duplicateHelp: /Where to get the file/i.test(text),
+        setupSetting: /Timetable setup card/i.test(text),
+        importBtn: Boolean(document.querySelector('[data-action="open-timetable-import"]')),
+        hiddenInput: Boolean(document.querySelector('.settings-content #settings-timetable-input')),
+      };
+    });
+    check('Timetable settings has no duplicate help or setup-card setting and imports in a popup', !ttPanel.duplicateHelp && !ttPanel.setupSetting && ttPanel.importBtn && !ttPanel.hiddenInput, JSON.stringify(ttPanel));
+    await page.click('[data-action="open-timetable-import"]');
+    await page.waitForSelector('.modal #settings-timetable-input');
+    const importModal = await page.evaluate(() => (document.querySelector('.modal')?.textContent.replace(/\s+/g, ' ').trim() || '').slice(0, 400));
+    check('timetable import popup explains the file in one short note', /Import your school timetable/i.test(importModal) && /Choose .ics file/i.test(importModal), importModal.slice(0, 70));
     await page.setInputFiles('#settings-timetable-input', { name: 'school-calendar.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics, 'utf8') });
     await page.waitForSelector('.tt-switch.is-on');
     const afterImport = await page.evaluate(() => {

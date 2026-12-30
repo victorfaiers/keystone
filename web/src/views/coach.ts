@@ -2,7 +2,6 @@ import type { App } from '../app';
 import { coachQuickSteps, collectCoachFacts, loadCoachPlan } from '../coach';
 import type { CoachFacts } from '../coach';
 import { isOnline, ownAiKeyActive } from '../core';
-import { roleInfo, normalizeRole } from '../profileStore';
 import { esc, fmtRelative, icon, plural, renderMarkdown } from '../ui';
 import { formatFocusMinutes } from './social';
 
@@ -47,15 +46,9 @@ export function renderCoach(app: App): string {
   const ui = app.ui.coach;
   const text = ui.text || saved?.text || '';
   const at = ui.at ?? saved?.at ?? null;
-  const ownKey = ui.text ? ui.ownKey : Boolean(saved?.ownKey);
   const online = isOnline();
   const ownActive = ownAiKeyActive();
-  const role = normalizeRole(app.ui.account?.role);
-  const planLabel = ownActive
-    ? 'Your own API key'
-    : app.ui.account
-      ? `${roleInfo(role).label} plan${app.ui.account.plan?.remaining != null ? ` · ${app.ui.account.plan.remaining} AI requests left today` : ''}`
-      : 'Sign in or add your own API key';
+  const planLabel = ownActive ? 'Your own API key' : 'Add your API key in AI settings';
   const red = facts.weakTopics.filter((t) => t.status === 'red').length;
   const amber = facts.weakTopics.filter((t) => t.status === 'amber').length;
   const dueMistakes = facts.mistakeStrands.reduce((n, s) => n + s.due, 0);
@@ -113,23 +106,24 @@ export function renderCoach(app: App): string {
       <section class="coach-card coach-ai" aria-label="AI study coach">
         <div class="coach-card-head">
           <h2>${icon('sparkles')} AI study coach</h2>
-          <span class="coach-tag">${ownKey ? icon('key-round') + ' Own API key' : icon('gauge') + ' ' + esc(planLabel)}</span>
+          <span class="coach-tag">${icon('key-round')} ${esc(planLabel)}</span>
         </div>
         <div class="coach-ai-actions">
-          <button type="button" class="btn btn-primary" data-action="coach-generate" ${ui.loading || !online ? 'disabled' : ''}>
+          <button type="button" class="btn btn-primary" data-action="coach-generate" ${ui.loading || !online || !ownActive ? 'disabled' : ''}>
             ${icon(ui.loading ? 'loader-circle' : 'sparkles', ui.loading ? 'spin' : '')} ${ui.loading ? 'Reading your results…' : text ? 'Refresh my plan' : 'Build my study plan'}
           </button>
           ${text ? `<button type="button" class="btn btn-ghost btn-sm" data-action="coach-clear">${icon('trash-2')} Clear plan</button>` : ''}
         </div>
-        ${!online ? `<div class="settings-note">${icon('cloud-off')} <span>You are offline. The Start here steps still work. The AI coach needs a connection (or your own key with internet).</span></div>` : ''}
+        ${!online ? `<div class="settings-note">${icon('cloud-off')} <span>You are offline. The Start here steps still work. The AI coach needs a connection.</span></div>` : ''}
+        ${!ownActive ? `<div class="settings-note">${icon('key-round')} <span>Add your own AI API key in Settings → AI to build a study plan. It is stored only on this device.</span></div>` : ''}
         ${ui.error ? `<div class="ai-test-result is-error" role="alert">${icon('circle-alert')} <span>${esc(ui.error)}</span></div>` : ''}
         ${ui.loading ? `<div class="coach-loading" role="status"><span class="coach-loading-bar"></span><p>Looking at your mistakes, weak topics and timetable…</p></div>` : ''}
         ${text && !ui.loading ? `<article class="coach-answer markdown" id="coach-answer">${renderMarkdown(text)}</article>
-          <p class="coach-meta">${icon('clock')} Built ${esc(at ? fmtRelative(at) : 'just now')} from your saved progress · ${ownKey ? 'your own AI key' : 'Keystone server AI (plan limits apply)'} · Check important facts against your exam board.</p>` : ''}
+          <p class="coach-meta">${icon('clock')} Built ${esc(at ? fmtRelative(at) : 'just now')} from your saved progress · your own AI key · Check important facts against your exam board.</p>` : ''}
         ${!text && !ui.loading ? `<div class="coach-empty">
           <span class="coach-empty-icon">${icon('compass')}</span>
           <p>Press <strong>Build my study plan</strong>. The coach looks at your RAG marks, due mistakes, test scores, timetable and tasks, then suggests what to review next.</p>
-          <p class="field-help">${icon('lock')} <span>Your data is summarised into one prompt. With your own key it goes straight to your provider; otherwise it goes through the Keystone server. Plan limits apply exactly as they do for the tutor.</span></p>
+          <p class="field-help">${icon('lock')} <span>Your data is summarised into one prompt and sent straight from this device to your AI provider with your key.</span></p>
         </div>` : ''}
       </section>
     </div>

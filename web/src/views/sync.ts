@@ -61,7 +61,7 @@ function syncTab(app: App): string {
         <h3>${icon('refresh-cw')} How sync works</h3>
         <ol>
           <li><span>1</span><div><strong>Log in on each device</strong><small>Use the same email and password on your phone, laptop and school PC. Your work appears there.</small></div></li>
-          <li><span>2</span><div><strong>Press Sync now to check for updates</strong><small>It sends your changes, reloads newer changes from your account and checks for a newer app version.</small></div></li>
+          <li><span>2</span><div><strong>Press Sync now to check for updates</strong><small>It sends your changes and profile edits, reloads newer changes from your account and checks for a newer app version.</small></div></li>
           <li><span>3</span><div><strong>No internet at all?</strong><small>Use Offline sync to move a file by USB cable, Bluetooth or AirDrop, or keep a backup file.</small></div></li>
         </ol>
       </div>
@@ -142,7 +142,7 @@ function syncTab(app: App): string {
       <div class="modal-actions">
         <button type="button" class="btn btn-primary" data-action="cloud-sync-now" ${!online || !cloudOn || status === 'syncing' ? 'disabled' : ''}>${icon(status === 'syncing' ? 'loader-circle' : 'refresh-cw', status === 'syncing' ? 'spin' : '')} ${status === 'syncing' ? 'Checking…' : 'Sync now'}</button>
       </div>
-      <p class="field-help">${icon('refresh-cw')} <span><strong>Sync now</strong> sends your changes, reloads newer updates from your account, refreshes your friends and study totals, and checks for a newer version of Keystone. To move work without the internet, open <strong>Offline sync</strong>.</span></p>
+      <p class="field-help">${icon('refresh-cw')} <span><strong>Sync now</strong> sends your changes, reloads newer updates from your account, refreshes your profile, friends and study totals, and checks for a newer version of Keystone. To move work without the internet, open <strong>Offline sync</strong>.</span></p>
     </div>
     <div class="sync-status-card status-idle sync-offline-shortcut">
       <span class="sync-status-icon">${icon('file-down')}</span>

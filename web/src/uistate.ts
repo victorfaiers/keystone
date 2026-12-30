@@ -5,16 +5,31 @@ import type {
 } from './types';
 import type { MistakeReason, PaperAttempt } from './examStore';
 import type { ImportDraft } from './paperImport';
+import { loadOwnAiKey } from './core';
 
 export type { PaperAttempt } from './examStore';
 
+/** Steps of the setup wizard. Steps 4 to 6 are skipped when editing an existing profile. */
+export type OnboardingStep = 1 | 2 | 3 | 4 | 5 | 6;
+
 export interface OnboardingDraft extends OnboardingInput {
-  step: 1 | 2 | 3;
+  step: OnboardingStep;
   search: string;
   category: string;
   editing: boolean;
   error: string;
   saving: boolean;
+  /** Optional school timetable (.ics) chosen in step 4. */
+  timetableName: string;
+  timetableText: string;
+  timetableError: string;
+  timetableInfo: string;
+  /** Optional own AI API key chosen in step 5. Stored on this device only. */
+  aiProvider: string;
+  aiBaseUrl: string;
+  aiModel: string;
+  aiKey: string;
+  aiError: string;
 }
 
 export interface StudyState {
@@ -427,6 +442,7 @@ export type ModalKind =
   | 'revision-block'
   | 'calendar-event'
   | 'cal-tips'
+  | 'timetable-import'
   | 'palette'
   | 'menu'
   | 'paper-import'
@@ -455,7 +471,8 @@ export interface UIState {
   /** Sign in / create account form on the first-screen log in. */
   authMode: 'login' | 'register';
   authError: string;
-  aiTest: { loading: boolean; ok: boolean | null; message: string };
+  aiTest: { loading: boolean; ok: boolean | null; message: string } | null;
+  aiServerTest: { loading: boolean; ok: boolean | null; message: string } | null;
   aiCards: AiCardsDraft | null;
   cardDraft: CardDraft | null;
   deckDraft: DeckDraft | null;
@@ -533,7 +550,7 @@ export interface UIState {
   /** Event open in the Calendar event modal. */
   calEventDraft: CalEventDraft | null;
   /** Status line shown on the Calendar view after an import or error. */
-  timetableNotice: { message: string; ok: boolean | null };
+  timetableNotice: { message: string; ok: boolean | null } | null;
   account: AccountState | null;
   vaultResult: VaultResult | null;
   toasts: Toast[];
@@ -557,6 +574,7 @@ export interface UIState {
 }
 
 export function profileToDraft(profile: Profile | null, editing: boolean): OnboardingDraft {
+  const own = loadOwnAiKey();
   return {
     step: 1,
     name: profile?.name || '',
@@ -573,5 +591,14 @@ export function profileToDraft(profile: Profile | null, editing: boolean): Onboa
     editing,
     error: '',
     saving: false,
+    timetableName: '',
+    timetableText: '',
+    timetableError: '',
+    timetableInfo: '',
+    aiProvider: own.provider || 'openai',
+    aiBaseUrl: own.base_url || '',
+    aiModel: own.model || '',
+    aiKey: own.api_key || '',
+    aiError: '',
   };
 }

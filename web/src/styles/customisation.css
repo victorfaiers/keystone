@@ -167,7 +167,7 @@ html[data-motion='reduce'] *::after {
 .admin-card-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: space-between; }
 .admin-card-who { min-width: 0; }
 .admin-card-who strong { display: block; font-size: 14px; color: var(--ink); }
-.admin-card-who small { display: block; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.admin-card-who small { display: block; font-size: 12px; color: var(--muted); overflow-wrap: break-word; }
 .admin-card-tags { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .admin-card-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .admin-edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; padding-top: 4px; border-top: 1px solid var(--line); }

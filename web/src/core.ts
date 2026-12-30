@@ -368,9 +368,12 @@ export function workspaceIdFor(code: string): string {
 
 // ----------------------------- account API -----------------------------
 
-/** True when the Keystone server has AI configured in ai.config.json. */
-export function isAiConfigured(serverInfo: ServerInfo | null): boolean {
-  return Boolean(serverInfo?.ai_configured);
+/**
+ * True when AI features can be used: the student saved a complete own API key on this
+ * device, or an admin account uses the server AI configured in ai.config.json.
+ */
+export function isAiConfigured(serverInfo: ServerInfo | null, isAdmin = false): boolean {
+  return ownAiKeyActive() || Boolean(isAdmin && serverInfo?.ai_configured);
 }
 
 function storedAuthToken(): string {
@@ -754,6 +757,42 @@ export async function fetchAiPlan(): Promise<PlanInfo | null> {
 
 // ----------------------------- own AI key -----------------------------
 
+export interface OwnAiProvider {
+  key: string;
+  label: string;
+  base_url: string;
+  model: string;
+  /** Extra note shown in the AI settings when this provider is chosen. */
+  note?: string;
+}
+
+/**
+ * AI providers a student can use with their own key. Only HTTPS endpoints are
+ * allowed because the browser calls them directly from this device.
+ */
+export const OWN_AI_PROVIDERS: OwnAiProvider[] = [
+  { key: 'openai', label: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  { key: 'openrouter', label: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini' },
+  { key: 'groq', label: 'Groq', base_url: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
+  { key: 'gemini', label: 'Google Gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.0-flash' },
+  { key: 'deepseek', label: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { key: 'mistral', label: 'Mistral', base_url: 'https://api.mistral.ai/v1', model: 'mistral-small-latest' },
+  { key: 'xai', label: 'xAI', base_url: 'https://api.x.ai/v1', model: 'grok-3-mini' },
+  {
+    key: 'omniroute',
+    label: 'Omniroute (my own server)',
+    base_url: '',
+    model: 'auto',
+    note: 'Your Omniroute runs on a cloud home server, so enter its public HTTPS connection address (for example through a tunnel or reverse proxy), not just a public IP. The address must start with https://.',
+  },
+  { key: 'custom', label: 'Other OpenAI-compatible API', base_url: '', model: '', note: 'Enter any OpenAI-compatible endpoint that starts with https://.' },
+];
+
+/** Find one of the own-key providers by its key, falling back to custom. */
+export function ownAiProvider(key: string | undefined | null): OwnAiProvider {
+  return OWN_AI_PROVIDERS.find((p) => p.key === key) || OWN_AI_PROVIDERS[OWN_AI_PROVIDERS.length - 1];
+}
+
 const EMPTY_OWN_AI: OwnAiKey = { enabled: false, provider: 'openai', base_url: '', model: '', api_key: '' };
 
 /** Read the own AI provider settings saved on this device. */
@@ -783,10 +822,23 @@ export function saveOwnAiKey(value: OwnAiKey): void {
   }
 }
 
-/** True when a complete own AI key is switched on, so AI calls go straight to that provider. */
+/** True when an own key has every field filled in (the URL is checked separately). */
+function ownAiComplete(own: OwnAiKey): boolean {
+  return Boolean(own.enabled && own.api_key.trim() && own.base_url.trim() && own.model.trim());
+}
+
+/** True when a complete, HTTPS own AI key is saved on this device, so AI calls go straight to that provider. */
 export function ownAiKeyActive(): boolean {
   const own = loadOwnAiKey();
-  return Boolean(own.enabled && own.api_key.trim() && own.base_url.trim() && own.model.trim() && /^https:\/\//i.test(own.base_url.trim()));
+  return ownAiComplete(own) && /^https:\/\//i.test(own.base_url.trim());
+}
+
+/** Send one tiny message with an own key (the saved one by default) and return the reply. Used by the Test button. */
+export async function testOwnAiKey(own: OwnAiKey = loadOwnAiKey()): Promise<string> {
+  if (!ownAiComplete(own)) {
+    throw new AiRequestError('Add your API key, base URL and model first, then press Test.', 'own_missing');
+  }
+  return ownAiChat([{ role: 'user', content: 'Reply with exactly one word: ready' }], {}, own);
 }
 
 function ownAiUrl(base: string): string {
@@ -915,13 +967,16 @@ function friendlyAiError(status: number, payload: Record<string, unknown>): stri
 }
 
 /**
- * Call AI. With an own key switched on, the request goes straight from this device to the
- * student's provider. Otherwise it uses the Keystone server proxy and the account's plan.
+ * Call AI. A saved own key sends the request straight from this device to the student's
+ * provider. Only admin accounts can fall back to the server AI.
  */
 export async function aiChat(messages: ChatMsg[], options: AiChatOptions = {}): Promise<string> {
   const own = loadOwnAiKey();
-  if (own.enabled && own.api_key.trim() && own.base_url.trim() && own.model.trim()) {
+  if (ownAiComplete(own)) {
     return ownAiChat(messages, options, own);
+  }
+  if (!loadAccountCache()?.is_admin) {
+    throw new AiRequestError('Add your own AI API key in Settings → AI to use AI features. The key is stored only on this device.', 'own_key_required');
   }
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   const wantsStream = Boolean(options.onDelta);

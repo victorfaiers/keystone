@@ -1,8 +1,9 @@
 import type { App } from './app';
 import {
-  STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, clearDeviceWorkspace, clearNativeStorage,
+  STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, apiFetch, buildMessages, clearDeviceWorkspace, clearNativeStorage,
   command, createLocalBackup, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
-  getCloudMeta, installNativeUpdate, isAiConfigured, isAppShell, isNewerVersion, isOnline, nativeInvoke, setGuestMode, startServerUpdate,
+  getCloudMeta, installNativeUpdate, isAiConfigured, isAppShell, isNewerVersion, isOnline, loadOwnAiKey, nativeInvoke, ownAiProvider, saveOwnAiKey,
+  setGuestMode, startServerUpdate, testOwnAiKey,
   isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards, replaceEngineFromJson, replaceWorkspaceFromRecords,
   restoreLocalBackup, saveAccountCache, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
 } from './core';
@@ -19,13 +20,14 @@ import { notifyUpdateAvailable } from './notifications';
 import { composeNoteFolder, parseNoteFolder, subjectLabelForId, treeForFolder } from './noteTopics';
 import { mountIcons } from './icons';
 import type {
-  Analytics, Card, ChatMsg, Deck, GeneratedCard, MergeSummary, Note, OnboardingInput, Priority, Route,
+  Analytics, Card, ChatMsg, Deck, GeneratedCard, MergeSummary, Note, OnboardingInput, OwnAiKey, Priority, Route,
   SyncRecord, Task, TaskList, Workspace,
 } from './types';
+import { importIcsText, saveCalendar } from './revision';
 import { applyTheme } from './examStore';
 import { invalidateDocs } from './syncDocs';
 import { setAuthDraft } from './views/sync';
-import type { AiCardsDraft, OnboardingDraft, SyncDraft } from './uistate';
+import type { AiCardsDraft, OnboardingDraft, OnboardingStep, SyncDraft } from './uistate';
 import { profileToDraft } from './uistate';
 import {
   clozePreview, copyText, downloadFile, esc, hasCloze, icon, parseTags, plural, todayKey, uid,
@@ -205,29 +207,52 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       case 'ob-back': {
         const d = app.ui.onboarding;
         if (!d) break;
-        d.step = Math.max(1, d.step - 1) as 1 | 2 | 3;
+        d.step = Math.max(1, d.step - 1) as OnboardingStep;
         d.error = '';
+        d.aiError = '';
         if (d.step === 1) app.focusAfter = null;
         app.render();
         break;
       }
-      case 'ob-skip':
-      case 'ob-next': {
+      case 'ob-goto': {
+        const d = app.ui.onboarding;
+        if (!d) break;
+        const step = Math.max(1, Math.min(d.editing ? 3 : 6, Number(ds.step) || 1)) as OnboardingStep;
+        d.step = step;
+        d.error = '';
+        d.aiError = '';
+        app.focusAfter = null;
+        app.render();
+        break;
+      }
+      case 'ob-skip': {
         const d = app.ui.onboarding;
         if (!d) break;
         d.error = '';
-        if (action === 'ob-skip') {
-          d.step = 2;
-        } else if (d.step === 1) {
-          if (!d.name.trim()) {
-            d.error = 'Tell us what to call you, or press “Skip for now”.';
-            app.render();
-            break;
-          }
-          d.step = 2;
-        } else {
-          d.step = 3;
+        if (d.step === 1) d.step = 2;
+        else if (d.step === 4) {
+          d.timetableError = '';
+          d.step = 5;
+        } else if (d.step === 5) {
+          d.aiError = '';
+          d.step = 6;
         }
+        app.focusAfter = null;
+        app.render();
+        break;
+      }
+      case 'ob-pick-timetable': {
+        const input = document.getElementById('ob-timetable-input') as HTMLInputElement | null;
+        input?.click();
+        break;
+      }
+      case 'ob-clear-timetable': {
+        const d = app.ui.onboarding;
+        if (!d) break;
+        d.timetableName = '';
+        d.timetableText = '';
+        d.timetableInfo = '';
+        d.timetableError = '';
         app.render();
         break;
       }
@@ -647,6 +672,9 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       case 'ai-test':
         await testAiConnection(app);
         break;
+      case 'ai-server-test':
+        await testServerAiConnection(app);
+        break;
       case 'check-updates':
         await checkUpdates(app);
         break;
@@ -806,6 +834,50 @@ async function runNamedAction(app: App, name: string): Promise<void> {
 // Onboarding / profile
 // ============================================================================
 
+/** Parse and store a school calendar. Shared by the setup wizard and the timetable import popup. */
+export function importSchoolCalendar(app: App, fileName: string, text: string): { ok: boolean; message: string } {
+  const res = importIcsText(text, app.catalog, Date.now(), fileName);
+  if (!res.ok) return { ok: false, message: res.error };
+  saveCalendar(res.calendar);
+  app.ui.timetable.weekOffset = 0;
+  const mapped = res.calendar.events.filter((e) => e.k).length;
+  const message = `Imported ${plural(res.calendar.events.length, 'event')} from ${fileName} (${mapped} matched to subjects). School timetable is on.`;
+  app.ui.timetableNotice = { message, ok: true };
+  return { ok: true, message };
+}
+
+/** Read and check an .ics file chosen in step 4 of the setup wizard. */
+async function handleOnboardingTimetableFile(app: App, file: File): Promise<void> {
+  const d = app.ui.onboarding;
+  if (!d) return;
+  try {
+    const text = await file.text();
+    const res = importIcsText(text, app.catalog, Date.now(), file.name);
+    if (!res.ok) {
+      d.timetableName = '';
+      d.timetableText = '';
+      d.timetableInfo = '';
+      d.timetableError = res.error;
+      d.error = '';
+      app.render();
+      return;
+    }
+    const mapped = res.calendar.events.filter((e) => e.k).length;
+    d.timetableName = file.name || 'school-calendar.ics';
+    d.timetableText = text;
+    d.timetableError = '';
+    d.error = '';
+    d.timetableInfo = `${plural(res.calendar.events.length, 'timed event')} ready${mapped ? ` · ${mapped} linked to your subjects` : ''}`;
+    app.render();
+  } catch {
+    d.timetableName = '';
+    d.timetableText = '';
+    d.timetableInfo = '';
+    d.timetableError = 'Could not read that file. Choose a school calendar .ics file.';
+    app.render();
+  }
+}
+
 async function submitOnboarding(app: App, form: HTMLFormElement): Promise<void> {
   const d = app.ui.onboarding;
   if (!d) return;
@@ -814,25 +886,92 @@ async function submitOnboarding(app: App, form: HTMLFormElement): Promise<void> 
   const examEl = form.querySelector('[data-ob="exam_date"]') as HTMLInputElement | null;
   if (nameEl) d.name = nameEl.value;
   if (examEl) d.exam_date = examEl.value;
+  const advance = (step: OnboardingStep) => {
+    d.error = '';
+    d.aiError = '';
+    d.step = step;
+    app.focusAfter = null;
+    app.render();
+  };
   if (d.step === 1) {
     if (!d.name.trim()) {
       d.error = 'Tell us what to call you, or press “Skip for now”.';
       app.render();
       return;
     }
-    d.error = '';
-    d.step = 2;
-    app.focusAfter = null;
-    app.render();
+    advance(2);
     return;
   }
   if (d.step === 2) {
-    d.error = '';
-    d.step = 3;
-    app.focusAfter = null;
-    app.render();
+    advance(3);
     return;
   }
+  if (d.step === 3 && !d.editing) {
+    advance(4);
+    return;
+  }
+  if (d.step === 4) {
+    if (d.timetableError) {
+      d.error = d.timetableError;
+      app.render();
+      return;
+    }
+    advance(5);
+    return;
+  }
+  if (d.step === 5) {
+    const base = d.aiBaseUrl.trim();
+    const model = d.aiModel.trim();
+    const key = d.aiKey.trim();
+    // The model may be pre-filled by the chosen provider (for example “auto”), so treat the
+    // section as started only when the student enters a base URL or an API key.
+    if (base || key) {
+      if (!base || !model || !key) {
+        d.aiError = 'Add your base URL, model and API key to use your own AI, or press “Skip for now”.';
+        app.render();
+        return;
+      }
+      if (!/^https:\/\//i.test(base)) {
+        d.aiError = 'Your AI base URL must start with https://.';
+        app.render();
+        return;
+      }
+    }
+    advance(6);
+    return;
+  }
+  const wasEditing = d.editing;
+  let aiSaved = false;
+  let timetableImported = false;
+  d.saving = true;
+  d.error = '';
+  app.render();
+  try {
+    // Store the optional timetable and own AI key first, so they are kept even if profile saving fails.
+    if (!wasEditing) {
+      if (d.timetableText) {
+        const imported = importSchoolCalendar(app, d.timetableName || 'school-calendar.ics', d.timetableText);
+        if (!imported.ok) {
+          d.saving = false;
+          d.step = 4;
+          d.timetableError = imported.message;
+          d.timetableName = '';
+          d.timetableText = '';
+          d.timetableInfo = '';
+          d.error = imported.message;
+          app.render();
+          return;
+        }
+        timetableImported = true;
+      }
+      const base = d.aiBaseUrl.trim();
+      const model = d.aiModel.trim();
+      const key = d.aiKey.trim();
+      if (base && model && key) {
+        saveOwnAiKey({ enabled: true, provider: ownAiProvider(d.aiProvider).key, base_url: base, model, api_key: key });
+        aiSaved = true;
+      }
+    }
   const input: OnboardingInput = {
     name: d.name.trim() || 'Student',
     year_group: d.year_group.trim() || 'Year 11',
@@ -844,11 +983,6 @@ async function submitOnboarding(app: App, form: HTMLFormElement): Promise<void> 
     options: d.options,
     daily_goal: d.daily_goal,
   };
-  const wasEditing = d.editing;
-  d.saving = true;
-  d.error = '';
-  app.render();
-  try {
     const res = command<{ profile: unknown }>('complete_onboarding', { input });
     app.applyState(res.state);
     // A brand-new setup only holds starter content, so another device can offer a clean join.
@@ -867,7 +1001,11 @@ async function submitOnboarding(app: App, form: HTMLFormElement): Promise<void> 
     } else {
       app.ui.route = 'home';
       setHash('home');
-      app.toast('Your study desk is ready. Starter decks and unit maps are waiting.', 'success');
+      let ready = 'Your study desk is ready. Starter decks and unit maps are waiting.';
+      if (timetableImported && aiSaved) ready = 'Your study desk is ready. Timetable imported and AI key saved on this device.';
+      else if (timetableImported) ready = 'Your study desk is ready. Timetable imported. Starter decks and unit maps are waiting.';
+      else if (aiSaved) ready = 'Your study desk is ready. AI key saved on this device.';
+      app.toast(ready, 'success');
       app.persistUi();
       app.render();
     }
@@ -1477,8 +1615,8 @@ async function submitAiCards(app: App, form: HTMLFormElement): Promise<void> {
     app.render();
     return;
   }
-  if (!isAiConfigured(app.serverInfo)) {
-    d.error = 'AI is not ready yet. Try again in a moment, or use the mark scheme to self-mark.';
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    d.error = 'Add your own AI API key in Settings → AI to use AI features.';
     app.render();
     return;
   }
@@ -1683,8 +1821,8 @@ async function explainStudy(app: App): Promise<void> {
   if (!s || s.done) return;
   const card = s.queue[s.index];
   if (!card) return;
-  if (!isAiConfigured(app.serverInfo)) {
-    s.ai = { loading: false, text: '', error: 'AI is not ready yet. Try again in a moment, or use the mark scheme to self-mark.' };
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    s.ai = { loading: false, text: '', error: 'Add your own AI API key in Settings → AI to use AI features.' };
     app.render();
     return;
   }
@@ -1724,8 +1862,8 @@ export async function sendTutorMessage(app: App, text: string): Promise<void> {
     app.toast('You are offline. The AI tutor needs a connection — notes, cards, Smart Mix and tasks still work.', 'info');
     return;
   }
-  if (!isAiConfigured(app.serverInfo)) {
-    app.toast('AI is not set up on this server yet.', 'info');
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    app.toast('Add your own AI API key in Settings → AI to use the tutor.', 'info');
     app.ui.modal = 'settings';
     app.ui.settingsTab = 'ai';
     app.render();
@@ -2167,25 +2305,79 @@ function downloadFullBackup(app: App): void {
   }
 }
 
+/** Admin only: test the server AI provider (no own key) from the Admin panel. */
+async function testServerAiConnection(app: App): Promise<void> {
+  if (!app.ui.account?.is_admin) return;
+  if (!isOnline()) {
+    app.ui.aiServerTest = { loading: false, ok: false, message: 'You are offline. AI works again when you reconnect.' };
+    app.render();
+    return;
+  }
+  app.ui.aiServerTest = { loading: true, ok: null, message: 'Testing the server AI connection…' };
+  app.render();
+  try {
+    const res = await apiFetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'Reply with exactly one word: ready' }], stream: false }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { content?: string; message?: string };
+    if (!res.ok) throw new Error(data.message || 'The server AI test failed.');
+    const first = String(data.content || '').trim().split(/\s+/).slice(0, 6).join(' ').slice(0, 50);
+    const provider = app.serverInfo?.ai_provider || 'AI';
+    const model = app.serverInfo?.ai_model ? ` (${app.serverInfo.ai_model})` : '';
+    app.ui.aiServerTest = {
+      loading: false,
+      ok: true,
+      message: `Connected — ${provider}${model} replied${first ? `: “${first}”` : ''}. Your tutor, card generator and explanations are ready.`,
+    };
+    app.toast('Server AI connection works.', 'success');
+  } catch (error) {
+    app.ui.aiServerTest = { loading: false, ok: false, message: errMsg(error) };
+    app.toast('Server AI connection test failed.', 'error');
+  }
+  app.render();
+}
+
+function ownKeyForTest(): OwnAiKey {
+  const saved = loadOwnAiKey();
+  const value = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value.trim() || '';
+  const base = value('ai-own-base') || saved.base_url;
+  const model = value('ai-own-model') || saved.model;
+  const key = value('ai-own-key') || saved.api_key;
+  const providerEl = document.getElementById('ai-own-provider') as HTMLSelectElement | null;
+  return { enabled: true, provider: providerEl?.value || saved.provider, base_url: base, model, api_key: key };
+}
+
+/** Test the student's own AI API key from Settings → AI. Never calls the Keystone server AI. */
 async function testAiConnection(app: App): Promise<void> {
   if (!isOnline()) {
     app.ui.aiTest = { loading: false, ok: false, message: 'You are offline. AI works again when you reconnect.' };
     app.render();
     return;
   }
-  app.ui.aiTest = { loading: true, ok: null, message: 'Testing the AI connection through the Keystone server…' };
+  const own = ownKeyForTest();
+  if (!own.base_url || !own.model || !own.api_key) {
+    app.ui.aiTest = { loading: false, ok: false, message: 'Add your API key, base URL and model first, then press Test.' };
+    app.render();
+    return;
+  }
+  if (!/^https:\/\//i.test(own.base_url)) {
+    app.ui.aiTest = { loading: false, ok: false, message: 'Your base URL must start with https://.' };
+    app.render();
+    return;
+  }
+  app.ui.aiTest = { loading: true, ok: null, message: 'Testing your API key…' };
   app.render();
   try {
-    const reply = await aiChat([{ role: 'user', content: 'Reply with exactly one word: ready' }]);
+    const reply = await testOwnAiKey(own);
     const first = reply.trim().split(/\s+/).slice(0, 6).join(' ').slice(0, 50);
-    const provider = app.serverInfo?.ai_provider || 'AI';
-    const model = app.serverInfo?.ai_model ? ` (${app.serverInfo.ai_model})` : '';
     app.ui.aiTest = {
       loading: false,
       ok: true,
-      message: `Connected — ${provider}${model} replied${first ? `: “${first}”` : ''}. Your tutor, card generator and explanations are ready.`,
+      message: `Connected — ${own.model} replied${first ? `: “${first}”` : ''}. Your tutor, card generator and explanations are ready.`,
     };
-    app.toast('AI connection works.', 'success');
+    app.toast('Your AI key works.', 'success');
   } catch (error) {
     app.ui.aiTest = { loading: false, ok: false, message: errMsg(error) };
     app.toast('AI connection test failed.', 'error');
@@ -2389,23 +2581,6 @@ function vaultExport(app: App): void {
 // Settings / data
 // ============================================================================
 
-async function submitProfileName(app: App, form: HTMLFormElement): Promise<void> {
-  const name = field(form, '[name="name"]').trim();
-  if (!name) {
-    showFormError('profile-name-error', 'Enter your name.');
-    return;
-  }
-  try {
-    const res = command('update_profile_name', { name });
-    app.applyState(res.state);
-    app.refreshAnalytics();
-    app.scheduleCloudSync();
-    app.toast('Your name is updated.', 'success');
-    app.render();
-  } catch (error) {
-    showFormError('profile-name-error', errMsg(error));
-  }
-}
 
 async function submitDailyGoal(app: App, form: HTMLFormElement): Promise<void> {
   const goal = Number(field(form, '[name="goal"]'));
@@ -2854,7 +3029,6 @@ export async function handleForm(app: App, form: HTMLFormElement): Promise<void>
       }
       case 'account-auth': await submitAccountAuth(app, form); break;
       case 'daily-goal': await submitDailyGoal(app, form); break;
-      case 'profile-name': await submitProfileName(app, form); break;
       default:
         console.warn('Unhandled form', name);
     }
@@ -2885,6 +3059,18 @@ export function handleInput(app: App, el: HTMLInputElement | HTMLTextAreaElement
       d.search = target.value;
       app.focusAfter = '#ob-option-search';
       app.render();
+    } else if (ob === 'ai_base_url') {
+      d.aiBaseUrl = target.value;
+      d.error = '';
+      d.aiError = '';
+    } else if (ob === 'ai_model') {
+      d.aiModel = target.value;
+      d.error = '';
+      d.aiError = '';
+    } else if (ob === 'ai_key') {
+      d.aiKey = target.value;
+      d.error = '';
+      d.aiError = '';
     }
     return;
   }
@@ -2967,7 +3153,26 @@ export async function handleChange(app: App, el: HTMLInputElement | HTMLTextArea
     }
     if (await handleProfileChange(app, target)) return;
     if (handleCustomChange(app, target)) return;
+    if (target.id === 'ob-timetable-input') {
+      const file = target.files?.[0];
+      target.value = '';
+      if (file) await handleOnboardingTimetableFile(app, file);
+      return;
+    }
     const noteLevel = target.dataset.change || '';
+    if (noteLevel === 'ob-ai-provider') {
+      const d = app.ui.onboarding;
+      if (!d) return;
+      const preset = ownAiProvider(target.value);
+      d.aiProvider = preset.key;
+      // Replace the URL and model with the chosen provider's preset so no stale values remain.
+      d.aiBaseUrl = preset.base_url;
+      d.aiModel = preset.model;
+      d.error = '';
+      d.aiError = '';
+      app.render();
+      return;
+    }
     if (noteLevel === 'note-subject' || noteLevel === 'note-topic' || noteLevel === 'note-subtopic') {
       const d = app.ui.notes.draft;
       if (!d) return;

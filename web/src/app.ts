@@ -61,7 +61,7 @@ import { closeSavedVideo } from './videoTools';
 import { PAPER_SUBJECTS, firstPaperId } from './data/paperSubjects';
 import { applyTheme, loadActiveAttempt, localDateInput } from './examStore';
 import { pomoTargetText } from './views/pomodoro';
-import { renderCalendarEventModal, renderCalendarTipsModal, renderRevisionBlockModal, renderRevisionPlanModal, renderTimetable } from './views/timetable';
+import { renderCalendarEventModal, renderCalendarTipsModal, renderRevisionBlockModal, renderRevisionPlanModal, renderTimetable, renderTimetableImportModal } from './views/timetable';
 import { renderMoreMenu } from './views/more';
 import {
   calendarDragEnd, calendarDragOver, calendarDragStart, calendarDrop, completeFocusBlock, handleStudyAction, handleStudyChange,
@@ -72,7 +72,7 @@ import { buildKnowledgeContext, retrieveKnowledge, sourceLabels } from './retrie
 import { buildWidgetSnapshot, takeWidgetLaunchRoute } from './androidWidgets';
 import { renderSocial, renderStreakModal } from './views/social';
 import { renderNotificationsModal } from './views/notificationInbox';
-import { applyServerProfile, avatarContent, loadSocialCache, localProfile, profileAvatar, refreshSocial, syncStudyActivity } from './profileStore';
+import { applyServerProfile, avatarContent, loadSocialCache, localProfile, profileAvatar, pushLocalProfile, refreshSocial, syncStudyActivity } from './profileStore';
 import { studyStats } from './studyStats';
 import { checkStudyBlocks, initNotifications, notificationsOnResume, notifyUpdateAvailable, unreadCount } from './notifications';
 import { profileBoot, profileOnReconnect } from './actions-profile';
@@ -136,7 +136,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.46';
+  version = '0.1.47';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -489,6 +489,7 @@ export class App {
       authMode: 'login',
       authError: '',
       aiTest: { loading: false, ok: null, message: '' },
+      aiServerTest: null,
       aiCards: null,
       cardDraft: null,
       deckDraft: null,
@@ -878,12 +879,21 @@ export class App {
 
   applyFocusAfter(): void {
     if (!this.focusAfter) return;
-    const el = document.querySelector(this.focusAfter) as HTMLElement | null;
-    if (el) {
-      el.focus();
-      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.select?.();
-    }
+    const selector = this.focusAfter;
     this.focusAfter = null;
+    const el = document.querySelector(selector) as HTMLElement | null;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      // Put the caret at the end instead of selecting all the text. Selecting all made the next
+      // keystroke replace the whole search, so typing a word only kept its last letter.
+      try {
+        const end = el.value.length;
+        el.setSelectionRange(end, end);
+      } catch {
+        /* some input types do not support selection ranges */
+      }
+    }
   }
 
   renderActiveView(): string {
@@ -966,6 +976,8 @@ export class App {
         return renderCalendarEventModal(this);
       case 'cal-tips':
         return renderCalendarTipsModal(this);
+      case 'timetable-import':
+        return renderTimetableImportModal(this);
       case 'menu':
         return renderMoreMenu(this);
       case 'paper-import':
@@ -1655,6 +1667,8 @@ export class App {
     const hadProfile = Boolean(this.ws.profile);
     let restored = false;
     try {
+      // Profile edits (bio, avatar, tags, badges, privacy) travel with every cloud sync.
+      if (this.ui.account) await pushLocalProfile(this).catch(() => false);
       const recordsRes = command<{ records: SyncRecord[] }>('sync_records');
       let since = meta.cursor;
       const pending = this.ui.account && this.ui.account.settings.cloud_sync ? loadPendingRestore() : null;
@@ -1755,6 +1769,8 @@ export class App {
     this.flushNoteSave();
     await this.syncCloud(true);
     if (!isOnline()) return;
+    // Reload the account after the profile push above, so this device shows the saved profile too.
+    await pushLocalProfile(this).catch(() => false);
     await this.loadAccount().catch(() => undefined);
     if (this.ui.account) {
       await syncStudyActivity(this);
@@ -2259,8 +2275,8 @@ export class App {
       if (!isOnline()) {
         throw new Error('You are offline. The AI tutor needs a connection — notes, cards, Smart Mix and tasks still work.');
       }
-      if (!isAiConfigured(this.serverInfo)) {
-        throw new Error('AI is not ready yet. Try again in a moment.');
+      if (!isAiConfigured(this.serverInfo, Boolean(this.ui.account?.is_admin))) {
+        throw new Error('Add your own AI API key in Settings → AI to use the tutor.');
       }
       const subject = tutor.subjectId ? subjectInfo(this.catalog, tutor.subjectId) : null;
       const history: ChatMsg[] = tutor.messages.filter((m) => !m.error && !m.streaming && m.role !== 'system').slice(-20);

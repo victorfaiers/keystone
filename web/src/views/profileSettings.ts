@@ -1,9 +1,8 @@
 // Settings panels for the profile, badges, friends and privacy, the AI plan and own key,
 // and notifications. Kept together so settings.ts stays short.
 import type { App } from '../app';
-import { AI_PROVIDER_PRESETS } from '../actions-admin';
 import { computeBadges } from '../badges';
-import { isAppShell, isMobileShell, isOnline, loadOwnAiKey, ownAiKeyActive } from '../core';
+import { isAppShell, isMobileShell, isOnline, OWN_AI_PROVIDERS, loadOwnAiKey, ownAiKeyActive, ownAiProvider } from '../core';
 import {
   NOTIFY_CATEGORIES, categoryAllowed, loadNotifyHistory, loadNotifySettings, unreadCount,
 } from '../notifications';
@@ -85,18 +84,18 @@ export function profileIdentityPanel(app: App): string {
       <div class="profile-badges-block">
         <div class="settings-block-head"><h3>${icon('award')} Badges</h3><span>Earned by using Keystone</span></div>
         <div class="badge-grid">${badges.filter((b) => b.kind === 'rank').map((b) => badgeCard(b)).join('')}${earned.filter((b) => b.kind === 'achievement').map((b) => badgeCard(b)).join('')}${locked.map((b) => badgeCard(b, true)).join('')}</div>
-        <p class="field-help">${icon('info')} <span>Badges are worked out on this device, so they unlock even offline. PRO, VIP and Owner accounts get their rank badge automatically; owner badges cannot be hidden.</span></p>
+        <p class="field-help">${icon('info')} <span>Badges are worked out on this device, so they unlock even offline. Your plan badge is added automatically.</span></p>
       </div>
     </div>`;
 }
 
 function roleNote(role: AccountRole): string {
   switch (role) {
-    case 'owner': return 'You run this Keystone server. AI is unrestricted.';
-    case 'vip': return 'AI is unrestricted. Thank you for supporting Keystone.';
-    case 'pro': return 'More AI requests and longer answers than the Free Plan.';
-    case 'admin': return 'You help run this Keystone server. AI is unrestricted.';
-    default: return 'The free plan: 15 AI requests a day, or use your own key in the AI tab.';
+    case 'owner': return 'You run this Keystone server.';
+    case 'vip': return 'Thank you for supporting Keystone.';
+    case 'pro': return 'Keystone PRO member.';
+    case 'admin': return 'You help run this Keystone server.';
+    default: return 'Your account plan.';
   }
 }
 
@@ -126,7 +125,7 @@ export function profileSocialPanel(app: App): string {
         <button type="button" class="btn btn-primary btn-sm" data-action="open-friends" ${local.social_enabled ? '' : 'disabled'}>${icon('users')} Open Social ${incoming > 0 ? `<span class="count-pill">${incoming}</span>` : ''}</button>
         ${cache?.me.friend_code ? `<button type="button" class="btn btn-secondary btn-sm" data-action="copy-friend-code" data-code="${esc(cache.me.friend_code)}">${icon('copy')} Copy friend code <code>${esc(cache.me.friend_code)}</code></button>` : ''}
       </div>
-      <p class="field-help">${icon('shield-check')} <span>Friends, messages, statuses and friend streaks live in the Social section. Safety tools are there too: block anyone (they cannot send requests or see your profile), report an account to the server owner, and use request limits to stop spam. ${account ? 'Your switches, friends list and focus sessions are saved on this device and sync when you reconnect.' : 'Friends and messages need a free account. The switches and your profile still work on this device.'}</span></p>
+      <p class="field-help">${icon('shield-check')} <span>Friends, messages, statuses and friend streaks live in the Social section. Safety tools are there too: block anyone (they cannot send requests or see your profile), report an account to the moderation team, and use request limits to stop spam. ${account ? 'Your switches, friends list and focus sessions are saved on this device and sync when you reconnect.' : 'Friends and messages need a free account. The switches and your profile still work on this device.'}</span></p>
     </div>`;
 }
 
@@ -158,22 +157,17 @@ export function planSummary(role?: string | null, plan?: { label?: string; daily
   };
 }
 
-/** Server AI plan card and the own-key form (the key never leaves this device). */
+/** Server AI plan card. Shown to admin accounts only; normal accounts never see server AI details. */
 export function aiPlanPanel(app: App): string {
   const account = app.ui.account;
-  const plan = account?.plan || null;
-  const role = normalizeRole(account?.role);
+  if (!account?.is_admin) return '';
+  const plan = account.plan || null;
+  const role = normalizeRole(account.role);
   const summary = planSummary(role, plan);
   const used = plan?.used_today ?? 0;
   const remaining = plan?.remaining;
-  const own = loadOwnAiKey();
-  const active = ownAiKeyActive();
-  const presets = AI_PROVIDER_PRESETS.filter((p) => !p.base_url || p.base_url.startsWith('https://'));
-  const preset = presets.find((p) => p.key === (own.provider || 'openai')) || AI_PROVIDER_PRESETS[1];
   let usageHtml = '';
-  if (!account) {
-    usageHtml = `<p class="field-help">${icon('info')} <span>Sign in to use the server AI on the Free Plan. Without an account you can still add your own API key below and use every AI feature.</span></p>`;
-  } else if (summary.daily === null) {
+  if (summary.daily === null) {
     usageHtml = `<div class="plan-usage"><div class="plan-usage-row"><strong>Unlimited requests</strong><span>Answered with up to ${summary.maxOut.toLocaleString()} tokens · ${summary.maxMsgs} messages of context</span></div><div class="plan-bar"><span style="width:100%"></span></div></div>`;
   } else {
     const left = remaining === null || remaining === undefined ? Math.max(0, summary.daily - used) : remaining;
@@ -183,35 +177,45 @@ export function aiPlanPanel(app: App): string {
   return `<div class="settings-block ai-plan-block">
       <div class="settings-block-head"><h3>${icon('gauge')} Server AI plan</h3>${roleChip(role)}</div>
       ${usageHtml}
-      <p class="field-help">${icon('sparkles')} <span><strong>Free Plan:</strong> 15 requests a day and shorter answers. <strong>PRO:</strong> 120 requests a day and longer answers. <strong>VIP and Owner:</strong> unlimited requests. The server owner can change your plan in the admin panel.</span></p>
-    </div>
-    <div class="settings-block ai-own-block ${active ? 'is-on' : ''}">
-      <div class="settings-block-head"><h3>${icon('key-round')} Use my own API key</h3><span>${active ? 'On · your provider' : own.enabled ? 'On · HTTPS base URL needed' : 'Off · using server AI'}</span></div>
-      <label class="prefs-toggle profile-toggle">
-        <input type="checkbox" data-change="ai-own-key-enabled" ${own.enabled ? 'checked' : ''} />
-        <span class="profile-toggle-icon">${icon('key-round')}</span>
-        <span><strong>Use my own API key for AI</strong> — requests go straight from this device to your provider. Plan limits and daily requests on the server do not apply.</span>
-      </label>
-      ${own.enabled ? `<form class="ai-own-form" data-form="profile-ai-key">
+      <p class="field-help">${icon('info')} <span>Admin view. Normal accounts use their own AI API key, stored only on their device.</span></p>
+    </div>`;
+}
+
+/** Own AI API key form. The key is stored on this device only and never sent to Keystone. */
+export function aiOwnKeyPanel(app: App): string {
+  const own = loadOwnAiKey();
+  const active = ownAiKeyActive();
+  const provider = ownAiProvider(own.provider || 'openai');
+  const status = active ? 'On · your own key' : own.api_key.trim() ? 'Saved · press Save key to turn on' : 'Not added yet';
+  const test = app.ui.aiTest;
+  const online = isOnline();
+  const testClass = test ? (test.ok === true ? 'is-ok' : test.ok === false ? 'is-error' : '') : '';
+  const testIcon = test?.loading ? 'loader-circle' : test?.ok === true ? 'circle-check' : test?.ok === false ? 'circle-alert' : 'plug';
+  return `<div class="settings-block ai-own-block ${active ? 'is-on' : ''}">
+      <div class="settings-block-head"><h3>${icon('key-round')} Your AI API key</h3><span>${status}</span></div>
+      <form class="ai-own-form" data-form="profile-ai-key">
         <div class="profile-form-grid">
-          <div class="field"><label class="field-label" for="own-ai-provider">Provider</label>
-            <select class="select" id="own-ai-provider" name="provider" data-change="ai-own-provider">
-              ${presets.map((p) => `<option value="${esc(p.key)}" ${p.key === own.provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
+          <div class="field"><label class="field-label" for="ai-own-provider">Provider</label>
+            <select class="select" id="ai-own-provider" name="provider" data-change="ai-own-provider">
+              ${OWN_AI_PROVIDERS.map((p) => `<option value="${esc(p.key)}" ${p.key === provider.key ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
             </select></div>
-          <div class="field"><label class="field-label" for="own-ai-model">Model</label>
-            <input class="input" id="own-ai-model" name="model" type="text" value="${esc(own.model || preset.model)}" placeholder="${esc(preset.model || 'Model name')}" spellcheck="false" autocomplete="off" /></div>
-          <div class="field" style="grid-column:1/-1"><label class="field-label" for="own-ai-url">Base URL <small>OpenAI-compatible API root</small></label>
-            <input class="input" id="own-ai-url" name="base_url" type="url" value="${esc(own.base_url || preset.base_url)}" placeholder="${esc(preset.base_url || 'https://api.openai.com/v1')}" spellcheck="false" autocomplete="off" /></div>
-          <div class="field" style="grid-column:1/-1"><label class="field-label" for="own-ai-key">API key</label>
-            <input class="input" id="own-ai-key" name="api_key" type="password" value="${esc(own.api_key)}" placeholder="Paste your provider API key" spellcheck="false" autocomplete="off" />
-            <span class="field-hint">${icon('lock')} Stored only on this device. It is never sent to the Keystone server or included in backups.</span></div>
+          <div class="field"><label class="field-label" for="ai-own-model">Model</label>
+            <input class="input" id="ai-own-model" name="model" type="text" value="${esc(own.model || provider.model)}" placeholder="${esc(provider.model || 'Model name')}" spellcheck="false" autocomplete="off" /></div>
+          <div class="field" style="grid-column:1/-1"><label class="field-label" for="ai-own-base">Base URL <small>OpenAI-compatible API root</small></label>
+            <input class="input" id="ai-own-base" name="base_url" type="url" value="${esc(own.base_url || provider.base_url)}" placeholder="${esc(provider.key === 'omniroute' ? 'https://your-public-omniroute-address/v1' : provider.base_url || 'https://api.your-provider.com/v1')}" spellcheck="false" autocomplete="off" /></div>
+          <div class="field" style="grid-column:1/-1"><label class="field-label" for="ai-own-key">API key</label>
+            <input class="input" id="ai-own-key" name="api_key" type="password" value="${esc(own.api_key)}" placeholder="Paste your API key" spellcheck="false" autocomplete="off" />
+            <span class="field-hint">${icon('lock')} Stored only on this device.</span></div>
         </div>
+        <p class="field-help ai-own-note" id="ai-own-note" ${provider.note ? '' : 'hidden'}>${icon('info')} <span>${esc(provider.note || '')}</span></p>
         <div class="form-actions">
-          <button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save own key</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-action="ai-own-key-clear">${icon('trash-2')} Remove key</button>
+          <button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save key</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="ai-test" ${test?.loading || !online ? 'disabled' : ''}>${icon(testIcon, test?.loading ? 'spin' : '')} ${test?.loading ? 'Testing…' : 'Test'}</button>
+          ${own.api_key.trim() ? `<button type="button" class="btn btn-ghost btn-sm" data-action="ai-own-key-clear">${icon('trash-2')} Remove key</button>` : ''}
         </div>
-      </form>` : ''}
-      <p class="field-help">${icon('info')} <span>Works with OpenAI, OpenRouter, Groq, Google Gemini, DeepSeek, Mistral, xAI or any OpenAI-compatible endpoint over HTTPS. With your own key on, AI uses your provider even when you are signed out. The server AI keeps your Keystone notes and data private either way.</span></p>
+      </form>
+      ${test ? `<div class="ai-test-result ${testClass}" role="status">${icon(testIcon, test.loading ? 'spin' : '')} <span>${esc(test.message)}</span></div>` : ''}
+      <p class="field-help">${icon('info')} <span>Works with any OpenAI-compatible endpoint over HTTPS. Requests go straight from this device to your provider.</span></p>
     </div>`;
 }
 

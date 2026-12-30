@@ -40,7 +40,6 @@ import {
 } from './revision';
 import { STUDY_LIST, loadTaskLists, taskListInfo, taskViewsFor } from './taskSystem';
 import { cycleSpotifyPosition, getMusic, hideSpotify, playSpotify, setMusicTrack, setMusicVolume, setSpotifyUrl, showSpotify, spotifyEmbedUrl, stopAllMusic, stopSpotify, toggleMusic, toggleSpotifyCollapsed } from './music';
-import { dismissSetup, restoreSetup } from './timetableSetup';
 import { setSpotifyDraft, setSpotifyError } from './views/music';
 import { downloadFile, todayKey } from './ui';
 import { currentPlan } from './views/timetable';
@@ -764,8 +763,8 @@ async function runAutoMarkPaper(app: App): Promise<void> {
 }
 
 async function runHint(app: App, q: PaperQuestion): Promise<void> {
-  if (!isAiConfigured(app.serverInfo)) {
-    app.ui.papers.hint = { open: true, loading: false, text: '', error: 'AI hints are not set up. Add an AI provider key on the server (Settings → AI).' };
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    app.ui.papers.hint = { open: true, loading: false, text: '', error: 'Add your own AI API key in Settings → AI to use AI hints.' };
     app.render();
     return;
   }
@@ -790,8 +789,8 @@ async function runHint(app: App, q: PaperQuestion): Promise<void> {
 async function runCoachStart(app: App, q: PaperQuestion): Promise<void> {
   const attempt = app.ui.papers.attempt;
   if (!attempt) return;
-  if (!isAiConfigured(app.serverInfo)) {
-    app.toast('Essay coaching needs an AI provider in Settings → AI.', 'error');
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    app.toast('Essay coaching needs your own AI API key in Settings → AI.', 'error');
     return;
   }
   if (!isOnline()) {
@@ -827,8 +826,8 @@ async function runCoachSend(app: App, q: PaperQuestion, message: string): Promis
   if (!coach || coach.loading) return;
   const text = message.trim();
   if (!text) return;
-  if (!isAiConfigured(app.serverInfo)) {
-    app.toast('Essay coaching needs an AI provider in Settings → AI.', 'error');
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    app.toast('Essay coaching needs your own AI API key in Settings → AI.', 'error');
     return;
   }
   if (!isOnline()) {
@@ -863,8 +862,8 @@ async function runCoachAudit(app: App, q: PaperQuestion): Promise<void> {
     app.toast('Write your essay first, then run the Grade 9 check.', 'info');
     return;
   }
-  if (!isAiConfigured(app.serverInfo)) {
-    app.toast('AI marking needs an AI provider in Settings → AI.', 'error');
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    app.toast('AI marking needs your own AI API key in Settings → AI.', 'error');
     return;
   }
   if (!isOnline()) {
@@ -1131,9 +1130,12 @@ async function handleCalendarFile(app: App, input: HTMLInputElement): Promise<vo
     saveCalendar(res.calendar);
     app.ui.timetable.weekOffset = 0;
     const mapped = res.calendar.events.filter((e) => e.k).length;
-    const message = `Imported ${res.calendar.events.length} events from ${file.name} (${mapped} matched to subjects). School timetable is on.`;
+    const message = `Imported ${res.calendar.events.length} ${res.calendar.events.length === 1 ? 'event' : 'events'} from ${file.name} (${mapped} matched to subjects). School timetable is on.`;
     app.ui.timetableNotice = { message, ok: true };
     app.toast('School calendar imported. Timetable on.', 'success');
+    // Return to the Timetable tab in Settings so the import result is visible.
+    app.ui.modal = 'settings';
+    app.ui.settingsTab = 'timetable';
     app.render();
   } catch {
     const message = 'Could not read that file. Choose a school calendar .ics file.';
@@ -2343,14 +2345,6 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       app.ui.calTray = null;
       app.render();
       return true;
-    case 'tt-hide-setup':
-      dismissSetup();
-      app.render();
-      return true;
-    case 'tt-restore-setup':
-      restoreSetup();
-      app.render();
-      return true;
     case 'tt-open': {
       const subjectId = ds.subject || '';
       if (!subjectId) return true;
@@ -2363,6 +2357,11 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       app.ui.modal = 'settings';
       app.ui.settingsTab = 'timetable';
       app.ui.calTray = null;
+      app.render();
+      return true;
+    case 'open-timetable-import':
+      app.ui.modal = 'timetable-import';
+      app.ui.timetableNotice = null;
       app.render();
       return true;
     case 'tt-pick-calendar': {

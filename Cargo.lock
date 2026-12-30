@@ -842,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-core"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "serde",
  "serde_json",
@@ -851,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-server"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "axum",
  "chrono",
@@ -875,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-wasm"
-version = "0.1.46"
+version = "0.1.47"
 dependencies = [
  "keystone-core",
  "serde",

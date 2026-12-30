@@ -22,7 +22,7 @@
 .coach-step-copy small { font-size: 0.76rem; line-height: 1.35; color: var(--muted); }
 .coach-step > svg { flex: none; color: var(--muted); }
 .coach-ai-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
-.coach-answer { padding: 14px 16px; border-radius: 14px; background: var(--bg-2, var(--bg)); border: 1px solid var(--line); line-height: 1.6; font-size: 0.92rem; overflow-wrap: anywhere; }
+.coach-answer { padding: 14px 16px; border-radius: 14px; background: var(--bg-2, var(--bg)); border: 1px solid var(--line); line-height: 1.6; font-size: 0.92rem; overflow-wrap: break-word; }
 .coach-answer > :first-child { margin-top: 0; }
 .coach-answer > :last-child { margin-bottom: 0; }
 .coach-answer h1, .coach-answer h2, .coach-answer h3 { margin: 14px 0 6px; font-size: 1rem; }

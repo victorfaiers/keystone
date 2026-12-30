@@ -10,7 +10,7 @@ import {
   type RevisionBlock, type RevisionConfig, type RevisionOverride, type SchoolCalendar, type SchoolEvent, type UserEvent, type WeekPlan,
 } from '../revision';
 import { modalHeader } from './sync';
-import { isSetupDismissed, timetableSetupHelpHtml } from '../timetableSetup';
+import { timetableSetupHelpHtml } from '../timetableSetup';
 import '../styles/ux-timetable.css';
 
 const DAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -284,7 +284,7 @@ export function renderTimetable(app: App): string {
   const offset = app.ui.timetable.weekOffset;
   const todayDate = todayKey();
   const badge = weekBadge(plan, calendar);
-  const notice = app.ui.timetableNotice;
+  const notice = app.ui.timetableNotice || { message: '', ok: null };
 
   const first = dateFromKey(plan.days[0].date);
   const last = dateFromKey(plan.days[6].date);
@@ -342,26 +342,9 @@ export function renderTimetable(app: App): string {
     </div>`;
   }).join('');
 
-  // ----- school calendar status / import card -----
+  // ----- school calendar status card (shown only when a saved timetable is turned off) -----
   let calendarCard = '';
-  if (!calendar) {
-    if (!isSetupDismissed()) {
-      calendarCard = `<div class="cal-setup panel" data-tt-setup-card>
-        <span class="cal-setup-icon">${icon('upload')}</span>
-        <div class="cal-setup-copy">
-          <p class="eyebrow">School timetable <span class="cal-setup-recommended">Recommended</span></p>
-          <h2>Add your school timetable <span class="cal-setup-optional">optional</span></h2>
-          <p>Import your school <code>.ics</code> file to show lessons beside your blocks. You can plan without it.</p>
-          <div class="cal-setup-actions">
-            <button type="button" class="btn btn-primary btn-sm" data-action="tt-pick-calendar">${icon('upload')} Choose .ics file</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-action="open-timetable-settings">${icon('settings')} Timetable settings</button>
-            <button type="button" class="btn btn-ghost btn-sm cal-setup-hide" data-action="tt-hide-setup" aria-label="Hide school timetable setup card" title="Hide this card">${icon('x')} Hide</button>
-          </div>
-          ${timetableSetupHelpHtml()}
-        </div>
-      </div>`;
-    }
-  } else if (!calendar.enabled) {
+  if (calendar && !calendar.enabled) {
     calendarCard = `<div class="cal-setup panel">
       <span class="cal-setup-icon">${icon('calendar')}</span>
       <div class="cal-setup-copy">
@@ -702,6 +685,34 @@ export function renderCalendarTipsModal(app: App): string {
         <div class="modal-actions">
           <span class="actions-spacer"></span>
           <button type="button" class="btn btn-primary" data-action="close-modal" data-autofocus>${icon('check')} Got it</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/** Popup for importing or replacing the school timetable from an .ics file (opened from Settings → Timetable). */
+export function renderTimetableImportModal(app: App): string {
+  const cal = loadCalendar();
+  const notice = app.ui.timetableNotice || { message: '', ok: null };
+  const noticeClass = notice.message ? (notice.ok === false ? 'form-error' : 'field-help') : '';
+  return `<div class="modal-backdrop" data-action="modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Import school timetable">
+      ${modalHeader('Settings · Timetable', 'Import your <em>school timetable.</em>')}
+      <div class="modal-body">
+        <p class="settings-copy">Choose the <code>.ics</code> calendar file your school exports. Timed events become lessons; all-day events are ignored, and lesson names such as “Maths” or “Chemistry” link to your Keystone subjects.</p>
+        ${cal ? `<div class="settings-note">${icon('calendar')} <span>Current timetable: <strong>${esc(cal.fileName)}</strong> · ${plural(cal.events.length, 'event')}. Importing a new file replaces it.</span></div>` : ''}
+        <div class="tt-import-drop">
+          <span class="tt-import-icon">${icon('upload')}</span>
+          <div class="tt-import-copy"><strong>School calendar file</strong><small>Usually ends in <code>.ics</code></small></div>
+          <button type="button" class="btn btn-primary btn-sm" data-action="tt-pick-calendar" data-autofocus>${icon('upload')} Choose .ics file</button>
+          <input type="file" id="settings-timetable-input" accept=".ics,text/calendar" hidden />
+        </div>
+        ${notice.message ? `<p class="${noticeClass}" role="${notice.ok === false ? 'alert' : 'status'}">${icon(notice.ok === false ? 'circle-alert' : 'circle-check')} ${esc(notice.message)}</p>` : ''}
+        ${timetableSetupHelpHtml()}
+        <div class="modal-actions">
+          <span class="actions-spacer"></span>
+          <button type="button" class="btn btn-ghost" data-action="open-timetable-settings">Cancel</button>
         </div>
       </div>
     </div>

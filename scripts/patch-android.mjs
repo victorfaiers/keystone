@@ -189,7 +189,7 @@ writeIfChanged(
   `<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="keystone_paper">#F4F3EE</color>
-    <color name="keystone_dark">#0B1B2B</color>
+    <color name="keystone_dark">#0F141A</color>
     <color name="keystone_widget_bg">#FCFBF6</color>
     <color name="keystone_widget_border">#DAD5C7</color>
     <color name="keystone_widget_text">#0B1B2B</color>
@@ -230,7 +230,7 @@ function themeXml(background, lightStatusBar, splash) {
     items.push(`        <item name="android:windowSplashScreenBackground">${background}</item>`);
   }
   return `<resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Keystone: match the app background so the window and Android 12+ splash never flash white. -->
+    <!-- Keystone: dark launch window and Android 12+ splash so the app never flashes white. -->
     <style name="Theme.keystone_app" parent="Theme.Material3.DayNight.NoActionBar">
 ${items.join('\n')}
     </style>
@@ -238,9 +238,10 @@ ${items.join('\n')}
 `;
 }
 
-writeIfChanged(join(resDir, 'values/themes.xml'), themeXml('@color/keystone_paper', 'true', false));
+// Keystone opens in dark mode by default, so the launch window and splash always use the dark background.
+writeIfChanged(join(resDir, 'values/themes.xml'), themeXml('@color/keystone_dark', 'false', false));
 writeIfChanged(join(resDir, 'values-night/themes.xml'), themeXml('@color/keystone_dark', 'false', false));
-writeIfChanged(join(resDir, 'values-v31/themes.xml'), themeXml('@color/keystone_paper', 'true', true));
+writeIfChanged(join(resDir, 'values-v31/themes.xml'), themeXml('@color/keystone_dark', 'false', true));
 writeIfChanged(join(resDir, 'values-night-v31/themes.xml'), themeXml('@color/keystone_dark', 'false', true));
 
 // ------------------------------------------------------------- MainActivity

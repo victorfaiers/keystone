@@ -1,9 +1,8 @@
 // Actions, forms and changes for the profile, badges, friends, notifications and own AI key.
 import type { App } from './app';
-import { AI_PROVIDER_PRESETS } from './actions-admin';
 import { checkBadges } from './badges';
 import {
-  fetchAiPlan, fetchSocialMessages, isOnline, loadOwnAiKey, saveOwnAiKey, saveAccountCache, sendSocialMessage, socialBlock, socialRemove, socialReport, socialRequest, socialRespond,
+  command, fetchAiPlan, fetchSocialMessages, isOnline, loadOwnAiKey, ownAiProvider, saveOwnAiKey, saveAccountCache, sendSocialMessage, socialBlock, socialRemove, socialReport, socialRequest, socialRespond,
   socialSetStatus, socialUnblock, updateAccountProfile,
 } from './core';
 import { mountIcons } from './icons';
@@ -378,7 +377,8 @@ export async function handleProfileAction(app: App, action: string, target: HTML
     }
     case 'ai-own-key-clear': {
       saveOwnAiKey({ enabled: false, provider: 'openai', base_url: '', model: '', api_key: '' });
-      app.toast('Own key removed. AI uses the Keystone server again.', 'info');
+      app.ui.aiTest = null;
+      app.toast('AI key removed from this device.', 'info');
       app.render();
       return true;
     }
@@ -487,11 +487,11 @@ export async function handleProfileChange(app: App, el: HTMLInputElement | HTMLT
     }
     return true;
   }
-  if (kind === 'ai-own-key-enabled' || kind === 'ai-own-provider') return true; // handled in handleProfileInput
+  if (kind === 'ai-own-provider') return true; // handled in handleProfileInput
   return false;
 }
 
-/** Live handling for the own-key switch and provider picker (selects fire both input and change). */
+/** Live handling for the own-key provider picker (selects fire both input and change). */
 export function handleProfileInput(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean {
   const socialInput = (el as HTMLInputElement).dataset?.socialInput || '';
   if (socialInput === 'chat') {
@@ -503,30 +503,23 @@ export function handleProfileInput(app: App, el: HTMLInputElement | HTMLTextArea
     return true;
   }
   const kind = (el as HTMLInputElement).dataset?.change || '';
-  if (kind === 'ai-own-key-enabled' && el instanceof HTMLInputElement) {
-    const enabled = el.checked;
-    const own = loadOwnAiKey();
-    saveOwnAiKey({ ...own, enabled });
-    const complete = Boolean(own.api_key.trim() && own.base_url.trim() && own.model.trim());
-    if (enabled) {
-      app.toast(complete ? 'AI now uses your own API key on this device.' : 'Add your provider, base URL, model and key below to start using your own key.', complete ? 'success' : 'info');
-    } else {
-      app.toast(complete ? 'Using the Keystone server AI again.' : 'Own key switched off. Add your provider details and turn it on when ready.', 'info');
-    }
-    app.render();
-    return true;
-  }
   if (kind === 'ai-own-provider' && el instanceof HTMLSelectElement) {
-    const own = loadOwnAiKey();
-    const preset = AI_PROVIDER_PRESETS.find((p) => p.key === el.value);
+    const preset = ownAiProvider(el.value);
     const form = el.closest('form');
-    const url = form?.querySelector('#own-ai-url') as HTMLInputElement | null;
-    const model = form?.querySelector('#own-ai-model') as HTMLInputElement | null;
-    if (preset && preset.key !== 'custom') {
-      if (url) url.value = preset.base_url;
-      if (model) model.value = preset.model;
+    const url = form?.querySelector('#ai-own-base') as HTMLInputElement | null;
+    const model = form?.querySelector('#ai-own-model') as HTMLInputElement | null;
+    // Reset the URL and model to the chosen provider so a stale OpenAI URL never stays in the form.
+    if (url) {
+      url.value = preset.base_url;
+      url.placeholder = preset.key === 'omniroute' ? 'https://your-public-omniroute-address/v1' : preset.base_url || 'https://api.your-provider.com/v1';
     }
-    saveOwnAiKey({ ...own, provider: el.value || 'custom', base_url: url?.value ?? own.base_url, model: model?.value ?? own.model });
+    if (model) model.value = preset.model;
+    const note = form?.querySelector('#ai-own-note') as HTMLElement | null;
+    if (note) {
+      const label = note.querySelector('span') || note;
+      label.textContent = preset.note || '';
+      note.hidden = !preset.note;
+    }
     return true;
   }
   return false;
@@ -690,7 +683,10 @@ export async function handleProfileForm(app: App, form: HTMLFormElement): Promis
       showIdentityError('Enter a display name.');
       return true;
     }
-    if (!/^[A-Za-z0-9_.-]{3,24}$/.test(username)) {
+    const currentUsername = (account.user.username || '').trim();
+    // An account made before usernames were sanitised can keep its old handle unchanged.
+    const usernameUnchanged = username.toLowerCase() === currentUsername.toLowerCase();
+    if (!usernameUnchanged && !/^[A-Za-z0-9_.-]{3,24}$/.test(username)) {
       showIdentityError('Usernames use 3–24 letters, numbers, dots, dashes or underscores.');
       return true;
     }
@@ -705,6 +701,18 @@ export async function handleProfileForm(app: App, form: HTMLFormElement): Promis
       const payload = await updateAccountProfile({ name, username, bio });
       saveAccountCache(payload);
       app.applyAccountPayload({ ...payload, token: undefined });
+      // Keep the desk profile name in step with the account, so the greeting, avatar and the
+      // synced workspace all show the new name at once.
+      if (app.ws.profile && app.ws.profile.name !== name) {
+        try {
+          const res = command<{ profile: unknown }>('update_profile_name', { name });
+          app.applyState(res.state);
+          app.refreshAnalytics();
+          app.scheduleCloudSync();
+        } catch (error) {
+          console.warn('Could not copy the new name to the desk profile', error);
+        }
+      }
       app.toast('Profile saved.', 'success');
       app.render();
     } catch (error) {
@@ -713,21 +721,21 @@ export async function handleProfileForm(app: App, form: HTMLFormElement): Promis
     return true;
   }
   if (which === 'profile-ai-key') {
-    const own = loadOwnAiKey();
-    const provider = field(form, '#own-ai-provider') || own.provider || 'custom';
-    const baseUrl = field(form, '#own-ai-url').trim();
-    const model = field(form, '#own-ai-model').trim();
-    const apiKey = field(form, '#own-ai-key').trim();
+    const provider = ownAiProvider(field(form, '#ai-own-provider')).key;
+    const baseUrl = field(form, '#ai-own-base').trim();
+    const model = field(form, '#ai-own-model').trim();
+    const apiKey = field(form, '#ai-own-key').trim();
     if (!baseUrl || !model || !apiKey) {
-      app.toast('Add the base URL, model and API key, or turn the switch off to use the Keystone server AI.', 'error');
+      app.toast('Add your base URL, model and API key to save your own AI key.', 'error');
       return true;
     }
     if (!/^https:\/\//i.test(baseUrl)) {
-      app.toast('The base URL must start with https://.', 'error');
+      app.toast('Your base URL must start with https://.', 'error');
       return true;
     }
     saveOwnAiKey({ enabled: true, provider, base_url: baseUrl, model, api_key: apiKey });
-    app.toast('Own API key saved on this device. AI requests now go straight to your provider.', 'success');
+    app.ui.aiTest = null;
+    app.toast('API key saved on this device only. AI requests go straight to your provider.', 'success');
     app.render();
     return true;
   }
@@ -757,10 +765,13 @@ export async function profileBoot(app: App): Promise<void> {
     return;
   }
   await afterAccountLoaded(app);
-  const plan = await fetchAiPlan();
-  if (plan && app.ui.account) {
-    app.ui.account.plan = plan;
-    if (app.ui.modal === 'settings' && app.ui.settingsTab === 'ai' && !app.isTyping()) app.render();
+  // Only admin accounts use the server AI plan; everyone else uses their own key.
+  if (app.ui.account.is_admin) {
+    const plan = await fetchAiPlan();
+    if (plan && app.ui.account) {
+      app.ui.account.plan = plan;
+      if (app.ui.modal === 'settings' && app.ui.settingsTab === 'ai' && !app.isTyping()) app.render();
+    }
   }
 }
 

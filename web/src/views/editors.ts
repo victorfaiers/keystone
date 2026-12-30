@@ -164,7 +164,7 @@ export function renderDeckModal(app: App): string {
 export function renderAiCardsModal(app: App): string {
   const d = app.ui.aiCards;
   if (!d) return '';
-  const configured = isAiConfigured(app.serverInfo);
+  const configured = isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin));
   const profile = app.ws.profile!;
   const decks = activeDecks(app.ws);
   const subjects = subjectIds(profile).map((id) => subjectInfo(app.catalog, id));
@@ -189,8 +189,8 @@ export function renderAiCardsModal(app: App): string {
     return backdrop('Generate flashcards', `${header}
       <div class="modal-body"><div class="empty-state compact">
         <span class="empty-art">${icon('sparkles')}</span>
-        <h3>AI is not ready yet</h3>
-        <p>Card generation uses AI. Try again later, or write cards by hand in a deck.</p>
+        <h3>Add your own AI API key</h3>
+        <p>Card generation uses your own AI key, stored only on this device. Add it in Settings → AI, or write cards by hand in a deck.</p>
         <div class="empty-actions">
           <button type="button" class="btn btn-primary" data-action="open-ai-settings">${icon('settings')} Open AI settings</button>
           <button type="button" class="btn btn-ghost" data-action="close-modal">Not now</button>

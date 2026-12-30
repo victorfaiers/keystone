@@ -630,6 +630,18 @@ fn starter_cards_base(subject_id: &str) -> Vec<StarterCard> {
             b("What does CAD help engineers do?", "Create, edit and test accurate 2D and 3D designs, simulate performance and send files to CAM machines.", "CAD stands for computer-aided design.", &["cad"]),
             b("What is a mechanical system and what is an electrical system?", "A mechanical system uses parts such as gears, levers, cams and linkages to move; an electrical system uses circuits, components and power sources.", "Many products combine both, for example a robotic arm with motors and sensors.", &["systems"]),
         ],
+        "further-maths" => vec![
+            c("The quadratic formula gives the solutions of ax² + bx + c = 0 as x = {{c1::(-b ± √(b² − 4ac)) / 2a}}.", "", "The discriminant b² − 4ac tells you how many real roots there are.", &["algebra"]),
+            b("What does the discriminant b² − 4ac tell you about a quadratic?", "If it is positive there are two distinct real roots; zero means one repeated root; negative means no real roots.", "On a graph, the roots are where the curve crosses the x-axis.", &["algebra"]),
+            b("What is the equation of a circle centred at the origin with radius r?", "x² + y² = r².", "A circle with centre (a, b) has equation (x − a)² + (y − b)² = r².", &["graphs"]),
+            b("What is the gradient of a line perpendicular to a line with gradient m?", "−1/m. The two gradients multiply to −1.", "Perpendicular lines meet at 90°.", &["graphs"]),
+            c("For f(x) = x³, the derivative is f′(x) = {{c1::3x²}}.", "", "For f(x) = xⁿ, the derivative is n·xⁿ⁻¹.", &["calculus"]),
+            b("How do you find the turning points of a curve using calculus?", "Differentiate to find dy/dx, solve dy/dx = 0 for x, then substitute back to find y. Use the second derivative or a sign check to classify each point.", "A positive second derivative gives a minimum; a negative second derivative gives a maximum.", &["calculus"]),
+            b("What does a matrix with determinant 0 mean?", "It has no inverse, so it is singular and represents a transformation that squashes a 2D shape onto a line or a point (area scale factor 0).", "You can use matrices to describe rotations, reflections and enlargements.", &["matrices"]),
+            b("What is the sine rule?", "a / sin A = b / sin B = c / sin C. Use it for a non-right-angled triangle when you know a side and its opposite angle.", "Use the cosine rule when you know two sides and the angle between them, or all three sides.", &["trigonometry"]),
+            b("How do you prove a statement by exhaustion?", "Check every possible case within the scope of the statement, for example by testing all possible remainders when dividing by 3.", "Exhaustion can prove a general statement when there are only a small number of cases.", &["proof"]),
+            b("What is the difference between the mean and the median?", "The mean is the total divided by the number of values and uses every value; the median is the middle value when the data is ordered and is not affected by extreme values.", "For skewed data the median often describes a typical value better.", &["statistics"]),
+        ],
         // Unknown subject ids get no cards.
         _ => Vec::new(),
     }

@@ -9,8 +9,7 @@ import { isMobileShell, isTauri, isTouchUI } from '../vault';
 import { modalHeader } from './sync';
 import { feedbackButton } from './feedback';
 import { deviceSummary, installSteps, pwaInfo } from '../pwa';
-import { aiPlanPanel, notificationsPanel, profileIdentityPanel, profileSocialPanel } from './profileSettings';
-import { isSetupDismissed, timetableSetupHelpHtml } from '../timetableSetup';
+import { aiOwnKeyPanel, aiPlanPanel, notificationsPanel, profileIdentityPanel, profileSocialPanel } from './profileSettings';
 import '../styles/ux-timetable.css';
 
 /** One-line summary of the admin update check for the server admin card. */
@@ -54,15 +53,6 @@ function profilePanel(app: App): string {
       <button type="button" class="btn btn-secondary btn-sm" data-action="edit-subjects">${icon('sliders-horizontal')} Edit profile</button>
     </div>
     ${profileIdentityPanel(app)}
-    <form class="settings-block profile-name-form" data-form="profile-name">
-      <div class="settings-block-head"><h3>Your name</h3><span>Shown on your dashboard and profile</span></div>
-      <div class="daily-goal-row">
-        <input class="input" type="text" name="name" maxlength="60" value="${esc(p.name)}" autocomplete="given-name" aria-label="Your name" required />
-        <button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save name</button>
-      </div>
-      <p class="form-error" id="profile-name-error" role="alert" hidden></p>
-      <p class="field-help">${icon('info')} <span>Change your year group, exam date, subjects or tiers with <strong>Edit profile</strong>.</span></p>
-    </form>
     <div class="settings-block">
       <div class="settings-block-head"><h3>Appearance</h3><span>Synced with your account</span></div>
       <div class="theme-picker" role="group" aria-label="Theme">
@@ -161,7 +151,7 @@ function timetablePanel(app: App): string {
   const cal = loadCalendar();
   const enabled = Boolean(cal && cal.enabled);
   const mapped = cal ? cal.events.filter((e) => e.k).length : 0;
-  const notice = app.ui.timetableNotice;
+  const notice = app.ui.timetableNotice || { message: '', ok: null };
   const profile = app.ws.profile!;
   const expanded = subjectIds(profile).flatMap((id) => (id === 'combined-science' ? ['biology', 'chemistry', 'physics'] : [id]));
   const revCfg = normalizeRevisionConfig(loadRevisionStore().config, defaultRevisionSubjects(subjectIds(profile)));
@@ -188,24 +178,9 @@ function timetablePanel(app: App): string {
         </div>
       </div>
       <div class="tt-settings-actions">
-        <input type="file" id="settings-timetable-input" accept=".ics,.ical,text/calendar" hidden />
-        <button type="button" class="btn ${cal ? 'btn-secondary' : 'btn-primary'}" data-action="tt-pick-calendar">${icon('upload')} ${cal ? 'Replace calendar (.ics)' : 'Import school calendar (.ics)'}</button>
+        <button type="button" class="btn ${cal ? 'btn-secondary' : 'btn-primary'}" data-action="open-timetable-import">${icon('upload')} ${cal ? 'Replace calendar (.ics)' : 'Import school calendar (.ics)'}</button>
         ${cal ? `<button type="button" class="btn btn-secondary" data-action="tt-remove-calendar">${icon('trash-2')} Remove calendar</button>` : ''}
         <button type="button" class="btn btn-ghost" data-action="go" data-route="timetable">${icon('calendar-days')} Open Calendar</button>
-      </div>
-    </div>
-    <div class="settings-note">${icon('info')} <span><strong>Where to get the file:</strong> in Google Calendar open Settings → Import &amp; export → Export, or in Outlook use File → Save calendar. Pick your school calendar's <code>.ics</code> file. Timed events become lessons; all-day events are ignored. Lesson names such as “Maths” or “Chemistry” link to your Keystone subjects.</span></div>
-    ${timetableSetupHelpHtml()}
-    <div class="settings-block tt-settings-card tt-setup-pref">
-      <div class="settings-block-head">
-        <h3>${icon('info')} Timetable setup card</h3>
-        <span>${isSetupDismissed() ? 'Hidden' : 'Shown'}</span>
-      </div>
-      <p class="field-help">The “Add your school timetable” card on Calendar is optional. Hide it when you do not want it, or show it again here. You can plan without a school timetable.</p>
-      <div class="tt-settings-actions">
-        ${isSetupDismissed()
-          ? `<button type="button" class="btn btn-secondary btn-sm" data-action="tt-restore-setup">${icon('eye')} Show setup card again</button>`
-          : `<button type="button" class="btn btn-secondary btn-sm" data-action="tt-hide-setup">${icon('eye-off')} Hide setup card</button>`}
       </div>
     </div>
     <div class="settings-block cal-export-settings" id="google-calendar-export">
@@ -230,30 +205,35 @@ function aiPanel(app: App): string {
   const accountIsAdmin = Boolean(app.ui.account?.is_admin);
   const server = app.serverInfo;
   const ready = Boolean(server?.ai_configured);
-  const test = app.ui.aiTest;
   const online = isOnline();
   const provider = server?.ai_provider || 'AI';
   const model = server?.ai_model || '';
+  if (!accountIsAdmin) {
+    // Normal accounts only ever see their own API key form. No server AI plan, provider or version details.
+    return `<div class="settings-section">
+      <div class="settings-intro">
+        <h3>${icon('sparkles')} AI</h3>
+        <p>The tutor, hints, essay coach, flashcard generation and AI marking use your own AI API key. Add one below to switch them on.</p>
+      </div>
+      ${aiOwnKeyPanel(app)}
+      <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> prompts include only what you type plus a short profile summary (year group, tiers and subjects). Your key is never sent to Keystone and is not in backups.</span></div>
+    </div>`;
+  }
   return `<div class="settings-section">
     <div class="settings-intro">
       <h3>${icon('sparkles')} AI</h3>
-      <p>The tutor, flashcards, answer explanations, essay coach, hints and strict AI marking use the AI provider set on the Keystone server, or your own API key if you add one below.</p>
+      <p>Admin view of the server AI and the AI key options. Normal accounts only see the own-key form.</p>
     </div>
     ${aiPlanPanel(app)}
     <div class="ai-config-status ${ready ? 'is-on' : ''}">
       <span class="chat-status-dot ${ready ? 'is-online' : ''}"></span>
       <div>
-        <strong>${ready ? 'AI is ready to use' : online ? 'AI is not set up on the server yet' : 'Offline — AI works again when you reconnect'}</strong>
-        <span>${ready ? `Provided by ${esc(provider)}${model ? ` · model ${esc(model)}` : ''}. Everyone who uses this server gets it automatically.` : accountIsAdmin ? 'Set up AI in the Admin panel. All AI features then work for everyone.' : 'AI is not ready yet. Try again later. Without it, everything else still works.'}</span>
+        <strong>${ready ? 'Server AI is ready' : online ? 'Server AI is not set up yet' : 'Offline — AI works again when you reconnect'}</strong>
+        <span>${ready ? `Provided by ${esc(provider)}${model ? ` · model ${esc(model)}` : ''}. Admin accounts can use it when no own key is saved.` : 'Set up AI in the Admin panel.'}</span>
       </div>
     </div>
-    ${accountIsAdmin ? `${test.message ? `<div class="ai-test-result ${test.ok === true ? 'is-ok' : test.ok === false ? 'is-error' : ''}">${icon(test.ok === true ? 'circle-check' : test.ok === false ? 'circle-alert' : 'loader-circle')} <span>${esc(test.message)}</span></div>` : ''}
-    <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('plug')} Test AI connection</h3><span>${ready ? `${esc(provider)}${model ? ` · ${esc(model)}` : ''}` : 'Not ready'}</span></div>
-      <p class="field-help">Sends one short message through the server to check that the provider answers. Your tutor, card generator and explanations use the same connection.</p>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="ai-test" ${test.loading || !online ? 'disabled' : ''}>${icon(test.loading ? 'loader-circle' : 'plug')} ${test.loading ? 'Testing…' : 'Test AI connection'}</button>
-    </div>` : ''}
-    <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> prompts include only what you type plus a short profile summary (year group, tiers and subjects), and they go through the Keystone server to the AI provider set up on this server. Your notes, cards and keys are never used for training by Keystone.</span></div>
+    ${aiOwnKeyPanel(app)}
+    <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> with your own key, prompts go from this device straight to your provider. Admin accounts without an own key use the server AI.</span></div>
   </div>`;
 }
 
@@ -375,7 +355,7 @@ function aboutPanel(app: App): string {
     { icon: 'brain-circuit', title: 'FSRS-inspired recall', text: 'Stability, difficulty and retrievability drive every interval, with learning steps, undo and interleaved Smart Mix.' },
     { icon: 'graduation-cap', title: 'Every GCSE subject', text: 'Every core tier and 40+ option subjects, from Sciences and History to IT, Food Prep, Graphics, PE and Health & Social Care.' },
     { icon: 'notebook-tabs', title: 'Obsidian-ready notes', text: 'Markdown, frontmatter, wikilinks, backlinks, tags, outlines and two-way vault sync.' },
-    { icon: 'sparkles', title: 'AI tutor, ready for everyone', text: 'Tutor chat, answer explanations and flashcard generation through the AI provider set up on the Keystone server.' },
+    { icon: 'sparkles', title: 'AI tutor with your own key', text: 'Tutor chat, hints, answer explanations and flashcard generation with your own AI API key, stored only on this device.' },
     { icon: 'cloud', title: 'One account, every device', text: 'Log in to sync automatically, opt out of server storage, keep a full backup, or move work offline by USB cable or Bluetooth with an offline sync file.' },
     { icon: 'list-checks', title: 'Tasks and focus', text: 'Subject-linked tasks, estimates, priorities, a daily plan and a built-in focus timer.' },
   ];

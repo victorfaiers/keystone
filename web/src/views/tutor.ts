@@ -63,7 +63,7 @@ function messageHtml(msg: ChatMsg, index: number, studentName: string): string {
 export function renderTutor(app: App): string {
   const { ws, catalog, ui, serverInfo } = app;
   const profile = ws.profile!;
-  const configured = isAiConfigured(serverInfo);
+  const configured = isAiConfigured(serverInfo, Boolean(app.ui.account?.is_admin));
   const tutor = ui.tutor;
   const subjects = subjectIds(profile).map((id) => subjectInfo(catalog, id));
   const activeSubject = tutor.subjectId ? subjectInfo(catalog, tutor.subjectId) : null;
@@ -90,11 +90,12 @@ export function renderTutor(app: App): string {
       </div>
     </div>` : ''}
     ${!configured ? `<div class="ai-banner" role="status">
-      <span class="ai-banner-icon">${icon('sparkles')}</span>
+      <span class="ai-banner-icon">${icon('key-round')}</span>
       <div class="ai-banner-copy">
-        <strong>The tutor is not available right now</strong>
-        <span>You can still use your notes, flashcards, Smart Mix, tasks and the rest of Keystone.</span>
+        <strong>Add your own AI API key to use the tutor</strong>
+        <span>Your key is stored only on this device. The rest of Keystone works without it.</span>
       </div>
+      <button type="button" class="btn btn-primary btn-sm" data-action="open-ai-settings">${icon('key-round')} Add API key</button>
     </div>` : ''}
 
     <div class="tutor-layout">
@@ -116,7 +117,7 @@ export function renderTutor(app: App): string {
           ${chatEmpty ? `<div class="chat-welcome">
             <div class="chat-welcome-icon">${icon('sparkles')}</div>
             <h2>What shall we work through?</h2>
-            <p>Pick a starting point or type your own question below. ${configured ? 'Your tutor knows your subjects and tiers.' : 'The tutor is not available right now. Try again later.'}</p>
+            <p>Pick a starting point or type your own question below. ${configured ? 'Your tutor knows your subjects and tiers.' : 'Add your own AI API key in Settings → AI to start. Your key stays on this device.'}</p>
             <div class="suggestion-grid">
               ${SUGGESTIONS.map((s) => `<button type="button" class="suggestion-card" data-action="tutor-suggest" data-prompt="${esc(s.prompt)}">
                 <span class="suggestion-icon">${icon(s.icon)}</span>
@@ -131,10 +132,10 @@ export function renderTutor(app: App): string {
           </div>`}
         </div>
         <form class="chat-composer" data-form="tutor">
-          <textarea id="tutor-input" data-input="tutor-input" name="message" rows="1" maxlength="4000" placeholder="${!online ? 'You are offline — reconnect to ask the AI tutor…' : configured ? `Ask ${activeSubject ? activeSubject.short_name : 'your tutor'} anything…` : 'The tutor is not available right now…'}" aria-label="Message your AI tutor">${esc(tutor.input)}</textarea>
+          <textarea id="tutor-input" data-input="tutor-input" name="message" rows="1" maxlength="4000" placeholder="${!online ? 'You are offline — reconnect to ask the AI tutor…' : configured ? `Ask ${activeSubject ? activeSubject.short_name : 'your tutor'} anything…` : 'Add your AI API key in Settings → AI…'}" aria-label="Message your AI tutor">${esc(tutor.input)}</textarea>
           ${tutor.loading
             ? `<button type="button" class="send-btn stop-btn" data-action="tutor-cancel" aria-label="Stop answer">${icon('square')}</button>`
-            : `<button type="submit" class="send-btn" ${!online ? 'disabled' : ''} aria-label="Send message">${icon('arrow-up')}</button>`}
+            : `<button type="submit" class="send-btn" ${!online || !configured ? 'disabled' : ''} aria-label="Send message">${icon('arrow-up')}</button>`}
         </form>
         <p class="composer-hint">${tutor.loading ? 'Answer in progress · press the stop button to cancel and keep any text shown.' : `Enter to send · Shift + Enter for a new line · ${online ? 'AI can make mistakes — check with your notes and teacher.' : 'Tutor answers resume when you reconnect.'}`}</p>
       </section>

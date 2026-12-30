@@ -105,7 +105,7 @@ const TOPICS: { id: string; label: string; title: string; body: string }[] = [
       '**Mocks**: enter your score and the topics you lost marks on. The analysis shows your weakest topics and where the marks went.',
       '**Exam planner**: add each exam date. The planner shows a countdown and revision priorities built from your RAG ratings, mistakes and practice history.',
       '**Readiness** combines RAG ratings, organiser checks, practice accuracy and mock scores. It is a guide to what to revise next, not a predicted grade.',
-      'Use **Settings → Course preferences** to add exam boards and your English set texts. Organisers and resources then put your course first.',
+      'Use **Settings → Profile & subjects** to add exam boards and your English set texts. Organisers and resources then put your course first.',
     ].join('\n\n'),
   },
   {
@@ -114,7 +114,7 @@ const TOPICS: { id: string; label: string; title: string; body: string }[] = [
     title: 'Offline work and AI marking',
     body: [
       'The app works offline: flashcards, RAG ratings, knowledge organisers, Cover & Check, exam questions, marking against mark schemes, notes, timetable, revision plan and the mistake bank are all saved on this device. When you sign in they also sync to your account and merge with your other devices.',
-      'Marking checks your answer against the mark scheme first and only asks AI for ambiguous wording and essays. Hints, essay coaching and the tutor need a connection and AI to be ready.',
+      'Marking checks your answer against the mark scheme first and only asks AI for ambiguous wording and essays. Hints, essay coaching and the tutor need a connection and your own AI API key (Settings → AI, saved only on this device).',
       'AI marking is strict. It awards a mark only when the answer earns it and shows a reason for every mark point. Grade labels are indicative GCSE 9–1 estimates. Notes can become flashcards with one tap: open a note and press Flashcards.',
       'Logging in is separate from syncing. Without an account, your work stays in this browser. Open **Sync** to log in or create an account, press **Sync now** to send changes, reload updates and check for a newer version, or use **Offline sync** to move a file by USB or Bluetooth. **Social** holds friends, messages, statuses and friend streaks.',
     ].join('\n\n'),

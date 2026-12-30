@@ -149,13 +149,13 @@ function reportForm(app: App): string {
           </select>
         </label>
         <label class="field"><span class="field-label">What happened? <small>optional</small></span>
-          <textarea class="input" name="note" rows="2" maxlength="500" placeholder="Tell the server owner what went wrong. Do not include passwords."></textarea>
+          <textarea class="input" name="note" rows="2" maxlength="500" placeholder="Tell the moderation team what went wrong. Do not include passwords."></textarea>
         </label>
         <div class="form-actions">
           <button type="submit" class="btn btn-danger btn-sm" ${app.ui.friends.busy ? 'disabled' : ''}>${icon('flag')} Send report</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="friend-report-cancel">Cancel</button>
         </div>
-        <p class="field-help">${icon('shield-check')} <span>Reports go to the server owner only. The account is not told who reported it. You can also block the account so it cannot contact you.</span></p>
+        <p class="field-help">${icon('shield-check')} <span>Reports go to the moderation team only. The account is not told who reported it. You can also block the account so it cannot contact you.</span></p>
       </form>
     </section>`;
 }

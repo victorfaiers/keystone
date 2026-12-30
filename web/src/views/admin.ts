@@ -231,7 +231,7 @@ function aiHtml(app: App): string {
   return `<div class="admin-head">
       <div>
         <h3>${icon('sparkles')} AI config</h3>
-        <p>Set up the AI provider once. Every signed-in user gets the tutor, flashcards, hints and marking automatically.</p>
+        <p>Set up the AI provider for admin accounts. Normal accounts never see these settings: they add their own API key in Settings → AI, kept on their device.</p>
       </div>
       ${refreshButton(app)}
     </div>
@@ -239,7 +239,7 @@ function aiHtml(app: App): string {
       <span class="chat-status-dot ${ready ? 'is-online' : ''}"></span>
       <div>
         <strong>${ready ? `AI is on · ${esc(ui.ai?.provider || '')}${ui.ai?.model ? ` · ${esc(ui.ai.model)}` : ''}` : 'AI is not set up yet'}</strong>
-        <span>${ready ? 'Users never see these settings or the key. Changes apply straight away, with no restart.' : 'Pick a provider, paste its API key and save. The app then switches AI features on for everyone.'}</span>
+        <span>${ready ? 'Normal users never see these settings or the key. Admin accounts use this server AI when they have no own key saved. Changes apply straight away, with no restart.' : 'Pick a provider, paste its API key and save. Admin accounts can then use AI without their own key.'}</span>
       </div>
     </div>
     <form class="admin-ai-form settings-block" data-form="admin-ai-config">
@@ -266,9 +266,9 @@ function aiHtml(app: App): string {
       </div>
       <div class="admin-actions">
         <button type="submit" class="btn btn-primary btn-sm" ${busy ? 'disabled' : ''}>${icon(busy ? 'loader-circle' : 'check', busy ? 'spin' : '')} ${busy ? 'Saving…' : 'Save AI settings'}</button>
-        ${ready ? `<button type="button" class="btn btn-secondary btn-sm" data-action="ai-test">${icon('plug')} Test AI connection</button>` : ''}
+        ${ready ? `<button type="button" class="btn btn-secondary btn-sm" data-action="ai-server-test">${icon('plug')} Test server AI</button>` : ''}
       </div>
-      ${app.ui.aiTest.message ? `<div class="ai-test-result ${app.ui.aiTest.ok === true ? 'is-ok' : app.ui.aiTest.ok === false ? 'is-error' : ''}">${icon(app.ui.aiTest.ok === true ? 'circle-check' : app.ui.aiTest.ok === false ? 'circle-alert' : 'loader-circle')} <span>${esc(app.ui.aiTest.message)}</span></div>` : ''}
+      ${app.ui.aiServerTest?.message ? `<div class="ai-test-result ${app.ui.aiServerTest.ok === true ? 'is-ok' : app.ui.aiServerTest.ok === false ? 'is-error' : ''}">${icon(app.ui.aiServerTest.ok === true ? 'circle-check' : app.ui.aiServerTest.ok === false ? 'circle-alert' : 'loader-circle')} <span>${esc(app.ui.aiServerTest.message)}</span></div>` : ''}
       ${ui.aiSavedToFile ? '' : `<p class="field-help">${icon('info')} <span>This server has no AI settings file, so the settings last until the server restarts.</span></p>`}
     </form>`;
 }

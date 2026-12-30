@@ -1,51 +1,7 @@
-// School timetable setup card: remember when the student hides it, and make sure a
-// new user gets one friendly notification about the optional .ics import.
+// Help for importing a school timetable from an .ics file. Shown in the Settings
+// timetable import popup and in step 4 of the setup wizard.
 
-export const TIMETABLE_SETUP_DISMISSED_KEY = 'keystone.timetable.setupDismissed';
-export const TIMETABLE_SETUP_NOTIFIED_KEY = 'keystone.notify.timetableSetup.v1';
-
-function readFlag(key: string): boolean {
-  try {
-    return localStorage.getItem(key) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writeFlag(key: string, on: boolean): void {
-  try {
-    if (on) localStorage.setItem(key, '1');
-    else localStorage.removeItem(key);
-  } catch {
-    /* storage blocked: the card still hides for this session */
-  }
-}
-
-/** True when the student hid the “Add your school timetable” card on Calendar. */
-export function isSetupDismissed(): boolean {
-  return readFlag(TIMETABLE_SETUP_DISMISSED_KEY);
-}
-
-/** Hide the setup card. It can be shown again in Settings → Timetable. */
-export function dismissSetup(): void {
-  writeFlag(TIMETABLE_SETUP_DISMISSED_KEY, true);
-}
-
-/** Show the setup card again on Calendar. */
-export function restoreSetup(): void {
-  writeFlag(TIMETABLE_SETUP_DISMISSED_KEY, false);
-}
-
-/** True once the new-user timetable notification has been queued. */
-export function timetableSetupNotified(): boolean {
-  return readFlag(TIMETABLE_SETUP_NOTIFIED_KEY);
-}
-
-export function markTimetableSetupNotified(): void {
-  writeFlag(TIMETABLE_SETUP_NOTIFIED_KEY, true);
-}
-
-/** Step-by-step help for getting a school .ics file. Shared by Calendar and Settings. */
+/** Step-by-step help for getting a school .ics file. */
 export function timetableSetupHelpHtml(): string {
   return `<details class="cal-setup-help">
     <summary>How do I get my .ics file?</summary>
@@ -58,8 +14,8 @@ export function timetableSetupHelpHtml(): string {
           <li><strong>School website or app:</strong> look for “Subscribe”, “Export”, “Download calendar” or “Add to calendar” and save the <code>.ics</code> file to this device.</li>
         </ul>
       </li>
-      <li><strong>Come back and press “Choose .ics file”.</strong> Pick the file you saved. Your lessons then show beside your revision blocks.</li>
-      <li><strong>Optional:</strong> You can turn the school timetable off or remove it later in Timetable settings. You can also hide this card and show it again from Settings → Timetable.</li>
+      <li><strong>Come back and choose the file.</strong> Pick the file you saved. Timed events become lessons and all-day events are ignored; lesson names such as “Maths” or “Chemistry” link to your Keystone subjects.</li>
+      <li><strong>Change it later:</strong> replace, turn off or remove the school timetable any time from Settings → Timetable.</li>
     </ol>
     <p class="cal-setup-help-note">You can plan without a school timetable. Keystone still builds revision blocks around your subjects and tasks.</p>
   </details>`;
