@@ -214,8 +214,7 @@ Put it behind HTTPS (Caddy, Nginx, Cloudflare Tunnel) before using it on the pub
 internet. The website and app share one account system (email + password, hashed with
 PBKDF2, and an HttpOnly session cookie). Signed-in devices sync their workspace to
 the server's SQLite database, and the same database holds the sessions. Workspace
-data is **not encrypted on the server**; use **Device to device**, **Offline
-transfer**, or turn off cloud sync when the server must not hold the notes. For a
+data is **not encrypted on the server**; use **Offline transfer**, or turn off cloud sync when the server must not hold the notes. For a
 public host, use HTTPS plus a firewall or reverse-proxy rules.
 
 **Development mode** (hot reload): `npm run dev` runs the API on `:3000` and Vite on
@@ -292,7 +291,6 @@ and every permission at startup).
 | **Opt out of server storage** | Turn off **Store my work on this server** in the account tab. The server deletes the cloud copy, keeps only your name, email and password hash, and refuses further sync for that account until you turn it back on. Your work stays on the device. |
 | **User backup** | **Download my backup** saves one JSON file with the workspace (including the synced timetable, calendar, revision plan, Pomodoro log and practice data), sync records and the local copies of that study data. **Restore a backup** loads it on this device and, when signed in with cloud sync on, replaces the account copy too. Older workspace-only JSON exports still restore. |
 | **Offline transfer** | **Create handoff file** saves a `.keystone` file with the whole workspace. Copy it by USB cable, Bluetooth, AirDrop or a USB stick; open **Open handoff file** on the other device. Changes merge. Handoff files are not encrypted. |
-| **Device to device** | Both devices open the **Device to device** tab, enter the same pairing code and start a session. Snapshots are encrypted with ChaCha20-Poly1305 and relayed through the server, which stores nothing. Both devices must be online with the window open. |
 
 You can use Keystone without an account: everything stays on the device. Create an
 account later and the device's work is merged into the account. If a shared computer
@@ -305,7 +303,7 @@ connection returns; AI and sync buttons also show clear offline messages.
 
 Notes:
 - Server sync stores workspace records on **your** server. Use HTTPS in public, and
-  use **Offline transfer** or **Device to device** if you do not want the server to
+  use **Offline transfer** if you do not want the server to
   hold your data, or turn off cloud sync for the account.
 - Accounts keep the copy on the server safe; users can withdraw it at any time with
   one switch, and can download or restore their own backup file.
@@ -638,10 +636,10 @@ Keystone is offline-first on all three platforms:
   device's normal file sharing. The app does not drive Bluetooth radios itself.
 - **Server security**: the website and app have accounts and login, and account
   passwords are stored only as PBKDF2 hashes. Cloud sync uses the signed-in session
-  cookie (or the account's sync code for older clients) and workspace records are
+  cookie and workspace records are
   stored as plain JSON in the SQLite database, so whoever runs the server can read
   them unless the account turns off cloud storage. Run a public server behind HTTPS
-  with a firewall or reverse proxy, and use **Device to device**, **Offline
+  with a firewall or reverse proxy, and use **Offline
   transfer** or cloud-sync opt-out if the server must not hold the data. The AI proxy
   uses only the server's `ai.config.json`: browser requests cannot change the key,
   base URL or model.
@@ -673,7 +671,7 @@ server and the SQLite database together. Open `http://localhost:3000`.
 | `/downloads/<file>` | Files from `downloads/` (Android `.apk`, Windows `.exe`/`.msi`) |
 | `/api/downloads` | JSON list of the latest GitHub Release builds plus local files in `downloads/` |
 | `/api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me` | Account API (PBKDF2 password hashes, HttpOnly `ks_session` cookie, 60 days) |
-| `/api/sync`, `/api/ai/*`, `/api/p2p/*`, `/api/health` | Sync, AI proxy, relay and health (as before) |
+| `/api/sync`, `/api/ai/*`, `/api/health` | Sync, AI proxy and health |
 
 **Accounts and sync:** each account gets a sync code (four groups of four characters).
 When you sign in on the website, Keystone reads `/api/auth/me` and connects the

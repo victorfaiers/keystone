@@ -1,4 +1,4 @@
-//! Keystone server: accounts, SQLite database, sync storage, encrypted P2P relay, AI proxy, website host.
+//! Keystone server: accounts, SQLite database, sync storage, AI proxy, website host.
 
 pub mod backup;
 pub mod db;
@@ -7,14 +7,12 @@ pub mod video;
 use crate::db::{Account, AuthError, Db, FriendshipRow, MessageRow, Profile, StudySessionInput, StudyStats, SESSION_COOKIE};
 use axum::body::Body;
 use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use futures_util::TryStreamExt;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::{SinkExt, StreamExt};
 use keystone_core::sync::{workspace_id as derive_workspace_id, SyncRecord};
 use keystone_core::ai::ChatMessage;
 use serde::{Deserialize, Serialize};
@@ -23,7 +21,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::Mutex;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
@@ -31,7 +29,6 @@ use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
 pub const MAX_SYNC_RECORDS: usize = 10_000;
-const MAX_WS_RELAY_BYTES: usize = 32_000_000;
 /// The one public Keystone server address. Clients and the CLI always use it over HTTPS.
 pub const KEYSTONE_SERVER_URL: &str = "https://keystone.ddnsfree.com";
 const PUBLIC_HOST: &str = "keystone.ddnsfree.com";
@@ -170,7 +167,6 @@ pub struct AppState {
     /// Embedded SQLite database for accounts, sessions and synced workspaces.
     pub db: Arc<Db>,
     store: Arc<Mutex<SyncStore>>,
-    rooms: Arc<Mutex<HashMap<String, HashMap<String, mpsc::UnboundedSender<String>>>>>,
     /// Secret that allows an admin server update from Settings (empty = turned off).
     admin_token: String,
     /// Email of the account that can use the admin server update without a token (empty = none).
@@ -210,7 +206,6 @@ impl AppState {
             http,
             db: Arc::new(db),
             store: Arc::new(Mutex::new(SyncStore::default())),
-            rooms: Arc::new(Mutex::new(HashMap::new())),
             admin_token: String::new(),
             admin_email: String::new(),
             admin_account_id: None,
@@ -754,94 +749,6 @@ pub async fn http_sync(
         return Err(format!("Sync server returned {status}: {}", text.chars().take(300).collect::<String>()));
     }
     res.json::<SyncResponse>().await.map_err(|e| format!("The sync server sent an unexpected response: {e}"))
-}
-
-async fn broadcast_presence(state: &AppState, workspace: &str) {
-    let rooms = state.rooms.lock().await;
-    if let Some(peers) = rooms.get(workspace) {
-        let message = json!({ "type": "presence", "peers": peers.len() }).to_string();
-        for tx in peers.values() {
-            let _ = tx.send(message.clone());
-        }
-    }
-}
-
-async fn ws_handler(
-    ws: WebSocketUpgrade,
-    Path(workspace): Path<String>,
-    State(state): State<AppState>,
-) -> Response {
-    if !valid_workspace(&workspace) {
-        return error_json(StatusCode::BAD_REQUEST, "invalid_workspace", "Invalid workspace id.");
-    }
-    ws.max_message_size(MAX_WS_RELAY_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, workspace, state))
-}
-
-async fn handle_socket(socket: WebSocket, workspace: String, state: AppState) {
-    let conn_id = Uuid::new_v4().to_string();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    {
-        let mut rooms = state.rooms.lock().await;
-        rooms.entry(workspace.clone()).or_default().insert(conn_id.clone(), tx.clone());
-    }
-    broadcast_presence(&state, &workspace).await;
-
-    let (mut sender, mut receiver) = socket.split();
-    loop {
-        tokio::select! {
-            outgoing = rx.recv() => {
-                match outgoing {
-                    Some(text) => {
-                        if sender.send(Message::Text(text.into())).await.is_err() { break; }
-                    }
-                    None => break,
-                }
-            }
-            incoming = receiver.next() => {
-                match incoming {
-                    Some(Ok(Message::Text(text))) => {
-                        let value: Value = match serde_json::from_str(text.as_str()) {
-                            Ok(v) => v,
-                            Err(_) => continue,
-                        };
-                        if value.get("type").and_then(|v| v.as_str()) != Some("p2p") { continue; }
-                        let Some(payload) = value.get("payload").cloned() else { continue; };
-                        let relay = json!({ "type": "p2p", "from": conn_id, "payload": payload }).to_string();
-                        if relay.len() > MAX_WS_RELAY_BYTES {
-                            // Tell the sender instead of dropping the snapshot silently.
-                            let notice = json!({
-                                "type": "error",
-                                "message": "This workspace is too large for the peer relay (over 32 MB when encrypted). Use server sync or an offline handoff file instead."
-                            });
-                            let _ = tx.send(notice.to_string());
-                            continue;
-                        }
-                        let rooms = state.rooms.lock().await;
-                        if let Some(peers) = rooms.get(&workspace) {
-                            for (id, peer) in peers {
-                                if id != &conn_id { let _ = peer.send(relay.clone()); }
-                            }
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Ok(_)) => {}
-                    Some(Err(_)) => break,
-                }
-            }
-        }
-    }
-
-    {
-        let mut rooms = state.rooms.lock().await;
-        if let Some(peers) = rooms.get_mut(&workspace) {
-            peers.remove(&conn_id);
-            if peers.is_empty() {
-                rooms.remove(&workspace);
-            }
-        }
-    }
-    broadcast_presence(&state, &workspace).await;
 }
 
 fn extract_ai_content(value: &Value) -> Result<String, String> {
@@ -4092,7 +3999,7 @@ async fn landing(web_dir: PathBuf) -> Response {
     }
 }
 
-/// API-only router (health, accounts, sync, AI proxy, P2P relay) with CORS and compression.
+/// API-only router (health, accounts, sync, AI proxy) with CORS and compression.
 ///
 /// Used by the standalone server (which adds the website and web app) and by the
 /// Tauri desktop app, which runs these services in-process and loads the web
@@ -4154,7 +4061,6 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/video/captions/{id}", get(video::video_captions))
         .route("/api/ai/plan", get(ai_plan))
         .route("/api/ai/chat", post(ai_chat))
-        .route("/api/ws/{workspace}", get(ws_handler))
         .with_state(state)
         .layer(CompressionLayer::new())
         .layer(cors_layer())

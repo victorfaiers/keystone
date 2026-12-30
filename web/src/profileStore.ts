@@ -302,6 +302,8 @@ export function clearSocialCache(): void {
 /** Load friends from the account. Shows the cached list at once, so it also works offline. */
 export async function refreshSocial(app: App): Promise<void> {
   if (!app.ui.account || !localProfile(app).social_enabled) return;
+  // One request at a time: opening Social from a deep link can ask twice.
+  if (app.ui.friends.loading) return;
   app.ui.friends.loading = true;
   app.ui.friends.error = '';
   try {
@@ -309,15 +311,14 @@ export async function refreshSocial(app: App): Promise<void> {
     saveSocialCache(payload);
     app.ui.friends.online = true;
     app.ui.friends.loaded = true;
-    if (app.ui.route === 'social' || app.ui.modal === 'settings' || app.ui.modal === 'streak') app.render();
   } catch (error) {
     app.ui.friends.online = false;
     app.ui.friends.loaded = true;
     if (!loadSocialCache()) app.ui.friends.error = error instanceof Error ? error.message : 'Could not load your friends.';
-    if (app.ui.route === 'social' || app.ui.modal === 'streak') app.render();
   } finally {
     app.ui.friends.loading = false;
   }
+  if (app.ui.route === 'social' || app.ui.modal === 'settings' || app.ui.modal === 'streak') app.render();
 }
 
 /** Notify friends when new requests arrived since the last check (only while the app runs). */

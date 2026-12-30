@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start everything Keystone needs: the server (website + web app + sync API +
-# SQLite database + P2P relay + AI proxy) and, when it is not already running,
+# SQLite database + AI proxy) and, when it is not already running,
 # a local Omniroute AI endpoint.
 #
 #   bash scripts/start.sh            start server + AI helper

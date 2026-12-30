@@ -24,7 +24,7 @@ const TOPICS: { id: string; label: string; title: string; body: string }[] = [
     body: [
       '**Tasks** has its own section. Use **Brain dump** to type several tasks at once, one per line. Use **Homework** for class homework and **Study plan** for revision jobs. Press **New list** to make your own lists.',
       'Open a task and switch its type to **Homework** to set a booklet **week**, for example Week 1. Turn on **Repeats every week** and the week number and due date move on by one every Monday: Week 1 this week becomes Week 2 next week. Tick it off and it comes back next week with the new week number.',
-      'Link a task to a subject and a RAG subtopic. Press **Start** to run the focus timer on it. On the Calendar you can drag a task onto a revision block or book a time for it, and the Android widgets show the school lessons for today, homework due today or overdue, and the plan for today. The Tasks widget shows week numbers for homework that repeats every week.',
+      'Link a task to a subject and a RAG subtopic. Press **Start** to run the focus timer on it. On the Calendar you can drag a task onto a revision block or book a time for it. On Android, the School day widget shows the lessons for today, or “No lessons today” and then the next school days — scroll down to see later days. The Tasks widget shows homework due today or overdue, then later tasks, and you can scroll down for more. It also shows week numbers for homework that repeats every week.',
     ].join('\n\n'),
   },
   {

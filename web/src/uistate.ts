@@ -393,8 +393,6 @@ export interface SocialUi {
   chatError: string;
   loadingChat: boolean;
   sending: boolean;
-  /** Message shown after the last chat action. */
-  chatNotice: string;
   statusDraft: string;
   statusBusy: boolean;
   statusError: string;

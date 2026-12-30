@@ -23,7 +23,6 @@ export type Route =
   | 'answers'
   | 'social';
 export type RagLevel = 'red' | 'amber' | 'green' | 'untested';
-export type P2PStatus = 'idle' | 'connecting' | 'waiting' | 'peer-found' | 'synced' | 'error' | 'closed';
 
 export interface Rev {
   wall_ms: number;
@@ -60,6 +59,8 @@ export interface Profile {
   exam_boards?: Record<string, string>;
   /** Chosen English Literature set texts. */
   set_texts?: string[];
+  /** True when the student chose a blank desk: no starter tasks, cards or notes are added. */
+  blank?: boolean;
   created_at: number;
   rev: Rev;
   deleted: boolean;

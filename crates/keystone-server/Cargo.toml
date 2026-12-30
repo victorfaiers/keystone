@@ -3,7 +3,7 @@ name = "keystone-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Keystone sync server, P2P relay, AI proxy and static web host."
+description = "Keystone sync server, AI proxy and static web host."
 
 [lib]
 name = "keystone_server"

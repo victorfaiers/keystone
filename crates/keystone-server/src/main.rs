@@ -19,7 +19,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Run the web app, sync API, P2P relay and AI proxy.
+    /// Run the web app, sync API and AI proxy.
     Serve(ServeArgs),
     /// Two-way sync an Obsidian vault folder with a Keystone workspace (and optionally a sync server).
     VaultSync(VaultSyncArgs),

@@ -341,7 +341,7 @@ function dataPanel(app: App): string {
     </div>
     ${mobile ? `<div class="settings-block">
       <div class="settings-block-head"><h3>${icon('layout-grid')} Home screen widgets</h3><span>School day · Tasks · Calendar</span></div>
-      <p class="field-help">Add Keystone widgets to your home screen. The School day widget shows today's lessons, or “No lessons today”. The Tasks widget shows work due today or overdue. Tap a widget to open that page. Widgets update when you open Keystone or change your work.</p>
+      <p class="field-help">Add Keystone widgets to your home screen. The School day widget shows today's lessons, or “No lessons today” and then the next school days with lessons. The Tasks widget shows work due today or overdue, then later tasks by day. Scroll down a widget to see more days. Tap a widget to open that page. Widgets update when you open Keystone or change your work.</p>
       <div class="head-actions" style="width:auto;margin-top:10px">
         <button type="button" class="btn btn-secondary btn-sm" data-action="pin-widget" data-widget="timetable">${icon('clock')} Add School day widget</button>
         <button type="button" class="btn btn-secondary btn-sm" data-action="pin-widget" data-widget="tasks">${icon('list-checks')} Add Tasks widget</button>

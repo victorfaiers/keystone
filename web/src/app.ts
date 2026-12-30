@@ -136,7 +136,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.45';
+  version = '0.1.46';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -195,9 +195,11 @@ export class App {
     // Website links: ?guest=1 tries Keystone without an account, ?auth=login or ?auth=register
     // opens the log in screen on that tab. The parameters are removed from the address bar.
     let wantAuth: 'login' | 'register' | null = null;
+    let wantGuest = false;
     try {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('guest') === '1') setGuestMode(true);
+      wantGuest = params.get('guest') === '1';
+      if (wantGuest) setGuestMode(true);
       const authParam = params.get('auth');
       if (authParam === 'login' || authParam === 'register') wantAuth = authParam;
       if (params.has('guest') || params.has('auth')) {
@@ -209,7 +211,14 @@ export class App {
     } catch {
       /* ignore */
     }
-    if (wantAuth) app.ui.authMode = wantAuth;
+    if (wantAuth) {
+      // Links such as "Log in" and "Get started" always show the log in screen, even on a
+      // device that was trying Keystone without an account. The guest desk is kept on it.
+      setGuestMode(false);
+      app.ui.authMode = wantAuth;
+    }
+    // Website links always start on the home page.
+    if (wantGuest || wantAuth) app.ui.route = 'home';
     // Log in first by default. A saved session opens the desk straight away, even offline;
     // otherwise the first screen asks the student to log in or try without an account.
     if (!isGuestMode()) {
@@ -267,6 +276,7 @@ export class App {
         english_lit: draft.english_lit,
         options: draft.options,
         daily_goal: draft.daily_goal,
+        blank: true,
       };
       const res = command('complete_onboarding', { input });
       this.applyState(res.state);
@@ -472,7 +482,7 @@ export class App {
         autoSync: meta.autoSync,
         joinMode: !meta.connected && isWorkspaceUntouched() ? 'replace' : 'merge',
       },
-      social: { tab: 'friends', chatWith: '', chatDraft: '', chatError: '', loadingChat: false, sending: false, chatNotice: '', statusDraft: '', statusBusy: false, statusError: '', chatCheckedAt: 0 },
+      social: { tab: 'friends', chatWith: '', chatDraft: '', chatError: '', loadingChat: false, sending: false, statusDraft: '', statusBusy: false, statusError: '', chatCheckedAt: 0 },
       cloudStatus: 'offline',
       cloudUnreachable: false,
       cloudMessage: '',
@@ -980,7 +990,8 @@ export class App {
 
   /** Personal study streak in the top bar. Press it to open the streak details. */
   streakChipHtml(): string {
-    const days = Math.max(this.analytics.streak, studyStats(this).streak_days);
+    const synced = Number(loadSocialCache()?.me.streak_days) || 0;
+    const days = Math.max(this.analytics.streak, studyStats(this).streak_days, synced);
     return `<button type="button" class="topbar-streak" data-action="open-streak" aria-label="Study streak: ${plural(days, 'day')}. Open streak details" title="Study streak — open details">${icon('flame')}<strong>${days}</strong><span>${days === 1 ? 'day' : 'days'}</span></button>`;
   }
 
@@ -2003,8 +2014,14 @@ export class App {
       if (this.ui.social.chatWith !== withId) return;
       const same = messages.length === this.socialMessages.length && messages.every((m, i) => m.id === this.socialMessages[i]?.id && m.body === this.socialMessages[i]?.body);
       if (same) return;
+      // Do not swap the message list under the student's cursor. Keep the old list until
+      // the next poll after they stop typing, then show everything that arrived.
+      if (this.ui.route === 'social' && this.ui.social.tab === 'messages' && this.isTyping()) {
+        void refreshSocial(this);
+        return;
+      }
       this.socialMessages = messages;
-      if (this.ui.route === 'social' && this.ui.social.tab === 'messages' && !this.isTyping()) this.render();
+      this.render();
       void refreshSocial(this);
     } catch {
       /* stay quiet while polling: the chat still shows the last messages */

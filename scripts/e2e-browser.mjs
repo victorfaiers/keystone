@@ -35,15 +35,22 @@ function exactText(text) {
 
 async function onboard(page, name) {
   // The app opens with the log in screen. "Try it without an account" opens a blank home
-  // desk straight away, with no account and no setup wizard. The first screen renders after
-  // the WASM engine starts, so wait for the gate. Then rename the desk in Settings.
+  // desk straight away. Most checks need the normal starter content, so open Settings and
+  // run the profile wizard, which seeds the default subjects, cards, notes and tasks.
   await page.waitForSelector('[data-action="auth-gate-skip"]');
   await page.click('[data-action="auth-gate-skip"]');
   await page.waitForSelector('.home-view');
   await page.click('.topbar-avatar');
-  await page.waitForSelector('form[data-form="profile-name"] input[name="name"]');
-  await page.fill('form[data-form="profile-name"] input[name="name"]', name);
-  await page.click('form[data-form="profile-name"] button[type="submit"]');
+  await page.waitForSelector('[data-action="edit-subjects"]');
+  await page.click('[data-action="edit-subjects"]');
+  await page.waitForSelector('#ob-name');
+  await page.fill('#ob-name', name);
+  for (let i = 0; i < 2; i += 1) {
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForSelector('.ob-actions button[type="submit"]');
+  }
+  await page.click('.ob-actions button[type="submit"]');
+  await page.waitForSelector('.home-view');
   await page.waitForFunction((n) => {
     try {
       return JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').profile?.name === n;
@@ -51,8 +58,6 @@ async function onboard(page, name) {
       return false;
     }
   }, name);
-  await page.click('[data-action="close-modal"]');
-  await page.waitForSelector('.home-view');
 }
 
 async function addTask(page, title) {
@@ -127,9 +132,18 @@ async function main() {
     await page.waitForSelector('.home-view');
     const blank = await page.evaluate(() => {
       const st = JSON.parse(localStorage.getItem('keystone.state.v1') || '{}');
-      return { tasks: (st.tasks || []).filter((t) => !t.deleted && t.listKind !== 'brain' && !t.id?.startsWith('starter')).length, name: st.profile?.name };
+      return {
+        tasks: (st.tasks || []).filter((t) => !t.deleted).length,
+        notes: (st.notes || []).filter((n) => !n.deleted).length,
+        cards: (st.cards || []).filter((c) => !c.deleted).length,
+        name: st.profile?.name,
+      };
     });
-    check('Try it without an account jumps straight into a blank home page', blank.tasks === 0 && Boolean(blank.name), JSON.stringify(blank));
+    check('Try it without an account jumps straight into a blank home page', blank.tasks === 0 && blank.notes === 0 && blank.cards === 0 && Boolean(blank.name), JSON.stringify(blank));
+    // A returning guest who presses Get started still sees the create-account form.
+    await page.goto(`${APP_URL}?auth=register`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#auth-name');
+    check('Get started opens create account after trying without an account', Boolean(await page.$('.auth-gate')));
     await page.evaluate(() => localStorage.clear());
     await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-action="auth-gate-skip"]');
@@ -993,7 +1007,7 @@ async function main() {
       labels: Array.from(document.querySelectorAll('.nav-item')).map((el) => (el.querySelector('span:not(.nav-badge)')?.textContent || '').trim()),
       groups: Array.from(document.querySelectorAll('.nav-group-label')).map((el) => el.textContent.trim()),
     }));
-    check('main navigation groups the plan and learn routes under two headings', JSON.stringify(nav.groups) === JSON.stringify(['Plan', 'Learn']) && JSON.stringify(nav.labels) === JSON.stringify(['Home', 'Tasks', 'Calendar', 'Study', 'Subjects', 'Videos', 'Model answers', 'Practice', 'Vault', 'Tutor', 'Coach']), `${nav.groups.join(' / ')}: ${nav.labels.join(', ')}`);
+    check('main navigation groups the plan, learn and connect routes under three headings', JSON.stringify(nav.groups) === JSON.stringify(['Plan', 'Learn', 'Connect']) && JSON.stringify(nav.labels) === JSON.stringify(['Home', 'Tasks', 'Calendar', 'Study', 'Subjects', 'Videos', 'Model answers', 'Practice', 'Vault', 'Tutor', 'Coach', 'Social']), `${nav.groups.join(' / ')}: ${nav.labels.join(', ')}`);
 
     // ---- Vault: subject rail, new note, live Markdown blocks, source toggle ----
     await page.click('.nav-item[data-route="notes"]');

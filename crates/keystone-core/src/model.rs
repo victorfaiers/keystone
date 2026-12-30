@@ -141,6 +141,9 @@ pub struct Profile {
     /// English Literature set texts the student is studying.
     #[serde(default)]
     pub set_texts: Vec<String>,
+    /// True for a blank desk ("Try it without an account"): no starter tasks, cards or notes.
+    #[serde(default)]
+    pub blank: bool,
     pub created_at: u64,
     pub rev: Rev,
     #[serde(default)]
@@ -175,6 +178,9 @@ pub struct OnboardingInput {
     pub exam_boards: BTreeMap<String, String>,
     #[serde(default)]
     pub set_texts: Vec<String>,
+    /// Skip the starter tasks, decks, cards and notes so the home page starts blank.
+    #[serde(default)]
+    pub blank: bool,
 }
 
 impl Profile {
@@ -899,12 +905,14 @@ impl Workspace {
             daily_goal: Some(daily_goal),
             exam_boards,
             set_texts,
+            blank: input.blank,
         })
     }
 
     /// Create or edit the study profile. New subjects get starter decks, cards and unit-map notes.
     pub fn complete_onboarding(&mut self, input: &OnboardingInput, now_ms: u64) -> Result<Profile, String> {
         let clean = self.clean_onboarding(input)?;
+        let blank = clean.blank;
         let rev = self.tick(now_ms);
         let created_at = self.profile.as_ref().map(|p| p.created_at).unwrap_or(now_ms);
         let previous = self.profile.clone();
@@ -931,12 +939,15 @@ impl Workspace {
             daily_goal: clean.daily_goal.unwrap_or(20),
             exam_boards,
             set_texts,
+            blank,
             created_at,
             rev,
             deleted: false,
         };
         self.profile = Some(profile.clone());
-        self.ensure_subject_material(now_ms);
+        if !blank {
+            self.ensure_subject_material(now_ms);
+        }
         Ok(profile)
     }
 
@@ -967,6 +978,10 @@ impl Workspace {
 
     /// Top up starter decks with any built-in cards and material added in newer versions.
     pub fn refresh_study_material(&mut self, now_ms: u64) {
+        // A blank desk stays blank: starter tasks, cards and notes only come from onboarding.
+        if self.profile.as_ref().map(|p| p.blank).unwrap_or(false) {
+            return;
+        }
         self.ensure_subject_material(now_ms);
     }
 
@@ -2005,6 +2020,7 @@ mod tests {
             daily_goal: Some(20),
             exam_boards: BTreeMap::new(),
             set_texts: Vec::new(),
+            blank: false,
         }
     }
 
@@ -2027,6 +2043,22 @@ mod tests {
         ws.complete_onboarding(&demo_input(), 2_000_000).unwrap();
         assert_eq!(ws.cards.len(), cards_before);
         assert_eq!(ws.decks.len(), 7);
+    }
+
+    #[test]
+    fn blank_onboarding_leaves_an_empty_desk() {
+        let mut ws = Workspace::new("test-device", 1_000_000);
+        let input = OnboardingInput { blank: true, ..demo_input() };
+        let profile = ws.complete_onboarding(&input, 1_000_000).unwrap();
+        assert!(profile.blank);
+        assert!(!profile.subject_ids().is_empty());
+        assert!(ws.tasks.is_empty() && ws.notes.is_empty() && ws.decks.is_empty() && ws.cards.is_empty());
+        // Later starter top-ups keep a blank desk empty until the student adds work.
+        ws.refresh_study_material(2_000_000);
+        assert!(ws.tasks.is_empty() && ws.notes.is_empty() && ws.decks.is_empty() && ws.cards.is_empty());
+        // Normal onboarding on the same desk seeds starter material as usual.
+        ws.complete_onboarding(&demo_input(), 3_000_000).unwrap();
+        assert!(!ws.tasks.is_empty());
     }
 
     #[test]

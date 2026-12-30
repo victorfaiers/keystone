@@ -281,7 +281,6 @@ function chatPane(app: App, friend: SocialPerson): string {
     </header>
     <div class="chat-overflow" id="social-chat-messages" aria-live="polite">
       ${s.chatError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(s.chatError)}</span></div>` : ''}
-      ${s.chatNotice ? `<div class="ai-test-result is-ok">${icon('circle-check')} <span>${esc(s.chatNotice)}</span></div>` : ''}
       ${messages.length ? bubbles : empty}
     </div>
     <form class="chat-form" data-form="social-message">
@@ -380,10 +379,10 @@ function statusTab(app: App, cache: SocialPayload | null): string {
 
 // ----------------------------- streaks tab -----------------------------
 
-function friendStreakRow(f: SocialPerson, myStudiedToday: boolean): string {
+function friendStreakRow(f: SocialPerson, myStudiedToday: boolean, mySharing: boolean): string {
   const days = Number(f.friend_streak_days) || 0;
   const best = Number(f.friend_streak_best) || 0;
-  const hidden = f.sharing === false || f.week_minutes === null || f.week_minutes === undefined;
+  const hidden = !mySharing || f.sharing === false || f.week_minutes === null || f.week_minutes === undefined;
   let hint: string;
   if (hidden) hint = 'Friend streak hidden — one of you has study sharing turned off.';
   else if (!myStudiedToday && !f.friend_studied_today) hint = 'Neither of you has studied today yet. Study 1 minute to start a streak.';
@@ -413,6 +412,7 @@ function streaksTab(app: App, cache: SocialPayload | null): string {
   const todayMin = Math.max(stats.today_minutes, Number(cache?.me.today_minutes) || 0);
   const weekMin = Math.max(stats.week_minutes, focusMinutesThisWeek(app), Number(cache?.me.study_minutes) || 0);
   const iStudiedToday = Boolean(cache?.me.studied_today) || todayMin > 0;
+  const mySharing = cache?.me.share_study_time !== false;
   const friends = [...(cache?.friends || [])].sort((a, b) => (Number(b.friend_streak_days) || 0) - (Number(a.friend_streak_days) || 0));
   return `<div class="streak-grid">
       <section class="social-card streak-me-card">
@@ -439,7 +439,7 @@ function streaksTab(app: App, cache: SocialPayload | null): string {
         <h3>${icon('users')} Friend streaks <span class="count-pill">${friends.length}</span></h3>
         <p class="field-help"><span>A friend streak counts the days in a row when you and a friend both log focus time. Keep yours alive by studying at least 1 minute today.</span></p>
         ${friends.length
-          ? `<div class="friend-streak-list">${friends.map((f) => friendStreakRow(f, iStudiedToday)).join('')}</div>`
+          ? `<div class="friend-streak-list">${friends.map((f) => friendStreakRow(f, iStudiedToday, mySharing)).join('')}</div>`
           : `<div class="friends-empty is-small"><span class="friends-empty-icon">${icon('users')}</span><h3>No friend streaks yet</h3><p>Add a friend and study on the same day to start a friend streak together.</p><button type="button" class="btn btn-primary btn-sm" data-action="social-tab" data-tab="friends">${icon('user-plus')} Go to Friends</button></div>`}
       </section>
     </div>`;

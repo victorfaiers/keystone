@@ -1307,6 +1307,8 @@ abstract class KeystoneListFactory(protected val context: Context) : RemoteViews
         return views
     }
 
+    override fun getLoadingView(): RemoteViews? = null
+
     override fun getViewTypeCount(): Int = 3
 
     override fun getItemId(position: Int): Long = position.toLong()

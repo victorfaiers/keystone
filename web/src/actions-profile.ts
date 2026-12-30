@@ -126,31 +126,18 @@ function openNotifyTarget(app: App, route: string): void {
 /** Show one Social tab (and optionally open a chat). Closes any open dialog. */
 function openSocialTab(app: App, tab: 'friends' | 'messages' | 'status' | 'streaks', chatWith = ''): void {
   const s = app.ui.social;
-  if (tab !== 'messages' || s.tab !== 'messages') {
+  const sameChat = tab === 'messages' && Boolean(chatWith) && s.chatWith === chatWith;
+  if (!sameChat) {
+    if (s.sending) s.sending = false;
     s.chatWith = '';
     app.socialMessages = [];
     s.chatDraft = '';
     s.chatError = '';
-    s.chatNotice = '';
     s.chatCheckedAt = 0;
   }
   s.tab = tab;
-  if (chatWith) {
-    s.chatWith = chatWith;
-    s.chatDraft = '';
-    s.chatError = '';
-    s.chatNotice = '';
-    app.socialMessages = [];
-    s.chatCheckedAt = 0;
-  } else if (tab === 'messages') {
-    s.chatWith = '';
-    app.socialMessages = [];
-    s.chatError = '';
-    s.chatNotice = '';
-    s.chatDraft = '';
-  }
-  const online = app.ui.account && localProfile(app).social_enabled ? refreshSocial(app) : Promise.resolve();
-  void online;
+  if (tab === 'messages' && chatWith) s.chatWith = chatWith;
+  if (app.ui.account && localProfile(app).social_enabled) void refreshSocial(app);
   if (app.ui.modal || app.ui.route !== 'social') {
     app.ui.modal = null;
     if (app.ui.route !== 'social') app.go('social');
@@ -586,7 +573,6 @@ export async function handleProfileForm(app: App, form: HTMLFormElement): Promis
     if (!to) return true;
     if (!raw) {
       s.chatError = 'Type a message first.';
-      s.chatNotice = '';
       app.render();
       return true;
     }
@@ -605,20 +591,21 @@ export async function handleProfileForm(app: App, form: HTMLFormElement): Promis
     s.sending = true;
     s.chatDraft = raw;
     s.chatError = '';
-    s.chatNotice = '';
     app.render();
     try {
       const sent = await sendSocialMessage(to, raw);
-      if (s.chatWith !== to) return true;
-      if (!app.socialMessages.some((m) => m.id === sent.id)) app.socialMessages = [...app.socialMessages, sent];
+      if (s.chatWith === to) {
+        if (!app.socialMessages.some((m) => m.id === sent.id)) app.socialMessages = [...app.socialMessages, sent];
+        s.chatDraft = '';
+        s.chatCheckedAt = Date.now();
+        void refreshSocial(app);
+      }
       s.sending = false;
-      s.chatDraft = '';
-      s.chatCheckedAt = Date.now();
+      s.chatError = '';
       app.render();
-      void refreshSocial(app);
     } catch (error) {
       s.sending = false;
-      s.chatError = msg(error);
+      if (s.chatWith === to) s.chatError = msg(error);
       app.render();
     }
     return true;

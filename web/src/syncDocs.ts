@@ -2,7 +2,7 @@
 //
 // Calendars, the revision plan, preferences and exam-practice data live in the Rust
 // workspace as `doc` records. Each record carries a hybrid logical clock revision, so
-// server sync, peer sync and handoff files merge them with the same newest-wins rules
+// server sync and handoff files merge them with the same newest-wins rules
 // as cards and notes. LocalStorage stays as an offline mirror and as the migration
 // source for data saved by older versions.
 //
