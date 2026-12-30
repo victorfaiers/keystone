@@ -45,6 +45,46 @@ async function readJson(res: Response): Promise<Record<string, unknown>> {
   }
 }
 
+/** Read a reply that may be JSON or an HTML/text error page from a proxy. */
+async function readJsonText(res: Response): Promise<{ data: Record<string, unknown>; text: string }> {
+  let text = '';
+  try {
+    text = await res.text();
+  } catch {
+    text = '';
+  }
+  let data: Record<string, unknown> = {};
+  if (text.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
+    } catch {
+      /* not JSON: keep the raw text for a short error hint */
+    }
+  }
+  return { data, text };
+}
+
+/** A failure with a message that is safe to show to the student. */
+class DownloadProblem extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DownloadProblem';
+  }
+}
+
+/** A transfer problem that is worth retrying (resume with a Range request). */
+class TransferRetry extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TransferRetry';
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function errorName(error: unknown): string {
   if (error && typeof error === 'object' && 'name' in error) return String((error as { name?: unknown }).name || '');
   return '';
@@ -359,17 +399,166 @@ function updateProgressDom(percent: number, label: string): void {
   if (text) text.textContent = label;
 }
 
-/** Client-side messages for failures that never reached the server. The server sends full messages itself. */
-function friendlyDownloadError(code: string, serverMessage: string, status: number): string {
+/** Messages for failures that never reached the download routine (or came back without JSON). */
+function friendlyDownloadError(code: string, serverMessage: string, status: number, rawText = ''): string {
   if (serverMessage) return serverMessage;
   if (code === 'missing_ytdlp') return 'The downloader is not set up yet. Use “Set up downloader” above, then try again.';
   if (code === 'invalid_url') return 'That link is not a YouTube video link. Paste a link like https://www.youtube.com/watch?v=…';
   if (code === 'playlist') return 'That is a playlist link. Open the playlist on YouTube and paste the link of the one video you want.';
   if (code === 'busy') return 'The downloader is already saving two videos. Wait for one to finish, then try again.';
-  if (code === 'timeout') return 'The video took too long to download (over 5 minutes). Try a shorter video or check the server connection.';
+  if (code === 'timeout') return 'The video took too long to download (over 8 minutes). Try a shorter video or try again later.';
   if (code === 'unavailable') return 'YouTube did not allow this video to be downloaded (it may be private, age-restricted or region-locked). Try another video.';
-  if (status === 413) return 'That video is larger than 500 MB, which is too big to save in the app. Try a shorter video.';
-  return 'The video could not be downloaded. Try again in a moment.';
+  if (code === 'bot_check') return 'YouTube asked the server to prove it is not a robot. Some videos are blocked this way, and cloud servers are asked more often. Try another video or try again later.';
+  if (code === 'rate_limited') return 'YouTube is limiting downloads from this server right now. Wait a few minutes, then try again.';
+  if (code === 'format_unavailable') return 'YouTube did not offer a downloadable MP4 for this video. Try another video, or ask the server owner to install ffmpeg.';
+  if (code === 'blocked') return 'YouTube refused this download (HTTP 403). The video may be restricted, or YouTube may be blocking the server. Try another video or try again later.';
+  if (code === 'network') return 'The Keystone server could not reach YouTube. Check the server\'s internet connection, then try again.';
+  if (code === 'too_large' || status === 413) return 'That video is larger than 500 MB, which is too big to save in the app. Try a shorter video.';
+  if (status === 401) return 'Sign in to Keystone again, then try the download.';
+  if (status === 403) return 'The Keystone server refused the download request. Sign in again, or check that this server allows video downloads.';
+  if (status === 404) return 'The video downloader is not available on this server. Update Keystone, then try again.';
+  if (status === 429) return 'The downloader is busy right now. Wait for the other video to finish, then try again.';
+  if (status === 502 || status === 503 || status === 504) {
+    return 'The Keystone server did not answer in time. It may be busy, restarting, or unable to reach YouTube. Try again in a moment.';
+  }
+  const snippet = rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100);
+  return `The video could not be downloaded${snippet ? ` (server reply: ${snippet})` : ''}. YouTube may have blocked this video, or the server connection dropped. Try another video or try again later.`;
+}
+
+/**
+ * Stream the finished MP4 from the server into memory. If the connection drops,
+ * retry and ask for only the missing bytes (HTTP Range), so long videos resume
+ * instead of starting again.
+ */
+async function fetchVideoBlob(app: App, path: string, sizeHint: number): Promise<Blob> {
+  const v = app.ui.videos;
+  const maxAttempts = 5;
+  let chunks: BlobPart[] = [];
+  let received = 0;
+  let total = sizeHint > 0 ? sizeHint : 0;
+  let lastDetail = '';
+  const paint = () => {
+    const pct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : -1;
+    v.progress = pct;
+    updateProgressDom(
+      pct < 0 ? -1 : pct,
+      pct < 0
+        ? `Transferring ${(received / 1048576).toFixed(1)} MB…`
+        : `Transferring ${pct}% · ${(received / 1048576).toFixed(1)} of ${(total / 1048576).toFixed(1)} MB`,
+    );
+  };
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      const headers: Record<string, string> = {};
+      if (received > 0) headers.Range = `bytes=${received}-`;
+      const res = await videoFetch(path, { method: 'GET', headers }, 0);
+      if (!res.ok) {
+        const { data, text } = await readJsonText(res);
+        const code = typeof data.error === 'string' ? data.error : '';
+        const message = typeof data.message === 'string' && data.message ? data.message : friendlyDownloadError(code, '', res.status, text);
+        if (res.status >= 500 || res.status === 408 || res.status === 429) throw new TransferRetry(message);
+        throw new DownloadProblem(message);
+      }
+      // The server ignored Range and sent the whole file from the start.
+      if (received > 0 && res.status !== 206) {
+        chunks = [];
+        received = 0;
+      }
+      const contentRange = res.headers.get('content-range') || '';
+      const cr = /bytes\s+(\d+)-(\d+)\/(\d+|\*)/i.exec(contentRange);
+      const len = Number(res.headers.get('content-length') || 0) || 0;
+      if (cr) {
+        const start = Number(cr[1]);
+        const end = Number(cr[2]);
+        if (start !== received) {
+          chunks = [];
+          received = 0;
+          if (start !== 0) throw new TransferRetry('The server sent an unexpected byte range.');
+        }
+        total = cr[3] !== '*' ? Number(cr[3]) : end + 1;
+      } else if (len > 0) {
+        total = received + len;
+      } else if (total <= 0) {
+        total = sizeHint;
+      }
+      if (!res.body) {
+        const blob = await res.blob();
+        if (blob.size === 0) throw new TransferRetry('The video file arrived empty.');
+        v.progress = 100;
+        return blob;
+      }
+      const reader = res.body.getReader();
+      let lastPaint = 0;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value as unknown as BlobPart);
+          received += value.byteLength;
+          const now = Date.now();
+          if (now - lastPaint > 120) {
+            lastPaint = now;
+            paint();
+          }
+        }
+      }
+      if (received === 0) throw new TransferRetry('The video file arrived empty.');
+      if (total > 0 && received < total) {
+        throw new TransferRetry(`The transfer stopped early after ${(received / 1048576).toFixed(1)} MB.`);
+      }
+      paint();
+      return new Blob(chunks, { type: 'video/mp4' });
+    } catch (error) {
+      if (error instanceof DownloadProblem) throw error;
+      if (error instanceof TransferRetry) lastDetail = error.message;
+      else if (error instanceof Error && error.message && !/fetch|network|load failed|abort/i.test(error.message)) lastDetail = error.message;
+      if (attempt >= maxAttempts - 1) break;
+      updateProgressDom(
+        total > 0 && received > 0 ? Math.round((received / total) * 100) : -1,
+        received > 0 ? 'Connection dropped. Resuming the transfer…' : 'Connection dropped. Trying again…',
+      );
+      await sleep(700 * (attempt + 1));
+    }
+  }
+  throw new DownloadProblem(
+    lastDetail
+      ? `The video reached the server, but the transfer to this device stopped (${lastDetail}). Try again on a stable connection.`
+      : 'The video reached the server, but the transfer to this device stopped. Try again on a stable connection.',
+  );
+}
+
+/** Poll a background download job until it finishes or fails. */
+async function waitForVideoJob(app: App, jobId: string): Promise<Record<string, unknown>> {
+  const deadline = Date.now() + 10 * 60 * 1000;
+  let lastMessage = 'YouTube is sending the video to the server…';
+  for (;;) {
+    if (Date.now() > deadline) {
+      throw new DownloadProblem('The download took too long (over 10 minutes). Try a shorter video or try again later.');
+    }
+    await sleep(1500);
+    const res = await videoFetch(`/api/video/job/${encodeURIComponent(jobId)}`, { method: 'GET' }, 20000);
+    const { data, text } = await readJsonText(res);
+    if (!res.ok) {
+      const code = typeof data.error === 'string' ? data.error : '';
+      const message = typeof data.message === 'string' && data.message ? data.message : friendlyDownloadError(code, '', res.status, text);
+      throw new DownloadProblem(message);
+    }
+    const status = typeof data.status === 'string' ? data.status : '';
+    const message = typeof data.message === 'string' && data.message ? data.message : lastMessage;
+    if (message !== lastMessage) {
+      lastMessage = message;
+      updateProgressDom(-1, message);
+    }
+    if (status === 'done') {
+      const result = data.result && typeof data.result === 'object' && !Array.isArray(data.result) ? (data.result as Record<string, unknown>) : null;
+      if (!result) throw new DownloadProblem('The server finished the download but sent no video details. Try again.');
+      return result;
+    }
+    if (status === 'error') {
+      const code = typeof data.error === 'string' ? data.error : '';
+      throw new DownloadProblem(friendlyDownloadError(code, typeof data.message === 'string' ? data.message : '', 502, text));
+    }
+  }
 }
 
 export interface VideoDownloadRequest {
@@ -398,20 +587,50 @@ export async function downloadVideo(app: App, req: VideoDownloadRequest): Promis
   v.libraryMessage = '';
   app.render();
   try {
-    const res = await videoFetch('/api/video/download', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ url, quality: req.quality || '720' }),
-    }, 0);
-    const data = await readJson(res);
-    if (!res.ok || data.ok === false) {
-      const code = typeof data.error === 'string' ? data.error : '';
-      v.message = friendlyDownloadError(code, typeof data.message === 'string' ? data.message : '', res.status);
-      v.ok = false;
-      v.downloading = '';
-      v.progress = 0;
-      app.render();
-      return;
+    const payload = JSON.stringify({ url, quality: req.quality || '720' });
+    let data: Record<string, unknown> = {};
+    let start: Response;
+    try {
+      // Start a background job so long downloads do not hit a request timeout.
+      start = await videoFetch('/api/video/download/job', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: payload,
+      }, 30000);
+    } catch (error) {
+      if (errorName(error) === 'AbortError') {
+        throw new DownloadProblem('The Keystone server did not answer. Check your connection, then try again.');
+      }
+      throw error;
+    }
+    const parsed = await readJsonText(start);
+    if (start.status === 404) {
+      // Older server without the job endpoint: fall back to the single request.
+      const res = await videoFetch('/api/video/download', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: payload,
+      }, 600000);
+      const full = await readJsonText(res);
+      if (!res.ok || full.data.ok === false) {
+        const code = typeof full.data.error === 'string' ? full.data.error : '';
+        throw new DownloadProblem(friendlyDownloadError(code, typeof full.data.message === 'string' ? full.data.message : '', res.status, full.text));
+      }
+      data = full.data;
+    } else {
+      if (!start.ok || parsed.data.ok === false) {
+        const code = typeof parsed.data.error === 'string' ? parsed.data.error : '';
+        throw new DownloadProblem(friendlyDownloadError(code, typeof parsed.data.message === 'string' ? parsed.data.message : '', start.status, parsed.text));
+      }
+      const jobId = typeof parsed.data.job === 'string' ? parsed.data.job : '';
+      if (jobId) {
+        v.progress = -1;
+        updateProgressDom(-1, typeof parsed.data.message === 'string' && parsed.data.message ? parsed.data.message : 'YouTube is sending the video to the server…');
+        data = await waitForVideoJob(app, jobId);
+      } else {
+        const result = parsed.data.result;
+        data = result && typeof result === 'object' && !Array.isArray(result) ? (result as Record<string, unknown>) : parsed.data;
+      }
     }
     const id = typeof data.id === 'string' ? data.id : '';
     const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : (req.title || 'YouTube video');
@@ -421,59 +640,10 @@ export async function downloadVideo(app: App, req: VideoDownloadRequest): Promis
     const captionsUrl = typeof data.captionsUrl === 'string' && data.captionsUrl ? data.captionsUrl : '';
     v.downloadTitle = title;
     v.progress = -1;
-    updateProgressDom(-1, 'YouTube is sending the video to the server…');
-    if (app.ui.route === 'videos') app.render();
-
     updateProgressDom(-1, 'Transferring the video to this device…');
-    const fileRes = await videoFetch(fileUrl, { method: 'GET' }, 0);
-    if (!fileRes.ok) {
-      const failure = await readJson(fileRes);
-      v.message = failure.message ? String(failure.message) : 'The video downloaded on the server but could not be sent to this device. Try again.';
-      v.ok = false;
-      v.downloading = '';
-      v.progress = 0;
-      app.render();
-      return;
-    }
-    const total = Number(fileRes.headers.get('content-length') || 0) || sizeHint;
-    let blob: Blob;
-    if (fileRes.body) {
-      const reader = fileRes.body.getReader();
-      const chunks: BlobPart[] = [];
-      let received = 0;
-      let lastPaint = 0;
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (value) {
-          chunks.push(value as unknown as BlobPart);
-          received += value.byteLength;
-          const now = Date.now();
-          if (now - lastPaint > 120) {
-            lastPaint = now;
-            const pct = total > 0 ? Math.round((received / total) * 100) : -1;
-            v.progress = pct;
-            updateProgressDom(
-              pct < 0 ? -1 : pct,
-              pct < 0
-                ? `Transferring ${(received / 1048576).toFixed(1)} MB…`
-                : `Transferring ${pct}% · ${(received / 1048576).toFixed(1)} of ${(total / 1048576).toFixed(1)} MB`,
-            );
-          }
-        }
-      }
-      blob = new Blob(chunks, { type: 'video/mp4' });
-    } else {
-      blob = await fileRes.blob();
-    }
-    if (blob.size === 0) {
-      v.message = 'The video file arrived empty. Try downloading it again.';
-      v.ok = false;
-      v.downloading = '';
-      v.progress = 0;
-      app.render();
-      return;
-    }
+    if (app.ui.route === 'videos') app.render();
+    const blob = await fetchVideoBlob(app, fileUrl, sizeHint);
+    if (blob.size === 0) throw new DownloadProblem('The video file arrived empty. Try downloading it again.');
 
     let captions: string | null = null;
     if (hasCaptions && captionsUrl) {
@@ -530,9 +700,11 @@ export async function downloadVideo(app: App, req: VideoDownloadRequest): Promis
     await openSavedVideo(app, savedMeta.id);
   } catch (error) {
     const aborted = errorName(error) === 'AbortError';
-    v.message = aborted
-      ? 'The download took too long and stopped. Try a shorter video or try again.'
-      : 'The download failed. Check your connection to the Keystone server and try again.';
+    v.message = error instanceof DownloadProblem
+      ? error.message
+      : aborted
+        ? 'The download took too long and stopped. Try a shorter video or try again.'
+        : 'The download did not finish. YouTube may have blocked this video, or the connection to the Keystone server dropped. Try another video or try again later.';
     v.ok = false;
     v.downloading = '';
     v.progress = 0;

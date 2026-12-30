@@ -1,0 +1,42 @@
+/* School timetable setup card: recommended badge, hide control and .ics help. */
+.cal-setup-recommended {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: rgba(15, 118, 110, 0.12);
+  color: #0f766e;
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+.cal-setup-hide { margin-left: auto; }
+.cal-setup-help {
+  margin-top: 9px;
+  border: 1px solid var(--line, #d9dee6);
+  border-radius: 12px;
+  background: var(--card, #fff);
+  padding: 7px 10px;
+  max-width: 72ch;
+}
+.cal-setup-help summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink, #17202a);
+  list-style-position: inside;
+}
+.cal-setup-help summary:focus-visible { outline: 2px solid var(--cobalt, #2743e3); outline-offset: 2px; border-radius: 6px; }
+.cal-setup-help[open] summary { margin-bottom: 5px; }
+.cal-setup-steps { margin: 4px 0 6px; padding-left: 18px; display: grid; gap: 5px; font-size: 12px; line-height: 1.45; color: var(--ink-soft, #4b5563); }
+.cal-setup-steps ul { margin: 4px 0 0; padding-left: 16px; display: grid; gap: 3px; }
+.cal-setup-steps code { font-size: 11px; padding: 1px 4px; border-radius: 5px; background: var(--card-2, #f1f3f7); }
+.cal-setup-steps strong { color: var(--ink, #17202a); }
+.cal-setup-help-note { margin: 0; font-size: 11.5px; line-height: 1.4; color: var(--muted, #5b6675); }
+.tt-setup-pref .cal-setup-help { margin-top: 8px; }
+@media (max-width: 640px) {
+  .cal-setup-hide { margin-left: 0; }
+}

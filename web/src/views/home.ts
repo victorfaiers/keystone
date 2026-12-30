@@ -8,7 +8,7 @@ import { formatFocusMinutes } from './friends';
 function subjectMeta(profile: { maths_tier: string; science_tier: string; science_route: string }, subject: { id: string; qualification: string }): string {
   if (subject.id === 'mathematics') return `Maths · ${profile.maths_tier === 'higher' ? 'Higher' : 'Foundation'}`;
   if (['combined-science', 'biology', 'chemistry', 'physics'].includes(subject.id)) {
-    const route = profile.science_route === 'triple' ? 'Triple' : subject.id === 'combined-science' ? 'Combined' : 'Triple';
+    const route = profile.science_route === 'triple' ? 'Triple' : 'Combined';
     return `${route} · ${profile.science_tier === 'higher' ? 'Higher' : 'Foundation'}`;
   }
   return subject.qualification === 'Cambridge National' ? 'Cambridge National' : 'GCSE';

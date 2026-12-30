@@ -337,10 +337,11 @@ async function main() {
 
     // ---- RAG tracker ----
     await gotoRoute(page, 'rag', '.rag-view');
+    // Combined Science students see the three separate science sheets with Triple-only rows removed.
     const ragExpected = [
-      { label: 'Chemistry', rows: 99, topics: 10, papers: 2 },
-      { label: 'Biology', rows: 96, topics: 10, papers: 2 },
-      { label: 'Physics', rows: 106, topics: 8, papers: 2 },
+      { label: 'Chemistry', rows: 79, topics: 10, papers: 2 },
+      { label: 'Biology', rows: 82, topics: 10, papers: 2 },
+      { label: 'Physics', rows: 95, topics: 8, papers: 2 },
       { label: 'Maths', rows: 41, topics: 6, papers: 1 },
       { label: 'English Language', rows: 14, topics: 2, papers: 2 },
       { label: 'English Literature', rows: 41, topics: 7, papers: 2 },
@@ -369,7 +370,7 @@ async function main() {
     });
     const totalRows = ragActual.reduce((n, s) => n + s.rows, 0);
     const totalTopics = ragActual.reduce((n, s) => n + s.topics, 0);
-    check('RAG sheets hold 397 subtopics across 43 topics in 6 subjects', ragMismatches.length === 0 && totalRows === 397 && totalTopics === 43, ragMismatches.length ? ragMismatches.join('; ') : `${totalRows} rows, ${totalTopics} topics`);
+    check('RAG sheets hold 352 combined-science subtopics across 43 topics in 6 subjects', ragMismatches.length === 0 && totalRows === 352 && totalTopics === 43, ragMismatches.length ? ragMismatches.join('; ') : `${totalRows} rows, ${totalTopics} topics`);
 
     const sciencePapers = ragActual.filter((s) => ['Chemistry', 'Biology', 'Physics'].includes(s.label));
     check('science RAG sheets place Paper 1 and Paper 2 in one subject tab', sciencePapers.length === 3 && sciencePapers.every((s) => JSON.stringify(s.papers) === JSON.stringify(['Paper 1', 'Paper 2'])), sciencePapers.map((s) => `${s.label}: ${s.papers.join(' + ')}`).join('; '));
@@ -384,7 +385,7 @@ async function main() {
         headings: Array.from(p2?.querySelectorAll('.rag-topic-titlewrap strong') || []).map((el) => el.textContent.trim()),
       };
     });
-    check('Chemistry Paper 2 RAG sheet lists its topics with practice-question counts', /11 subtopics · 2 practice questions/.test(chemPractice.organic) && /11 subtopics · 1 practice question\b/.test(chemPractice.resources) && chemPractice.headings.includes('Organic Chemistry'), `${chemPractice.organic}; ${chemPractice.resources}`);
+    check('Chemistry Paper 2 RAG sheet lists its topics with practice-question counts', /5 subtopics · 2 practice questions/.test(chemPractice.organic) && /8 subtopics · 1 practice question\b/.test(chemPractice.resources) && chemPractice.headings.includes('Organic Chemistry'), `${chemPractice.organic}; ${chemPractice.resources}`);
 
     // Rate two Maths Number subtopics: one Green, one Red.
     await clickLabelled(page, '.rag-subject', 'Maths');
@@ -905,19 +906,19 @@ async function main() {
     await page.click('.nav-item[data-route="notes"]');
     await page.waitForSelector('.vault-view');
     const rail = await page.$$eval('.vault-subject', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
-    check('vault rail filters by All notes and each subject', rail.length === 5 && /^All notes\s*\d+$/.test(rail[0] || '') && rail.some((t) => /^Combined Science\s*\d+$/.test(t)), rail.join(' | '));
-    await page.locator('.vault-subject', { hasText: 'Combined Science' }).click();
+    check('vault rail filters by All notes and each subject', rail.length === 7 && /^All notes\s*\d+$/.test(rail[0] || '') && rail.some((t) => /^Biology\s*\d+$/.test(t)) && rail.some((t) => /^Chemistry\s*\d+$/.test(t)), rail.join(' | '));
+    await page.locator('.vault-subject', { hasText: 'Biology' }).click();
     await page.waitForTimeout(180);
     const scoped = await page.evaluate(() => ({
       active: document.querySelector('.vault-subject.is-active')?.textContent.replace(/\s+/g, ' ').trim() || '',
       titles: Array.from(document.querySelectorAll('#note-list-items .note-item-title')).map((el) => el.textContent.trim()),
     }));
-    check('choosing a vault subject shows only that subject notes', /^Combined Science/.test(scoped.active) && scoped.titles.length === 1 && /unit map/.test(scoped.titles[0] || ''), `${scoped.active}; ${scoped.titles.join(', ')}`);
+    check('choosing a vault subject shows only that subject notes', /^Biology/.test(scoped.active) && scoped.titles.length === 1 && /unit map/.test(scoped.titles[0] || ''), `${scoped.active}; ${scoped.titles.join(', ')}`);
 
     await page.click('.vault-head [data-action="new-note"]');
     await page.waitForSelector('#note-title-input');
     const newMeta = await page.evaluate(() => ({ folder: document.getElementById('note-folder-input')?.value, tags: document.getElementById('note-tags-input')?.value }));
-    check('New note starts in the chosen subject folder with its tag', newMeta.folder === 'combined-science' && newMeta.tags === 'combined-science', JSON.stringify(newMeta));
+    check('New note starts in the chosen subject folder with its tag', newMeta.folder === 'biology' && newMeta.tags === 'biology', JSON.stringify(newMeta));
     await page.fill('#note-title-input', 'Cells and transport');
     await page.waitForTimeout(120);
     await page.click('.md-block-empty');
@@ -934,7 +935,7 @@ async function main() {
       bloat: /Topics to master|Note insights|Active recall plan/.test(document.querySelector('.vault-view')?.textContent || ''),
       hidden: JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').notes.find((n) => !n.deleted && n.title === 'Cells and transport') || null,
     }));
-    check('live Markdown editor renders formatted blocks after editing', live.heading === 'Diffusion' && live.strong === 'high' && live.checkbox === 1 && live.editing === 0 && !live.bloat && Boolean(live.hidden?.body.includes('## Diffusion')) && (live.hidden?.tags || []).includes('combined-science'), `${live.heading}; strong=${live.strong}; checkboxes=${live.checkbox}`);
+    check('live Markdown editor renders formatted blocks after editing', live.heading === 'Diffusion' && live.strong === 'high' && live.checkbox === 1 && live.editing === 0 && !live.bloat && Boolean(live.hidden?.body.includes('## Diffusion')) && (live.hidden?.tags || []).includes('biology'), `${live.heading}; strong=${live.strong}; checkboxes=${live.checkbox}`);
     const afterFirst = await page.evaluate(() => ({
       indexed: Array.from(document.querySelectorAll('#note-live .md-block')).every((el) => el.hasAttribute('data-index')),
       addBlock: Boolean(document.querySelector('#note-live .md-add-block')),
@@ -971,17 +972,19 @@ async function main() {
     // ---- Subject workspace ----
     await page.click('.nav-item[data-route="subjects"]');
     await page.waitForSelector('.subjects-view');
-    await page.click('[data-action="open-subject-page"][data-id="combined-science"]');
+    await page.click('[data-action="open-subject-page"][data-id="biology"]');
     await page.waitForSelector('.subject-page');
     await page.waitForTimeout(180);
     const tabs = await page.$$eval('.sp-tabs .seg-tab', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
-    check('subject page has RAG, Organisers, Flashcards, Exam practice and Notes tabs', JSON.stringify(tabs) === JSON.stringify(['RAG301', 'Organisers31', 'Flashcards29', 'Exam practice107', 'Notes2']), tabs.join(' | '));
+    check('subject page has RAG, Organisers, Flashcards, Exam practice and Notes tabs for one science', tabs.length === 5 && tabs[0] === 'RAG82' && tabs[1] === 'Organisers11' && /^Flashcards\d+$/.test(tabs[2] || '') && Number((tabs[2] || '').replace('Flashcards', '')) > 0 && tabs[3] === 'Exam practice35' && tabs[4] === 'Notes2', tabs.join(' | '));
     const ragView = await page.evaluate(() => ({
       sheets: Array.from(document.querySelectorAll('.sp-sheet-title')).map((el) => el.textContent.trim()),
       rows: document.querySelectorAll('.sp-rag .rag-row').length,
       openTopics: document.querySelectorAll('.sp-rag .rag-topic.is-open').length,
+      title: document.querySelector('.sp-title h1')?.textContent.trim() || '',
+      text: Array.from(document.querySelectorAll('.sp-rag .rag-row .rag-row-title')).map((el) => el.textContent).join(' '),
     }));
-    check('Combined Science RAG stacks Chemistry, Biology and Physics with 301 rows', JSON.stringify(ragView.sheets) === JSON.stringify(['Chemistry', 'Biology', 'Physics']) && ragView.rows === 301 && ragView.openTopics >= 3, JSON.stringify(ragView));
+    check('Biology RAG shows the combined curriculum with 82 rows and no Triple-only rows', ragView.title === 'Biology' && ragView.sheets.length === 0 && ragView.rows === 82 && ragView.openTopics >= 1 && !/brain is studied/i.test(ragView.text), JSON.stringify({ ...ragView, text: ragView.text.length }));
     const firstRow = page.locator('.sp-rag .rag-row').first();
     const firstRowId = await firstRow.getAttribute('data-rag-row');
     await firstRow.locator('.rag-btn-red').click();
@@ -990,7 +993,7 @@ async function main() {
       chips: Array.from(document.querySelectorAll('.sp-rag-counts .chip')).map((el) => el.textContent.replace(/\s+/g, ' ').trim()),
       marks: (JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').rag_marks || []).filter((m) => !m.deleted).map((m) => `${m.subject_id}:${m.subtopic_id}:${m.status}`),
     }));
-    check('subject RAG rating updates counts for the right science sheet', (firstRowId || '').startsWith('chemistry:') && rated.chips[0] === '1 Red' && rated.marks.includes(`${firstRowId}:red`), `${firstRowId}; ${rated.chips.join(' ')}; marks ${rated.marks.join(',')}`);
+    check('subject RAG rating updates counts for the right science sheet', (firstRowId || '').startsWith('biology:') && rated.chips[0] === '1 Red' && rated.marks.includes(`${firstRowId}:red`), `${firstRowId}; ${rated.chips.join(' ')}; marks ${rated.marks.join(',')}`);
 
     await page.click('.sp-tabs [data-tab="organisers"]');
     await page.waitForTimeout(160);
@@ -998,21 +1001,26 @@ async function main() {
     await page.click('.sp-tabs [data-tab="papers"]');
     await page.waitForTimeout(220);
     const prac = await page.evaluate(() => ({
-      subjects: Array.from(document.querySelectorAll('.sp-paper-subjects .seg-tab')).map((el) => el.textContent.trim()),
+      subjects: Array.from(document.querySelectorAll('.sp-paper-subjects .seg-tab')).length,
       cards: document.querySelectorAll('.sp-body .pq-card').length,
-      active: document.querySelector('.sp-paper-subjects .seg-tab.is-active')?.textContent.trim(),
+      paperTabs: Array.from(document.querySelectorAll('.sp-body .pq-paper-tabs .seg-tab')).map((el) => el.textContent.trim()),
+      schemeCard: Boolean(document.querySelector('.pq-scheme-card')),
+      text: document.querySelector('.sp-body')?.textContent || '',
     }));
-    await page.click('.sp-paper-subjects [data-id="biology"]');
+    await page.locator('.sp-body .pq-paper-tabs .seg-tab').filter({ hasText: exactText('Paper 2') }).click();
     await page.waitForTimeout(200);
     const bioCards = await page.$$eval('.sp-body .pq-card', (els) => els.length);
-    check('subject Organisers and Exam practice tabs show the science sets', koCount === 31 && JSON.stringify(prac.subjects) === JSON.stringify(['Chemistry', 'Biology', 'Physics']) && prac.active === 'Chemistry' && prac.cards === 25 && bioCards === 25, `${koCount} organisers; ${prac.active} ${prac.cards} cards; Biology ${bioCards}`);
+    check('subject Organisers and Exam practice tabs show the science sets once, with no auto-detect blurb', koCount === 11 && prac.subjects === 0 && JSON.stringify(prac.paperTabs) === JSON.stringify(['Paper 1', 'Paper 2']) && prac.cards === 25 && bioCards === 8 && !prac.schemeCard && !/detected automatically|Marking matches the local/i.test(prac.text), `${koCount} organisers; ${prac.cards} Paper 1 cards; Paper 2 ${bioCards}; tabs ${prac.paperTabs.join(' + ')}`);
     await page.click('.sp-tabs [data-tab="flashcards"]');
     await page.waitForTimeout(160);
     const fc = await page.evaluate(() => ({
-      cards: document.querySelectorAll('.sp-card-list .lib-row').length,
+      cards: document.querySelectorAll('.sp-cg .lib-row').length,
       due: document.querySelector('.sp-cards-stats .chip-soft b')?.textContent.trim(),
+      papers: document.querySelectorAll('.sp-cg-paper').length,
+      subs: document.querySelectorAll('.sp-cg-sub').length,
+      tests: document.querySelectorAll('.sp-cg-test').length,
     }));
-    check('subject Flashcards tab lists the subject deck', fc.cards === 29 && fc.due === '29', JSON.stringify(fc));
+    check('subject Flashcards tab groups the subject cards by paper and topic with Test buttons', fc.cards > 0 && fc.due === String(fc.cards) && fc.papers >= 1 && fc.subs >= 1 && fc.tests >= 1, JSON.stringify(fc));
     await page.click('.sp-tabs [data-tab="notes"]');
     await page.waitForTimeout(240);
     const notesTab = await page.evaluate(() => ({
@@ -1030,7 +1038,7 @@ async function main() {
     await page.click('.tasks-head [data-action="open-task-modal"]');
     await page.waitForSelector('.modal form[data-form="task-editor"]');
     await page.fill('#task-title', 'Revise cell transport');
-    await page.selectOption('#task-subject', 'combined-science');
+    await page.selectOption('#task-subject', 'chemistry');
     await page.waitForTimeout(140);
     const subVal = await page.$eval('#task-subtopic option:nth-of-type(2)', (o) => o.value);
     const subLabel = await page.$eval('#task-subtopic option:nth-of-type(2)', (o) => o.textContent.replace(/\s*·\s*(Red|Amber|Green)$/, '').trim());
@@ -1045,7 +1053,7 @@ async function main() {
     });
     await page.waitForTimeout(200);
     const savedTask = await page.evaluate(() => JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').tasks.find((t) => !t.deleted && t.title === 'Revise cell transport'));
-    check('Task editor saves a revision task linked to its subject and subtopic', savedTask?.subject_id === 'combined-science' && savedTask?.subtopic_id === subVal && Boolean(savedTask?.topic_id) && Boolean(savedTask?.paper_id) && savedTask?.list_id === 'study-plan', `${savedTask?.list_id} | ${savedTask?.subtopic_id} | ${savedTask?.topic_id} | ${savedTask?.paper_id}`);
+    check('Task editor saves a revision task linked to its subject and subtopic', savedTask?.subject_id === 'chemistry' && savedTask?.subtopic_id === subVal && Boolean(savedTask?.topic_id) && Boolean(savedTask?.paper_id) && savedTask?.list_id === 'study-plan', `${savedTask?.list_id} | ${savedTask?.subtopic_id} | ${savedTask?.topic_id} | ${savedTask?.paper_id}`);
 
     await page.click('.nav-item[data-route="study"]');
     await page.waitForSelector('.study-hub');
@@ -1062,7 +1070,7 @@ async function main() {
       rowFocus: document.querySelector('.sp-rag .rag-row.is-focus')?.getAttribute('data-rag-row') || '',
       pomo: JSON.parse(localStorage.getItem('keystone.pomodoro.v1') || '{}')?.target || null,
     }));
-    check('starting a revision task opens the subtopic page with the timer running', focus.subject === 'Combined Science' && focus.heading === subLabel && /Atomic Structure/.test(focus.crumb || '') && focus.timerChip && /^\d{2}:\d{2}$/.test(focus.timerText) && focus.rowFocus === `chemistry:${subVal}` && focus.pomo?.subtopicId === subVal && focus.pomo?.taskId === savedTask?.id, `${focus.heading}; row ${focus.rowFocus}; chip ${focus.timerText}; target ${JSON.stringify(focus.pomo)}`);
+    check('starting a revision task opens the subtopic page with the timer running', focus.subject === 'Chemistry' && focus.heading === subLabel && /Atomic Structure/.test(focus.crumb || '') && focus.timerChip && /^\d{2}:\d{2}$/.test(focus.timerText) && focus.rowFocus === `chemistry:${subVal}` && focus.pomo?.subtopicId === subVal && focus.pomo?.taskId === savedTask?.id, `${focus.heading}; row ${focus.rowFocus}; chip ${focus.timerText}; target ${JSON.stringify(focus.pomo)}`);
 
     await page.click('.sp-focus [data-action="subject-write-note"]');
     await page.waitForSelector('.subject-page .sp-body-notes');
@@ -1074,7 +1082,7 @@ async function main() {
       tags: document.getElementById('note-tags-input')?.value || '',
       body: document.getElementById('note-body-input')?.value || Array.from(document.querySelectorAll('#note-live .md-block')).map((el) => el.textContent).join('\n'),
     }));
-    check('Write note from the focus panel opens a note for that subtopic', /^Notes/.test(focusNote.tab || '') && focusNote.title === subLabel && focusNote.folder === 'combined-science' && /atomic-structure/.test(focusNote.tags || '') && focusNote.body.includes('Topic: Atomic Structure'), `${focusNote.title.slice(0, 44)}; folder ${focusNote.folder}`);
+    check('Write note from the focus panel opens a note for that subtopic', /^Notes/.test(focusNote.tab || '') && focusNote.title === subLabel && focusNote.folder === 'chemistry' && /atomic-structure/.test(focusNote.tags || '') && focusNote.body.includes('Topic: Atomic Structure'), `${focusNote.title.slice(0, 44)}; folder ${focusNote.folder}`);
 
     await page.click('.sp-focus [data-action="subject-new-card"]');
     await page.waitForSelector('.modal form[data-form="card-editor"]');
@@ -1094,14 +1102,18 @@ async function main() {
       }
     });
     await page.waitForTimeout(280);
-    const afterCard = await page.evaluate(() => ({
-      modal: Boolean(document.querySelector('.modal')),
-      tab: document.querySelector('.sp-tabs .seg-tab.is-active')?.textContent.replace(/\s+/g, ' ').trim() || '',
-      count: document.querySelectorAll('.sp-card-list .lib-row').length,
-      firstFront: document.querySelector('.sp-card-list .lib-front')?.textContent.trim() || '',
-      tags: JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').cards.find((c) => !c.deleted && c.front === 'What is an ionic bond?')?.tags || [],
-    }));
-    check('Add flashcard prefills the subtopic context and saves into the subject deck', /Use chemical symbols/.test(draftCard.context) && /compounds/.test(draftCard.tags) && draftCard.front === '' && !afterCard.modal && /^Flashcards/.test(afterCard.tab) && afterCard.count === 30 && afterCard.firstFront === 'What is an ionic bond?' && afterCard.tags.includes('combined-science'), `${draftCard.context.slice(0, 48)}; tab ${afterCard.tab}; ${afterCard.count} cards; tags ${afterCard.tags.join(',')}`);
+    const afterCard = await page.evaluate(() => {
+      const sub = Array.from(document.querySelectorAll('.sp-cg-sub')).find((el) => el.querySelector('.lib-front')?.textContent.trim() === 'What is an ionic bond?');
+      return {
+        modal: Boolean(document.querySelector('.modal')),
+        tab: document.querySelector('.sp-tabs .seg-tab.is-active')?.textContent.replace(/\s+/g, ' ').trim() || '',
+        count: document.querySelectorAll('.sp-cg .lib-row').length,
+        papers: document.querySelectorAll('.sp-cg-paper').length,
+        placed: sub?.querySelector('h4')?.textContent.trim() || '',
+        tags: JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').cards.find((c) => !c.deleted && c.front === 'What is an ionic bond?')?.tags || [],
+      };
+    });
+    check('Add flashcard prefills the subtopic context and saves under that subtopic', /Use chemical symbols/.test(draftCard.context) && /compounds/.test(draftCard.tags) && draftCard.front === '' && !afterCard.modal && /^Flashcards/.test(afterCard.tab) && afterCard.count > 0 && afterCard.papers >= 1 && afterCard.placed === subLabel && afterCard.tags.includes('chemistry') && afterCard.tags.some((t) => t.startsWith('ks:')), `${draftCard.context.slice(0, 48)}; tab ${afterCard.tab}; ${afterCard.count} cards; placed ${afterCard.placed.slice(0, 30)}; tags ${afterCard.tags.join(',')}`);
 
     await page.click('.nav-item[data-route="study"]');
     await page.waitForSelector('.study-hub');
@@ -1110,7 +1122,7 @@ async function main() {
       text: document.querySelector('.pomo-target')?.textContent.replace(/\s+/g, ' ').trim() || '',
       toggle: document.getElementById('pomo-toggle')?.textContent.replace(/\s+/g, ' ').trim() || '',
     }));
-    check('Study hub keeps the running task as the timer target', /Revise cell transport/.test(target.text) && /Combined Science/.test(target.text) && /Pause/.test(target.toggle), target.text.slice(0, 90));
+    check('Study hub keeps the running task as the timer target', /Revise cell transport/.test(target.text) && /Chemistry/.test(target.text) && /Pause/.test(target.toggle), target.text.slice(0, 90));
     await context.close();
   }
 

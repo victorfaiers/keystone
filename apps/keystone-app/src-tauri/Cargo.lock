@@ -2162,7 +2162,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-app"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "axum",
  "keystone-core",
@@ -2178,7 +2178,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-core"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -2189,7 +2189,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-server"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "axum",
  "chrono",

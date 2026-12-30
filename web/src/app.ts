@@ -6,6 +6,7 @@ import {
 import { clearPendingRestore, loadPendingRestore } from './backup';
 import { invalidateDocs, setDocListener } from './syncDocs';
 import { emptyAnalytics, activeDecks, activeNotes, examSprint, subjectIds, subjectInfo, taskBuckets } from './derive';
+import { cardMatchesSubject } from './cardTopics';
 import { mountIcons } from './icons';
 import type {
   AccountPayload, AccountState, Analytics, Card, ChatMsg, MergeSummary, Note, NoteLinks, Profile, Route, ServerInfo, Subject,
@@ -128,7 +129,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.40';
+  version = '0.1.41';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -581,7 +582,7 @@ export class App {
       ? [
           profile.english_lit ? 'english-literature' : 'english-language',
           'mathematics',
-          ...(profile.science_route === 'triple' ? ['biology', 'chemistry', 'physics'] : ['combined-science']),
+          'biology', 'chemistry', 'physics',
           ...profile.options,
         ]
       : [];
@@ -1795,13 +1796,20 @@ export class App {
   startStudy(opts: { deckId?: string; subjectId?: string; limit: number; modeLabel: string; excludeSubjectIds?: string[] }): void {
     if (this.ui.p2p.active) this.stopP2P();
     try {
+      const profile = this.ws.profile;
+      // Combined Science cards live in the combined-science deck, but the app shows Biology,
+      // Chemistry and Physics as separate subjects. Pull the due queue and filter it here.
+      const mappedScience = Boolean(profile && profile.science_route === 'combined' && opts.subjectId && ['biology', 'chemistry', 'physics'].includes(opts.subjectId));
       const res = command<{ queue: Card[] }>('study_queue', {
         deck_id: opts.deckId ?? null,
-        subject_id: opts.subjectId ?? null,
-        limit: opts.limit,
+        subject_id: mappedScience ? null : opts.subjectId ?? null,
+        limit: mappedScience ? 200 : opts.limit,
       });
       const excluded = new Set(opts.excludeSubjectIds || []);
-      const queue = excluded.size > 0 ? res.data.queue.filter((c) => !c.subject_id || !excluded.has(c.subject_id)) : res.data.queue;
+      let queue = res.data.queue;
+      if (mappedScience && profile && opts.subjectId) queue = queue.filter((c) => cardMatchesSubject(c, opts.subjectId || '', profile));
+      if (excluded.size > 0) queue = queue.filter((c) => !c.subject_id || !excluded.has(c.subject_id));
+      queue = queue.slice(0, opts.limit);
       if (queue.length === 0) {
         this.toast('Nothing is due in that queue right now. Try another deck or come back later.', 'info');
         return;
@@ -1828,6 +1836,35 @@ export class App {
     } catch (error) {
       this.toast(errorMessage(error), 'error');
     }
+  }
+
+  /** Start a study session from a chosen set of cards (for example one topic), due or not. */
+  startCardSession(opts: { cards: Card[]; modeLabel: string; subjectId?: string }): void {
+    if (this.ui.p2p.active) this.stopP2P();
+    const queue = opts.cards.filter((c) => !c.deleted && !c.suspended).slice(0, 80);
+    if (queue.length === 0) {
+      this.toast('There are no cards in that group yet.', 'info');
+      return;
+    }
+    this.ui.study = {
+      queue,
+      index: 0,
+      revealed: false,
+      choicePick: null,
+      logIds: [],
+      modeLabel: opts.modeLabel,
+      deckId: undefined,
+      subjectId: opts.subjectId,
+      startedAt: Date.now(),
+      ratings: [],
+      done: false,
+      previews: [],
+      ai: null,
+    };
+    this.loadStudyPreviews();
+    this.ui.modal = null;
+    this.ui.paletteQuery = '';
+    this.render();
   }
 
   startSmartMix(): void {

@@ -10,6 +10,8 @@ import {
   type RevisionBlock, type RevisionConfig, type RevisionOverride, type SchoolCalendar, type SchoolEvent, type UserEvent, type WeekPlan,
 } from '../revision';
 import { modalHeader } from './sync';
+import { isSetupDismissed, timetableSetupHelpHtml } from '../timetableSetup';
+import '../styles/ux-timetable.css';
 
 const DAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const DAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -343,18 +345,22 @@ export function renderTimetable(app: App): string {
   // ----- school calendar status / import card -----
   let calendarCard = '';
   if (!calendar) {
-    calendarCard = `<div class="cal-setup panel">
-      <span class="cal-setup-icon">${icon('upload')}</span>
-      <div class="cal-setup-copy">
-        <p class="eyebrow">School timetable</p>
-        <h2>Add your school timetable <span class="cal-setup-optional">optional</span></h2>
-        <p>Import your school <code>.ics</code> file to show lessons beside your blocks. You can plan without it.</p>
-        <div class="cal-setup-actions">
-          <button type="button" class="btn btn-primary btn-sm" data-action="tt-pick-calendar">${icon('upload')} Choose .ics file</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-action="open-timetable-settings">${icon('settings')} Timetable settings</button>
+    if (!isSetupDismissed()) {
+      calendarCard = `<div class="cal-setup panel" data-tt-setup-card>
+        <span class="cal-setup-icon">${icon('upload')}</span>
+        <div class="cal-setup-copy">
+          <p class="eyebrow">School timetable <span class="cal-setup-recommended">Recommended</span></p>
+          <h2>Add your school timetable <span class="cal-setup-optional">optional</span></h2>
+          <p>Import your school <code>.ics</code> file to show lessons beside your blocks. You can plan without it.</p>
+          <div class="cal-setup-actions">
+            <button type="button" class="btn btn-primary btn-sm" data-action="tt-pick-calendar">${icon('upload')} Choose .ics file</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="open-timetable-settings">${icon('settings')} Timetable settings</button>
+            <button type="button" class="btn btn-ghost btn-sm cal-setup-hide" data-action="tt-hide-setup" aria-label="Hide school timetable setup card" title="Hide this card">${icon('x')} Hide</button>
+          </div>
+          ${timetableSetupHelpHtml()}
         </div>
-      </div>
-    </div>`;
+      </div>`;
+    }
   } else if (!calendar.enabled) {
     calendarCard = `<div class="cal-setup panel">
       <span class="cal-setup-icon">${icon('calendar')}</span>

@@ -9,6 +9,7 @@ import {
 import { buildFullBackup, clearPendingRestore, parseBackup, restoreDeviceExtras, savePendingRestore } from './backup';
 import { cardsToCsv, csvToTsv, hasUnquotedTab } from './csv';
 import { activeCards, activeDecks, activeNotes, subjectIds, subjectInfo } from './derive';
+import { cardMatchesSubject, cardsForSubject, decodePlacement, displayedCardSubject, isPlacementTag, placementTags, subjectTag } from './cardTopics';
 import { choiceQuestion } from './choiceCards';
 import { handleCustomAction, handleCustomChange, handleCustomForm } from './actions-admin';
 import { handleAvatarFile, handleProfileAction, handleProfileChange, handleProfileForm, handleProfileInput } from './actions-profile';
@@ -358,7 +359,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         if (!card) break;
         app.ui.cardDraft = {
           id: card.id, deck_id: card.deck_id, card_type: card.card_type, front: card.front, back: card.back,
-          explanation: card.explanation, tags: card.tags.join(', '),
+          explanation: card.explanation, tags: card.tags.filter((t) => !isPlacementTag(t) && !t.startsWith('subject-')).join(', '),
         };
         app.ui.modal = 'card';
         app.render();
@@ -1182,11 +1183,29 @@ function openNewCard(app: App, deckId: string | null): void {
     app.render();
     return;
   }
-  const chosen = (deckId && decks.find((d) => d.id === deckId))
-    || (app.ui.recallSubject !== 'all' && decks.find((d) => d.subject_id === app.ui.recallSubject))
-    || decks[0];
+  const wantedSubject = app.ui.recallSubject !== 'all' ? app.ui.recallSubject : '';
+  const isScience = ['biology', 'chemistry', 'physics'].includes(wantedSubject);
+  let chosen: Deck | undefined = (deckId && decks.find((d) => d.id === deckId))
+    || (wantedSubject ? decks.find((d) => d.subject_id === wantedSubject) : undefined)
+    || (isScience && app.ws.profile?.science_route === 'combined' ? decks.find((d) => d.subject_id === 'combined-science') : undefined);
+  if (!chosen && wantedSubject) {
+    // Option subjects without a deck yet get their own deck instead of falling into an unrelated one.
+    try {
+      const subject = subjectInfo(app.catalog, wantedSubject);
+      const res = command<{ deck: Deck }>('upsert_deck', {
+        input: { title: `${subject.name} · Cards`, subject_id: wantedSubject, description: '' },
+      });
+      app.applyState(res.state);
+      chosen = res.data.deck;
+      app.scheduleCloudSync();
+    } catch {
+      // Fall back to the first deck below if the deck could not be created.
+    }
+  }
+  chosen = chosen || activeDecks(app.ws)[0];
+  if (!chosen) return;
   app.ui.cardDraft = {
-    deck_id: chosen.id, card_type: 'basic', front: '', back: '', explanation: '', tags: '',
+    deck_id: chosen.id, card_type: 'basic', front: '', back: '', explanation: '', tags: '', placement: '',
   };
   app.ui.modal = 'card';
   app.focusAfter = '#card-front';
@@ -1224,23 +1243,31 @@ async function deleteCard(app: App, id: string): Promise<void> {
   app.render();
 }
 
-function exportTsv(app: App): void {
+function cardsInExportView(app: App): { subjectId: string | null; cards: Card[] } {
   const subjectId = app.ui.recallSubject !== 'all' ? app.ui.recallSubject : null;
-  const cards = activeCards(app.ws).filter((c) => !subjectId || c.subject_id === subjectId);
+  const profile = app.ws.profile;
+  if (subjectId) return { subjectId, cards: cardsForSubject(app.ws, subjectId) };
+  const ids = subjectIds(profile);
+  const cards = activeCards(app.ws).filter((c) => ids.some((id) => cardMatchesSubject(c, id, profile)));
+  return { subjectId: null, cards };
+}
+
+function exportTsv(app: App): void {
+  const { subjectId, cards } = cardsInExportView(app);
   if (cards.length === 0) {
     app.toast('There are no cards to export in this view.', 'info');
     return;
   }
-  const res = command<{ tsv: string }>('export_anki_tsv', { deck_id: null, subject_id: subjectId });
-  downloadFile(`keystone-cards-${subjectId || 'all'}-${todayKey()}.tsv`, res.data.tsv, 'text/tab-separated-values');
+  const clean = (value: string) => String(value || '').replace(/\t/g, ' ').replace(/\r?\n/g, '<br>');
+  const rows = cards.map((c) => [clean(c.front), clean(c.back || c.explanation), clean(c.tags.join(' '))].join('\t'));
+  const tsv = ['#separator:tab', '#html:false', 'Front\tBack\tTags', ...rows].join('\n');
+  downloadFile(`keystone-cards-${subjectId || 'all'}-${todayKey()}.tsv`, tsv, 'text/tab-separated-values');
   app.toast(`Exported ${plural(cards.length, 'card')} as Anki-friendly TSV.`, 'success');
 }
 
 function exportCsv(app: App): void {
-  const subjectId = app.ui.recallSubject !== 'all' ? app.ui.recallSubject : null;
-  const cards = activeCards(app.ws)
-    .filter((c) => !subjectId || c.subject_id === subjectId)
-    .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
+  const { subjectId, cards } = cardsInExportView(app);
+  cards.sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
   if (cards.length === 0) {
     app.toast('There are no cards to export in this view.', 'info');
     return;
@@ -1257,7 +1284,24 @@ async function submitCardEditor(app: App, form: HTMLFormElement): Promise<void> 
   const front = field(form, '[name="front"]').trim();
   const back = field(form, '[name="back"]').trim();
   const explanation = field(form, '[name="explanation"]').trim();
-  const tags = parseTags(field(form, '[name="tags"]'));
+  const rawTags = parseTags(field(form, '[name="tags"]'));
+  const placementRaw = field(form, '[name="placement"]');
+  const existingCard = d.id ? activeCards(app.ws).find((c) => c.id === d.id) : null;
+  const tags = rawTags.filter((t) => !isPlacementTag(t) && !t.startsWith('subject-'));
+  if (placementRaw) {
+    tags.push(...placementTags(decodePlacement(placementRaw)));
+  } else if (existingCard && d.placement === undefined) {
+    // Editing without changing placement keeps the card where it was.
+    tags.push(...existingCard.tags.filter((t) => isPlacementTag(t) || t.startsWith('subject-')));
+  }
+  const selectedDeck = activeDecks(app.ws).find((deck) => deck.id === deckId);
+  if (!placementRaw && selectedDeck?.subject_id === 'combined-science' && app.ws.profile?.science_route === 'combined' && !tags.some((t) => t.startsWith('subject-'))) {
+    // A card added to the shared Combined Science deck still belongs to the science the student is viewing.
+    const recallScience = ['biology', 'chemistry', 'physics'].includes(app.ui.recallSubject) ? app.ui.recallSubject : '';
+    const existingScience = existingCard ? displayedCardSubject(existingCard, app.ws.profile) : '';
+    const science = recallScience || (['biology', 'chemistry', 'physics'].includes(existingScience) ? existingScience : '');
+    if (science) tags.push(subjectTag(science));
+  }
   if (!deckId) {
     showFormError('card-form-error', 'Choose a deck for this card.');
     return;
@@ -1364,10 +1408,16 @@ export function openAiCards(app: App, seed?: Partial<AiCardsDraft>): void {
     ? app.ui.recallSubject
     : tutorSubject || ids[0];
   const subjectId = seed?.subjectId || preferred;
-  const deck = decks.find((d) => d.id === seed?.deckId) || decks.find((d) => d.subject_id === subjectId) || decks[0];
+  const isScience = ['biology', 'chemistry', 'physics'].includes(subjectId);
+  const deck = decks.find((d) => d.id === seed?.deckId)
+    || decks.find((d) => d.subject_id === subjectId)
+    || (isScience && profile.science_route === 'combined' ? decks.find((d) => d.subject_id === 'combined-science') : undefined);
   app.ui.aiCards = {
     subjectId,
     deckId: deck?.id || '',
+    paperId: '',
+    topicId: '',
+    subtopicId: '',
     topic: '',
     notes: '',
     count: 8,
@@ -1405,6 +1455,13 @@ async function submitAiCards(app: App, form: HTMLFormElement): Promise<void> {
   if (!d) return;
   d.subjectId = field(form, '[name="subject_id"]');
   d.deckId = field(form, '[name="deck_id"]');
+  const placementSelect = form.querySelector('[name="placement"]') as HTMLSelectElement | null;
+  if (placementSelect) {
+    const placement = decodePlacement(placementSelect.value);
+    d.paperId = placement.paperId || '';
+    d.topicId = placement.topicId || '';
+    d.subtopicId = placement.subtopicId || '';
+  }
   d.topic = field(form, '[name="topic"]').trim();
   d.notes = field(form, '[name="notes"]').trim();
   d.count = Math.max(1, Math.min(12, Number(field(form, '[name="count"]')) || 8));
@@ -1453,23 +1510,59 @@ async function submitAiCards(app: App, form: HTMLFormElement): Promise<void> {
 async function addAiCards(app: App): Promise<void> {
   const d = app.ui.aiCards;
   if (!d || d.cards.length === 0) return;
-  if (!d.deckId || !activeDecks(app.ws).some((deck) => deck.id === d.deckId)) {
+  if (!activeDecks(app.ws).some((deck) => deck.id === d.deckId) && !d.subjectId) {
     d.error = 'Choose the deck that should receive these cards.';
     app.render();
     return;
   }
   const count = d.cards.length;
   const batch = [...d.cards];
+  const placement = placementTags({ paperId: d.paperId, topicId: d.topicId, subtopicId: d.subtopicId });
+  const tagBase = ['ai-generated', subjectTag(d.subjectId), ...placement];
   try {
+    // Keep the deck's subject aligned with the chosen subject, so cards do not show up under the wrong one.
+    const decks = activeDecks(app.ws);
+    let targetDeck: Deck | undefined = decks.find((deck) => deck.id === d.deckId);
+    const isScience = ['biology', 'chemistry', 'physics'].includes(d.subjectId);
+    const combinedDeck = isScience && app.ws.profile?.science_route === 'combined'
+      ? decks.find((deck) => deck.subject_id === 'combined-science')
+      : undefined;
+    if (!targetDeck) {
+      // No matching deck yet (for example an option subject): create one for the chosen subject.
+      const subject = subjectInfo(app.catalog, d.subjectId);
+      const created = command<{ deck: { id: string } }>('upsert_deck', {
+        input: { title: `${subject.name} · Cards`, subject_id: d.subjectId, description: '' },
+      });
+      app.applyState(created.state);
+      targetDeck = created.data.deck as Deck;
+      d.deckId = targetDeck.id || d.deckId;
+    } else if (targetDeck.subject_id && targetDeck.subject_id !== d.subjectId) {
+      if (combinedDeck && targetDeck.subject_id === 'combined-science') {
+        // Combined Science deck is valid for all three science subjects.
+      } else {
+        const matching = decks.find((deck) => deck.subject_id === d.subjectId) || combinedDeck;
+        if (matching) {
+          targetDeck = matching;
+        } else {
+          const subject = subjectInfo(app.catalog, d.subjectId);
+          const created = command<{ deck: { id: string } }>('upsert_deck', {
+            input: { title: `${subject.name} · Cards`, subject_id: d.subjectId, description: '' },
+          });
+          app.applyState(created.state);
+          targetDeck = created.data.deck as Deck;
+        }
+        d.deckId = targetDeck?.id || d.deckId;
+      }
+    }
     for (const c of batch) {
       const res = command('upsert_card', {
         input: {
-          deck_id: d.deckId,
+          deck_id: targetDeck ? targetDeck.id : d.deckId,
           card_type: c.card_type === 'cloze' ? 'cloze' : 'basic',
           front: c.front,
           back: c.back || '',
           explanation: c.explanation || '',
-          tags: ['ai-generated'],
+          tags: tagBase,
         },
       });
       app.applyState(res.state);
@@ -1593,7 +1686,7 @@ async function explainStudy(app: App): Promise<void> {
   s.ai = { loading: true, text: '', error: '' };
   app.render();
   try {
-    const subject = subjectInfo(app.catalog, card.subject_id);
+    const subject = subjectInfo(app.catalog, displayedCardSubject(card, app.ws.profile));
     const front = card.card_type === 'cloze' ? clozePreview(card.front) : card.front;
     const messages = buildMessages('explain', {
       profile_summary: app.profileSummary(),

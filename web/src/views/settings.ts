@@ -10,6 +10,8 @@ import { modalHeader } from './sync';
 import { feedbackButton } from './feedback';
 import { deviceSummary, installSteps, pwaInfo } from '../pwa';
 import { aiPlanPanel, notificationsPanel, profileIdentityPanel, profileSocialPanel } from './profileSettings';
+import { isSetupDismissed, timetableSetupHelpHtml } from '../timetableSetup';
+import '../styles/ux-timetable.css';
 
 /** One-line summary of the admin update check for the server admin card. */
 function serverAdminSummary(app: App): { text: string; tone: 'ok' | 'info' | 'error' } {
@@ -193,6 +195,19 @@ function timetablePanel(app: App): string {
       </div>
     </div>
     <div class="settings-note">${icon('info')} <span><strong>Where to get the file:</strong> in Google Calendar open Settings → Import &amp; export → Export, or in Outlook use File → Save calendar. Pick your school calendar's <code>.ics</code> file. Timed events become lessons; all-day events are ignored. Lesson names such as “Maths” or “Chemistry” link to your Keystone subjects.</span></div>
+    ${timetableSetupHelpHtml()}
+    <div class="settings-block tt-settings-card tt-setup-pref">
+      <div class="settings-block-head">
+        <h3>${icon('info')} Timetable setup card</h3>
+        <span>${isSetupDismissed() ? 'Hidden' : 'Shown'}</span>
+      </div>
+      <p class="field-help">The “Add your school timetable” card on Calendar is optional. Hide it when you do not want it, or show it again here. You can plan without a school timetable.</p>
+      <div class="tt-settings-actions">
+        ${isSetupDismissed()
+          ? `<button type="button" class="btn btn-secondary btn-sm" data-action="tt-restore-setup">${icon('eye')} Show setup card again</button>`
+          : `<button type="button" class="btn btn-secondary btn-sm" data-action="tt-hide-setup">${icon('eye-off')} Hide setup card</button>`}
+      </div>
+    </div>
     <div class="settings-block cal-export-settings" id="google-calendar-export">
       <div class="settings-block-head"><h3>${icon('download')} Google Calendar · export</h3><span>${cal ? 'Optional' : 'Import a calendar first'}</span></div>
       <p class="field-help">Use this timetable in your home Google account. Download only the school timetable as a clean <code>.ics</code> file. Google Calendar accepts it as it is: open <strong>Settings → Import &amp; export → Import</strong>, choose the file and pick your home calendar.</p>
@@ -393,6 +408,14 @@ function aboutPanel(app: App): string {
         ${shortcuts.map(([keys, desc]) => `<div class="shortcut-row"><span>${esc(desc)}</span><span class="shortcut-keys">${keys.split(' / ').map((k) => `<kbd>${esc(k)}</kbd>`).join('')}</span></div>`).join('')}
       </div>
     </div>`}
+    <div class="settings-block">
+      <div class="settings-block-head"><h3>${icon('shield-check')} Legal</h3><span>Terms and privacy</span></div>
+      <p class="field-help">Read the rules for using Keystone and how your data is handled. These pages open in a new tab.</p>
+      <div class="head-actions" style="width:auto;margin-top:10px">
+        <a class="btn btn-secondary btn-sm" href="/terms.html" target="_blank" rel="noopener">${icon('file-text')} Terms and Conditions ${icon('external-link')}</a>
+        <a class="btn btn-secondary btn-sm" href="/privacy.html" target="_blank" rel="noopener">${icon('shield-check')} Privacy Policy ${icon('external-link')}</a>
+      </div>
+    </div>
     <p class="modal-note">${icon('heart')} <span>Made for students revising for GCSEs. Exam boards are a guide — always check your school's options booklet and the exam board's website. AI answers can be wrong: verify them.</span></p>
   </div>`;
 }

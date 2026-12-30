@@ -1,5 +1,6 @@
 import type { App } from '../app';
 import { choiceQuestion } from '../choiceCards';
+import { displayedCardSubject } from '../cardTopics';
 import { subjectInfo } from '../derive';
 import { renderMusicMini } from './music';
 import { esc, fmtDuration, icon, renderCloze, renderMarkdown, tint } from '../ui';
@@ -52,8 +53,9 @@ export function renderStudyOverlay(app: App): string {
   }
 
   const card = s.queue[s.index];
-  const subj = subjectInfo(catalog, card.subject_id);
-  const tier = ws.profile ? (card.subject_id === 'mathematics' ? ws.profile.maths_tier : ['combined-science', 'biology', 'chemistry', 'physics'].includes(card.subject_id || '') ? ws.profile.science_tier : null) : null;
+  const displaySubjectId = displayedCardSubject(card, ws.profile);
+  const subj = subjectInfo(catalog, displaySubjectId);
+  const tier = ws.profile ? (displaySubjectId === 'mathematics' ? ws.profile.maths_tier : ['biology', 'chemistry', 'physics'].includes(displaySubjectId) ? ws.profile.science_tier : null) : null;
   const total = s.queue.length;
   const progress = Math.round((s.index / total) * 100);
   const isCloze = card.card_type === 'cloze';

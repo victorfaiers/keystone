@@ -13,7 +13,9 @@ import './styles/sheets.css';
 import './styles/mobile.css';
 import './styles/profile.css';
 import './styles/coach.css';
+import './styles/ux-core.css';
 import { App } from './app';
+import { setMusicChangeListener } from './music';
 import { isMobileShell } from './core';
 import { initPwa } from './pwa';
 
@@ -49,6 +51,8 @@ if ('serviceWorker' in navigator && !('__TAURI_INTERNALS__' in window) && window
 }
 
 App.boot(root).then((app) => {
+  // Keep the Study soundtrack panel in sync when the corner Spotify player is moved, collapsed or hidden.
+  setMusicChangeListener(() => app.render());
   // The install prompt arrived late, or the app was just installed: refresh the settings card.
   window.addEventListener('keystone:pwa', () => {
     if (app.ui.modal === 'settings') app.render();

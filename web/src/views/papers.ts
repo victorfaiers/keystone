@@ -1,5 +1,6 @@
 import type { App } from '../app';
 import { subjectIds } from '../derive';
+import { isCourseworkSubject } from '../coursework';
 import { KNOWLEDGE } from '../data/ko';
 import { PAPER_LINKS } from '../data/papers';
 import { PAPER_SUBJECTS } from '../data/paperSubjects';
@@ -10,8 +11,8 @@ import {
   scoreQuestion, summarizeAttempt, type AttemptSummary, type PaperAttempt,
 } from '../examStore';
 import { isEssayQuestion, isMatchingQuestion } from '../marking';
-import { defaultBoardFor, describeScheme, normaliseBoard, schemeForQuestion } from '../examSchemes';
-import { questionsForPaper } from '../paperBank';
+import { defaultBoardFor, normaliseBoard } from '../examSchemes';
+import { questionAllowedForProfile, questionsForPaper } from '../paperBank';
 import { esc, fmtDuration, icon, plural, renderMarkdown, tint } from '../ui';
 
 function visiblePaperSubjects(app: App) {
@@ -21,15 +22,16 @@ function visiblePaperSubjects(app: App) {
     const list = id === 'combined-science' ? ['chemistry', 'biology', 'physics'] : [id];
     for (const item of list) if (!mapped.includes(item)) mapped.push(item);
   }
-  const subjects = PAPER_SUBJECTS.filter((s) => mapped.includes(s.id));
+  const subjects = PAPER_SUBJECTS.filter((s) => mapped.includes(s.id) && !isCourseworkSubject(s.id));
   // Add any subject that has an imported paper even if it is not in the profile list.
   for (const paper of loadCustomPapers()) {
+    if (isCourseworkSubject(paper.subjectId)) continue;
     if (!subjects.some((s) => s.id === paper.subjectId)) {
       const meta = PAPER_SUBJECTS.find((s) => s.id === paper.subjectId);
       if (meta) subjects.push(meta);
     }
   }
-  return subjects.length > 0 ? subjects : PAPER_SUBJECTS;
+  return subjects.length > 0 ? subjects : PAPER_SUBJECTS.filter((s) => !isCourseworkSubject(s.id));
 }
 
 function syncPaperSubject(app: App, wantedId?: string) {
@@ -72,7 +74,7 @@ function tabsForSubject(subjectId: string) {
 
 function poolQuestions(app: App): PaperQuestion[] {
   const p = app.ui.papers;
-  let pool = questionsForPaper(p.subjectId, p.paper);
+  let pool = questionsForPaper(p.subjectId, p.paper).filter((q) => questionAllowedForProfile(q, app.ws.profile));
   if (p.topic !== 'all') pool = pool.filter((q) => q.topic === p.topic);
   if (p.tier !== 'all') pool = pool.filter((q) => !q.tier || q.tier === 'both' || q.tier === p.tier);
   return pool;
@@ -521,7 +523,7 @@ function historyHtml(app: App, subjectId: string): string {
 function listHtml(app: App): string {
   const p = app.ui.papers;
   const subject = PAPER_SUBJECTS.find((s) => s.id === p.subjectId) || PAPER_SUBJECTS[0];
-  const all = questionsForPaper(subject.id, p.paper);
+  const all = questionsForPaper(subject.id, p.paper).filter((q) => questionAllowedForProfile(q, app.ws.profile));
   const topics = Array.from(new Set(all.map((q) => q.topic)));
   const pool = poolQuestions(app);
   const saved = loadActiveAttempt();
@@ -560,12 +562,6 @@ function listHtml(app: App): string {
         <button type="button" class="link-btn small danger" data-action="papers-delete-custom" data-id="${esc(custom.id)}">${icon('trash-2')} Delete</button>
       </div>` : ''}
     </div>
-    ${(() => {
-      const scheme = schemeForQuestion({ subjectId: subject.id, paper: custom ? '' : p.paper }, board);
-      const line = describeScheme(scheme, custom ? '' : p.paper);
-      return `<div class="pq-scheme-card">${icon('badge-check')} <div><strong>${esc(line)}</strong><span>Exam board and mark scheme detected automatically. Marking matches the local mark scheme first and only asks AI for ambiguous wording and essays.</span></div></div>`;
-    })()}
-
     <div class="pq-toolbar">
       <div class="pq-filters">
         <label class="pq-filter"><span>Topic</span>
@@ -635,23 +631,18 @@ function listHtml(app: App): string {
 export function renderPapersEmbedded(app: App, subjectId: string): string {
   const p = app.ui.papers;
   const subject = syncPaperSubject(app, subjectId);
-  const tabs = tabsForSubject(subject.id);
   if (p.attempt && p.attempt.subjectId === subject.id) {
     return `<div class="papers-embedded" style="--subj:${subject.color};--subj-tint:${tint(subject.color, 0.1)}">${attemptHtml(app)}</div>`;
   }
-  return `<div class="papers-embedded" style="--subj:${subject.color};--subj-tint:${tint(subject.color, 0.1)}">
-    <div class="pq-paper-tabs" role="tablist" aria-label="Paper">
-      ${tabs.map((pp) => `<button type="button" class="seg-tab ${p.paper === pp.id ? 'is-active' : ''}" role="tab" aria-selected="${p.paper === pp.id}" data-action="papers-paper" data-paper="${esc(pp.id)}">${esc(pp.label)}</button>`).join('')}
-    </div>
-    ${listHtml(app)}
-  </div>`;
+  // The paper tabs are rendered once inside listHtml; adding another row here duplicated them.
+  return `<div class="papers-embedded" style="--subj:${subject.color};--subj-tint:${tint(subject.color, 0.1)}">${listHtml(app)}</div>`;
 }
 
 export function renderPapers(app: App): string {
   const p = app.ui.papers;
   const subject = syncPaperSubject(app);
   const subjects = visiblePaperSubjects(app);
-  if (!subjects.some((s) => s.id === subject.id)) subjects.push(subject);
+  if (!isCourseworkSubject(subject.id) && !subjects.some((s) => s.id === subject.id)) subjects.push(subject);
   const tabs = subjects.map((s) => {
     const n = PAPER_SUBJECTS.find((x) => x.id === s.id)?.papers.length || 0;
     const active = s.id === subject.id;

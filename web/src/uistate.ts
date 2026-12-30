@@ -64,6 +64,10 @@ export interface P2PUi {
 export interface AiCardsDraft {
   subjectId: string;
   deckId: string;
+  /** RAG placement chosen for the generated cards (empty = Other cards). */
+  paperId: string;
+  topicId: string;
+  subtopicId: string;
   topic: string;
   notes: string;
   count: number;
@@ -126,6 +130,8 @@ export interface CardDraft {
   back: string;
   explanation: string;
   tags: string;
+  /** RAG placement select value (paperId||topicId||subtopicId). Undefined while editing keeps the current placement. */
+  placement?: string;
   /** Optional context line shown in the card modal (for example a subtopic). */
   context?: string;
 }
@@ -479,7 +485,7 @@ export interface UIState {
   studyHub: { picker: 'tasks' | 'subjects'; quickTitle: string; quickSubject: string; quickSubtopic: string };
   subjectPage: {
     id: string | null;
-    tab: 'rag' | 'organisers' | 'flashcards' | 'papers' | 'notes';
+    tab: 'rag' | 'organisers' | 'flashcards' | 'papers' | 'notes' | 'coursework';
     openTopicId: string | null;
     focusTopicId: string | null;
     focusSubtopicId: string | null;

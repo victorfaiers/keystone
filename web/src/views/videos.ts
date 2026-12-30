@@ -2,15 +2,17 @@
 // built-in lite video downloader. One video at a time, MP4, saved to the device.
 
 import type { App } from '../app';
+import { subjectIds } from '../derive';
 import type { RevisionVideo } from '../data/schema';
 import { ALL_VIDEOS, VIDEO_CHANNELS } from '../data/videos';
 import { esc, icon, plural, tint } from '../ui';
 import { loadVideoDownloaderStatus, loadVideoLibrary, savedPlayerSource } from '../videoTools';
 import { sectionTabs } from './sectionTabs';
+import '../styles/ux-videos.css';
 
 const SUBJECT_ORDER = [
-  'history', 'mathematics', 'english-language', 'english-literature', 'biology', 'chemistry', 'physics',
-  'spanish', 'cambridge-national-it', 'religious-studies',
+  'english-language', 'english-literature', 'mathematics', 'combined-science', 'biology', 'chemistry', 'physics',
+  'history', 'geography', 'spanish', 'religious-studies', 'cambridge-national-it',
 ];
 
 const FALLBACK_LABELS: Record<string, string> = {
@@ -40,6 +42,22 @@ function matchesQuery(video: RevisionVideo, query: string): boolean {
   return [video.title, video.channel, video.topic || '', video.note || ''].join(' ').toLowerCase().includes(q);
 }
 
+/** Only subjects in the student's profile (Combined Science shows as its three sciences). */
+function profileVideoSubjects(app: App): string[] {
+  const ids = app.ws.profile ? subjectIds(app.ws.profile) : [];
+  const out: string[] = [];
+  for (const id of ids) {
+    const mapped = id === 'combined-science' ? ['biology', 'chemistry', 'physics'] : [id];
+    for (const one of mapped) if (!out.includes(one)) out.push(one);
+  }
+  return out;
+}
+
+function allowedVideoSubjects(app: App): RevisionVideo[] {
+  const allowed = new Set(profileVideoSubjects(app));
+  return ALL_VIDEOS.filter((v) => allowed.has(v.subjectId));
+}
+
 function downloaderPanel(app: App): string {
   const v = app.ui.videos;
   const st = v.status;
@@ -67,9 +85,10 @@ function downloaderPanel(app: App): string {
       <div>
         <p class="eyebrow">Built-in tool</p>
         <h2>Video downloader <span class="vid-lite">lite</span></h2>
-        <p>Paste one YouTube link and Keystone saves that video in <strong>My videos</strong> on this device, with English captions. Watch it offline inside the app. No playlists, no channels, no clutter.</p>
+        <p>Paste one YouTube link and Keystone tries to save that video in <strong>My videos</strong> on this device, with English captions. Watch it offline inside the app. No playlists, no channels, no clutter.</p>
       </div>
     </div>
+    <p class="vid-legal vid-warning">${icon('circle-alert')} <span><strong>Some videos may not download.</strong> YouTube blocks some videos or asks the server to prove it is not a robot. If one video fails, try another video or try again later.</span></p>
     ${statusHtml}
     <form class="vid-url-form" data-form="video-custom">
       <label class="vid-url-field">
@@ -210,16 +229,17 @@ export function renderVideos(app: App): string {
   if (!state.libraryLoaded) {
     setTimeout(() => void loadVideoLibrary(app), 0);
   }
-  const present = SUBJECT_ORDER.filter((id) => ALL_VIDEOS.some((v) => v.subjectId === id));
+  const mineVideos = allowedVideoSubjects(app);
+  const present = SUBJECT_ORDER.filter((id) => mineVideos.some((v) => v.subjectId === id));
   if (state.subjectId !== 'all' && !present.includes(state.subjectId)) state.subjectId = 'all';
-  const list = ALL_VIDEOS
+  const list = mineVideos
     .filter((v) => state.subjectId === 'all' || v.subjectId === state.subjectId)
     .filter((v) => matchesQuery(v, state.query));
   const grouped = present
     .map((id) => ({ id, label: subjectLabel(app, id), color: subjectColor(app, id), items: list.filter((v) => v.subjectId === id) }))
     .filter((g) => g.items.length > 0);
-  const totalVideos = ALL_VIDEOS.filter((v) => v.kind === 'video').length;
-  const totalPlaylists = ALL_VIDEOS.filter((v) => v.kind === 'playlist').length;
+  const totalVideos = mineVideos.filter((v) => v.kind === 'video').length;
+  const totalPlaylists = mineVideos.filter((v) => v.kind === 'playlist').length;
   const searching = state.query.trim().length > 0;
 
   return `<div class="view videos-view">
@@ -230,7 +250,7 @@ export function renderVideos(app: App): string {
         <p class="view-sub">${plural(totalVideos, 'curated video')} and ${plural(totalPlaylists, 'playlist')} from trusted GCSE channels. Watch on YouTube, or save one video to My videos to revise offline in the app.</p>
       </div>
       <div class="head-actions">
-        <span class="vid-head-chip">${icon('clapperboard')} History first · core subjects · options</span>
+        <span class="vid-head-chip">${icon('clapperboard')} Only the subjects in your profile</span>
       </div>
     </header>
     ${sectionTabs(app, 'videos')}
@@ -243,8 +263,8 @@ export function renderVideos(app: App): string {
         ${state.query ? `<button type="button" class="ko-search-clear" data-action="video-clear-query" aria-label="Clear search">${icon('x')}</button>` : ''}
       </label>
       <div class="ko-subjects" role="tablist" aria-label="Filter videos by subject">
-        <button type="button" class="chip ${state.subjectId === 'all' ? 'is-active' : ''}" data-action="video-subject" data-id="all" aria-pressed="${state.subjectId === 'all'}">All <b>${ALL_VIDEOS.length}</b></button>
-        ${present.map((id) => `<button type="button" class="chip ${state.subjectId === id ? 'is-active' : ''}" data-action="video-subject" data-id="${id}" aria-pressed="${state.subjectId === id}">${esc(subjectLabel(app, id))} <b>${ALL_VIDEOS.filter((v) => v.subjectId === id).length}</b></button>`).join('')}
+        <button type="button" class="chip ${state.subjectId === 'all' ? 'is-active' : ''}" data-action="video-subject" data-id="all" aria-pressed="${state.subjectId === 'all'}">All <b>${mineVideos.length}</b></button>
+        ${present.map((id) => `<button type="button" class="chip ${state.subjectId === id ? 'is-active' : ''}" data-action="video-subject" data-id="${id}" aria-pressed="${state.subjectId === id}">${esc(subjectLabel(app, id))} <b>${mineVideos.filter((v) => v.subjectId === id).length}</b></button>`).join('')}
       </div>
     </div>
     <p class="ko-result-count" aria-live="polite">${searching ? `${plural(list.length, 'result')} for “${esc(state.query.trim())}”` : `${plural(list.length, 'video or playlist')} shown`}</p>

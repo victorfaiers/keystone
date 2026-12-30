@@ -3831,6 +3831,8 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/video/status", get(video::video_status))
         .route("/api/video/setup", post(video::video_setup))
         .route("/api/video/download", post(video::video_download))
+        .route("/api/video/download/job", post(video::video_download_job))
+        .route("/api/video/job/{id}", get(video::video_job))
         .route("/api/video/file/{id}", get(video::video_file))
         .route("/api/video/captions/{id}", get(video::video_captions))
         .route("/api/ai/plan", get(ai_plan))

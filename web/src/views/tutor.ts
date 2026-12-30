@@ -67,8 +67,6 @@ export function renderTutor(app: App): string {
   const tutor = ui.tutor;
   const subjects = subjectIds(profile).map((id) => subjectInfo(catalog, id));
   const activeSubject = tutor.subjectId ? subjectInfo(catalog, tutor.subjectId) : null;
-  const model = serverInfo?.ai_model || 'auto';
-  const provider = serverInfo?.ai_provider || 'AI';
   const hasAssistant = tutor.messages.some((m) => m.role === 'assistant' && !m.error && !m.streaming);
   const chatEmpty = tutor.messages.length === 0;
   const online = isOnline();
@@ -82,9 +80,6 @@ export function renderTutor(app: App): string {
         <h1 class="view-title">AI tutor</h1>
         <p class="view-sub">Ask about your subjects, or work through an exam question.</p>
       </div>
-      <div class="head-actions">
-        <button type="button" class="btn btn-secondary" data-action="open-ai-settings">${icon('settings')} AI settings</button>
-      </div>
     </header>
 
     ${!online ? `<div class="ai-banner offline-banner" role="status">
@@ -97,10 +92,9 @@ export function renderTutor(app: App): string {
     ${!configured ? `<div class="ai-banner" role="status">
       <span class="ai-banner-icon">${icon('sparkles')}</span>
       <div class="ai-banner-copy">
-        <strong>AI is not ready yet</strong>
-        <span>The tutor, card generator and explanations work here automatically once AI is ready. Everything else still works.</span>
+        <strong>The tutor is not available right now</strong>
+        <span>You can still use your notes, flashcards, Smart Mix, tasks and the rest of Keystone.</span>
       </div>
-      <button type="button" class="btn btn-primary btn-sm" data-action="open-ai-settings">${icon('plug')} See AI setup</button>
     </div>` : ''}
 
     <div class="tutor-layout">
@@ -122,7 +116,7 @@ export function renderTutor(app: App): string {
           ${chatEmpty ? `<div class="chat-welcome">
             <div class="chat-welcome-icon">${icon('sparkles')}</div>
             <h2>What shall we work through?</h2>
-            <p>Pick a starting point or type your own question below. ${configured ? 'Your tutor knows your subjects and tiers.' : 'AI is not set up on this server yet.'}</p>
+            <p>Pick a starting point or type your own question below. ${configured ? 'Your tutor knows your subjects and tiers.' : 'The tutor is not available right now. Try again later.'}</p>
             <div class="suggestion-grid">
               ${SUGGESTIONS.map((s) => `<button type="button" class="suggestion-card" data-action="tutor-suggest" data-prompt="${esc(s.prompt)}">
                 <span class="suggestion-icon">${icon(s.icon)}</span>
@@ -137,7 +131,7 @@ export function renderTutor(app: App): string {
           </div>`}
         </div>
         <form class="chat-composer" data-form="tutor">
-          <textarea id="tutor-input" data-input="tutor-input" name="message" rows="1" maxlength="4000" placeholder="${!online ? 'You are offline — reconnect to ask the AI tutor…' : configured ? `Ask ${activeSubject ? activeSubject.short_name : 'your tutor'} anything…` : 'AI is not set up on this server yet…'}" aria-label="Message your AI tutor">${esc(tutor.input)}</textarea>
+          <textarea id="tutor-input" data-input="tutor-input" name="message" rows="1" maxlength="4000" placeholder="${!online ? 'You are offline — reconnect to ask the AI tutor…' : configured ? `Ask ${activeSubject ? activeSubject.short_name : 'your tutor'} anything…` : 'The tutor is not available right now…'}" aria-label="Message your AI tutor">${esc(tutor.input)}</textarea>
           ${tutor.loading
             ? `<button type="button" class="send-btn stop-btn" data-action="tutor-cancel" aria-label="Stop answer">${icon('square')}</button>`
             : `<button type="submit" class="send-btn" ${!online ? 'disabled' : ''} aria-label="Send message">${icon('arrow-up')}</button>`}
@@ -171,18 +165,6 @@ export function renderTutor(app: App): string {
           <button type="button" class="btn btn-secondary btn-sm btn-block" data-action="ai-cards-from-chat" ${hasAssistant ? '' : 'disabled'}>${icon('layers')} Make flashcards</button>
         </section>
 
-        <section class="panel side-panel ai-status-card">
-          <div class="ai-status-top">
-            <span class="chat-status-dot ${ready ? 'is-online' : ''}"></span>
-            <strong>${!online ? 'Offline — AI paused' : configured ? 'AI ready' : 'Not set up'}</strong>
-          </div>
-          <dl class="ai-facts">
-            <div><dt>Provider</dt><dd>${esc(provider)}</dd></div>
-            <div><dt>Model</dt><dd>${esc(model)}</dd></div>
-            <div><dt>Managed by</dt><dd>${configured ? 'Your Keystone server' : 'Server owner'}</dd></div>
-          </dl>
-          <button type="button" class="link-btn small" data-action="open-ai-settings">${icon('settings')} AI details</button>
-        </section>
       </aside>
     </div>
   </div>`;

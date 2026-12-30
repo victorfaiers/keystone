@@ -5,6 +5,8 @@
 //!   * `GET  /api/video/status`          — are yt-dlp and ffmpeg ready?
 //!   * `POST /api/video/setup`           — one-click install of the official yt-dlp binary into `<data_dir>/bin`
 //!   * `POST /api/video/download`        — download one video (+ English captions) into `<data_dir>/videos/<id>/`
+//!   * `POST /api/video/download/job`    — start the same download as a background job (returns a job id at once)
+//!   * `GET  /api/video/job/{id}`        — poll a background download job (status, message, result)
 //!   * `GET  /api/video/file/{id}`       — stream the saved MP4 (supports Range requests)
 //!   * `GET  /api/video/captions/{id}`   — the saved WebVTT captions
 //!
@@ -29,18 +31,22 @@ use axum::Json;
 use futures_util::stream::unfold;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
 
 /// At most two videos download at the same time, so a small server stays responsive.
-static DOWNLOAD_SLOTS: Semaphore = Semaphore::const_new(2);
+static DOWNLOAD_SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
 
 const META_TIMEOUT: Duration = Duration::from_secs(25);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(480);
+/// Finished background jobs stay readable for an hour, then are cleaned up.
+const JOB_RETENTION: Duration = Duration::from_secs(60 * 60);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_URL_LEN: usize = 500;
 /// Largest video Keystone will save (500 MB).
@@ -51,6 +57,47 @@ pub struct DownloadRequest {
     pub url: String,
     #[serde(default)]
     pub quality: Option<String>,
+}
+
+/// One background download started by `POST /api/video/download/job`.
+#[derive(Debug, Clone)]
+struct VideoJob {
+    status: &'static str,
+    message: String,
+    code: String,
+    result: Option<serde_json::Value>,
+    created_at: Instant,
+    finished_at: Option<Instant>,
+}
+
+static VIDEO_JOBS: LazyLock<StdMutex<HashMap<String, VideoJob>>> = LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+/// Remove jobs that finished more than an hour ago (and abandoned running jobs older than 3 hours).
+fn cleanup_jobs(now: Instant) {
+    if let Ok(mut jobs) = VIDEO_JOBS.lock() {
+        jobs.retain(|_, job| {
+            let reference = job.finished_at.unwrap_or(job.created_at);
+            now.duration_since(reference) < JOB_RETENTION || job.finished_at.is_none() && now.duration_since(job.created_at) < Duration::from_secs(3 * 60 * 60)
+        });
+    }
+}
+
+/// Error returned by the shared download routine, with the HTTP status and stable code.
+#[derive(Debug)]
+struct DownloadError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl DownloadError {
+    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self { status, code, message: message.into() }
+    }
+
+    fn into_response(self) -> Response {
+        json_error(self.status, self.code, self.message)
+    }
 }
 
 fn json_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
@@ -166,10 +213,6 @@ fn ffmpeg_candidates(state: &AppState) -> Vec<PathBuf> {
     out
 }
 
-fn find_ffmpeg(state: &AppState) -> Option<PathBuf> {
-    ffmpeg_candidates(state).into_iter().find(|p| p.is_file())
-}
-
 /// Check that the ffmpeg program really runs (not a broken link or a stub file).
 async fn ffmpeg_ready(state: &AppState) -> Option<PathBuf> {
     for candidate in ffmpeg_candidates(state) {
@@ -262,9 +305,9 @@ pub async fn video_status(State(state): State<AppState>) -> Response {
     let available = ytdlp.is_some() && !version.is_empty();
     let message = if available {
         let mut message = if ffmpeg.is_some() {
-            "yt-dlp and ffmpeg are ready. Videos download as MP4 up to 720p with sound, with English captions.".to_string()
+            "yt-dlp and ffmpeg are ready. Videos download as MP4 up to 720p with sound, with English captions. Some videos may still fail: YouTube blocks some videos or asks the server to prove it is not a robot.".to_string()
         } else {
-            "yt-dlp is ready. ffmpeg was not found, so videos download in the best ready-made MP4 (usually 360p with sound). English captions are still saved.".to_string()
+            "yt-dlp is ready. ffmpeg was not found, so videos download in the best ready-made MP4 (usually 360p with sound). English captions are still saved. Some videos may still fail because of YouTube restrictions.".to_string()
         };
         if !cookie_args().is_empty() {
             message.push_str(" A YouTube cookies file is in use.");
@@ -445,11 +488,14 @@ fn format_selector(quality: Option<&str>, has_ffmpeg: bool) -> String {
         _ => 720,
     };
     if has_ffmpeg {
+        // Prefer H.264 MP4 + AAC merged streams, then ready-made MP4 files.
+        // The final fallbacks keep older or unusual videos working when YouTube
+        // only offers a lower resolution or a single combined file.
         format!(
-            "bv*[ext=mp4][vcodec^=avc1][height<={height}]+ba[ext=m4a][acodec^=mp4a]/bv*[ext=mp4][height<={height}]+ba[ext=m4a]/b[ext=mp4][height<={height}]/bv*[height<={height}]+ba/b[ext=mp4]/b"
+            "bv*[ext=mp4][vcodec^=avc1][height<={height}]+ba[ext=m4a][acodec^=mp4a]/bv*[ext=mp4][height<={height}]+ba[ext=m4a]/b[ext=mp4][height<={height}]/bv*[height<={height}]+ba/b[ext=mp4]/b[height<={height}]/b"
         )
     } else {
-        format!("b[ext=mp4][height<={height}]/b[ext=mp4]/b")
+        format!("b[ext=mp4][height<={height}]/b[ext=mp4]/b[height<={height}]/b")
     }
 }
 
@@ -477,7 +523,7 @@ fn safe_filename(title: &str) -> String {
 
 async fn fetch_title(ytdlp: &Path, url: &str) -> String {
     let mut cmd = Command::new(ytdlp);
-    cmd.args(["--no-playlist", "--skip-download", "--no-warnings", "--print", "%(title)s"]);
+    cmd.args(["--no-playlist", "--skip-download", "--no-warnings", "--socket-timeout", "15", "--retries", "2", "--print", "%(title)s"]);
     for arg in cookie_args() {
         cmd.arg(arg);
     }
@@ -493,9 +539,15 @@ fn classify_failure(stderr: &str) -> (&'static str, &'static str) {
     // Age walls also say "Sign in to confirm your age", so check them before the bot wall.
     if lower.contains("age-restricted") || lower.contains("confirm your age") || lower.contains("inappropriate for some users") || lower.contains("confirm your birth") {
         ("unavailable", "YouTube has age-restricted this video, so the server cannot download it without a signed-in account. Try another video.")
-    } else if lower.contains("not a bot") || lower.contains("confirm you") || (lower.contains("sign in") && lower.contains("cookies")) {
-        ("bot_check", "YouTube asked this server to confirm it is not a robot. This happens on cloud or VPN servers. Try again later, or run Keystone on a home network. If it keeps happening, save a YouTube cookies.txt file on the server and set KEYSTONE_YTDLP_COOKIES to its path.")
-    } else if lower.contains("private video") || lower.contains("members-only") || lower.contains("join this channel") {
+    } else if lower.contains("not a bot") || lower.contains("confirm you") || lower.contains("sign in to confirm") || (lower.contains("sign in") && lower.contains("cookies")) {
+        ("bot_check", "YouTube asked this server to confirm it is not a robot. This happens on cloud or VPN servers, and some videos are blocked this way. Try another video or try again later. If it keeps happening, save a YouTube cookies.txt file on the server and set KEYSTONE_YTDLP_COOKIES to its path.")
+    } else if lower.contains("http error 429") || lower.contains("too many requests") {
+        ("rate_limited", "YouTube is limiting downloads from this server right now (too many requests). Wait a few minutes, then try again.")
+    } else if lower.contains("requested format is not available") || lower.contains("no video formats found") || lower.contains("only images are available") {
+        ("format_unavailable", "YouTube did not offer a downloadable MP4 for this video. Install ffmpeg on the server so Keystone can convert other formats, or try another video.")
+    } else if lower.contains("http error 403") || lower.contains("forbidden") || lower.contains("access denied") {
+        ("blocked", "YouTube refused this download (HTTP 403). This often means the video is restricted or the server's network is blocked by YouTube. Try another video or try again later.")
+    } else if lower.contains("private video") || lower.contains("members-only") || lower.contains("join this channel") || lower.contains("members only") {
         ("unavailable", "YouTube did not allow this video to be downloaded (it may be private or members-only). Try another video.")
     } else if lower.contains("video unavailable") || lower.contains("not available") || lower.contains("removed") || lower.contains("copyright") || lower.contains("blocked it") || lower.contains("not made this video available") {
         ("unavailable", "This video is not available to download from YouTube (it may be removed, blocked or region-locked). Try another video.")
@@ -503,6 +555,8 @@ fn classify_failure(stderr: &str) -> (&'static str, &'static str) {
         ("invalid_url", "yt-dlp did not recognise that link as a YouTube video.")
     } else if lower.contains("live event") || lower.contains("premieres in") {
         ("unavailable", "This video has not premiered yet or is a live stream. Try again after it has finished.")
+    } else if lower.contains("failed to resolve") || lower.contains("name or service not known") || lower.contains("getaddrinfo") || lower.contains("temporary failure in name resolution") || lower.contains("connection timed out") || lower.contains("read timed out") || lower.contains("network is unreachable") || lower.contains("connection reset") || lower.contains("connection refused") || lower.contains("unable to download webpage") || lower.contains("timed out") {
+        ("network", "The server could not reach YouTube. Check the server's internet connection, then try again.")
     } else {
         ("download_failed", "YouTube did not send the video. Try again in a moment or choose another video.")
     }
@@ -626,36 +680,26 @@ fn json_ok<T: serde::Serialize>(value: T) -> Response {
     (StatusCode::OK, Json(value)).into_response()
 }
 
-/// POST /api/video/download — download one video and its captions into the server library.
-/// The app then fetches the MP4 (with progress) and keeps it on the device for offline playback.
-pub async fn video_download(State(state): State<AppState>, Json(req): Json<DownloadRequest>) -> Response {
-    let (url, video_id) = match clean_youtube_url(&req.url) {
-        Ok(clean) => clean,
-        Err((code, message)) => {
-            let status = if code == "playlist" { StatusCode::UNPROCESSABLE_ENTITY } else { StatusCode::BAD_REQUEST };
-            return json_error(status, code, message);
-        }
+/// Shared download routine: yt-dlp downloads one video into the server library and returns
+/// the JSON payload used by both the sync endpoint and background jobs.
+async fn perform_download(state: &AppState, url: String, video_id: String, quality: Option<&str>) -> Result<serde_json::Value, DownloadError> {
+    let Some(ytdlp) = find_ytdlp(state) else {
+        return Err(DownloadError::new(StatusCode::SERVICE_UNAVAILABLE, "missing_ytdlp", "The downloader is not set up yet. Open Videos and press “Set up downloader”."));
     };
-    let Some(ytdlp) = find_ytdlp(&state) else {
-        return json_error(StatusCode::SERVICE_UNAVAILABLE, "missing_ytdlp", "The downloader is not set up yet. Open Videos and press “Set up downloader”.");
-    };
-    let ffmpeg = ffmpeg_ready(&state).await;
-    let Ok(_permit) = DOWNLOAD_SLOTS.try_acquire() else {
-        return json_error(StatusCode::TOO_MANY_REQUESTS, "busy", "The downloader is already saving two videos. Wait for one to finish, then try again.");
-    };
+    let ffmpeg = ffmpeg_ready(state).await;
     let cache = state.data_dir.join("video-cache");
     if let Err(e) = std::fs::create_dir_all(&cache) {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not create the video cache folder: {e}"));
+        return Err(DownloadError::new(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not create the video cache folder: {e}")));
     }
     cleanup_old_cache(&cache);
     let work = cache.join(format!("yt-{}", uuid::Uuid::new_v4()));
     if let Err(e) = std::fs::create_dir_all(&work) {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not create a download folder: {e}"));
+        return Err(DownloadError::new(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not create a download folder: {e}")));
     }
 
     let title = fetch_title(&ytdlp, &url).await;
     let template = work.join("video.%(ext)s");
-    let format = format_selector(req.quality.as_deref(), ffmpeg.is_some());
+    let format = format_selector(quality, ffmpeg.is_some());
     let mut args: Vec<String> = vec![
         "--no-playlist".into(),
         "--no-warnings".into(),
@@ -665,7 +709,10 @@ pub async fn video_download(State(state): State<AppState>, Json(req): Json<Downl
         "--socket-timeout".into(),
         "20".into(),
         "--retries".into(),
-        "3".into(),
+        "5".into(),
+        "--fragment-retries".into(),
+        "5".into(),
+        "--geo-bypass".into(),
         "--max-filesize".into(),
         "400M".into(),
         "-f".into(),
@@ -702,11 +749,11 @@ pub async fn video_download(State(state): State<AppState>, Json(req): Json<Downl
         Ok(Ok(out)) => out,
         Ok(Err(e)) => {
             let _ = std::fs::remove_dir_all(&work);
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("yt-dlp could not start: {e}"));
+            return Err(DownloadError::new(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("yt-dlp could not start: {e}")));
         }
         Err(_) => {
             let _ = std::fs::remove_dir_all(&work);
-            return json_error(StatusCode::GATEWAY_TIMEOUT, "timeout", "The video took too long to download (over 5 minutes). Try a shorter video or check the server's internet connection.");
+            return Err(DownloadError::new(StatusCode::GATEWAY_TIMEOUT, "timeout", "The video took too long to download (over 8 minutes). Try a shorter video or check the server's internet connection."));
         }
     };
     if !output.status.success() {
@@ -717,51 +764,56 @@ pub async fn video_download(State(state): State<AppState>, Json(req): Json<Downl
         if let Some(line) = stderr.lines().rev().find(|l| !l.trim().is_empty()) {
             tracing::warn!("Video download failed ({code}): {}", line.chars().take(200).collect::<String>());
         }
-        let status = if code == "unavailable" || code == "bot_check" { StatusCode::UNPROCESSABLE_ENTITY } else { StatusCode::BAD_GATEWAY };
-        return json_error(status, code, message);
+        let status = match code {
+            "unavailable" | "bot_check" | "format_unavailable" | "blocked" => StatusCode::UNPROCESSABLE_ENTITY,
+            "rate_limited" => StatusCode::TOO_MANY_REQUESTS,
+            "invalid_url" => StatusCode::BAD_REQUEST,
+            _ => StatusCode::BAD_GATEWAY,
+        };
+        return Err(DownloadError::new(status, code, message));
     }
     let Some(path) = find_downloaded_file(&work) else {
         let _ = std::fs::remove_dir_all(&work);
-        return json_error(StatusCode::BAD_GATEWAY, "download_failed", "The video downloaded but no MP4 file was found. Check that ffmpeg is installed on the server.");
+        return Err(DownloadError::new(StatusCode::BAD_GATEWAY, "download_failed", "The video downloaded but no MP4 file was found. Check that ffmpeg is installed on the server."));
     };
     let is_mp4 = path.extension().map(|e| e.eq_ignore_ascii_case("mp4")).unwrap_or(false);
     if !is_mp4 {
         let _ = std::fs::remove_dir_all(&work);
-        return json_error(StatusCode::BAD_GATEWAY, "download_failed", "YouTube only offered this video in a non-MP4 format. Install ffmpeg on the server so Keystone can convert it to MP4, then try again.");
+        return Err(DownloadError::new(StatusCode::BAD_GATEWAY, "download_failed", "YouTube only offered this video in a non-MP4 format. Install ffmpeg on the server so Keystone can convert it to MP4, then try again."));
     }
     let meta = match path.metadata() {
         Ok(m) => m,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&work);
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not read the downloaded video: {e}"));
+            return Err(DownloadError::new(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not read the downloaded video: {e}")));
         }
     };
     if meta.len() == 0 {
         let _ = std::fs::remove_dir_all(&work);
-        return json_error(StatusCode::BAD_GATEWAY, "download_failed", "The downloaded video was empty. Try again.");
+        return Err(DownloadError::new(StatusCode::BAD_GATEWAY, "download_failed", "The downloaded video was empty. Try again."));
     }
     if meta.len() > MAX_VIDEO_BYTES {
         let _ = std::fs::remove_dir_all(&work);
-        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "That video is larger than 500 MB, which is too big to save in the app. Try a shorter video.");
+        return Err(DownloadError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "That video is larger than 500 MB, which is too big to save in the app. Try a shorter video."));
     }
 
     // Move the finished video and captions into the persistent library folder.
-    let Some(target_dir) = video_dir(&state, &video_id) else {
+    let Some(target_dir) = video_dir(state, &video_id) else {
         let _ = std::fs::remove_dir_all(&work);
-        return json_error(StatusCode::BAD_REQUEST, "invalid_url", "That YouTube link has no valid video id in it.");
+        return Err(DownloadError::new(StatusCode::BAD_REQUEST, "invalid_url", "That YouTube link has no valid video id in it."));
     };
     if target_dir.exists() {
         let _ = std::fs::remove_dir_all(&target_dir);
     }
     if let Err(e) = std::fs::create_dir_all(&target_dir) {
         let _ = std::fs::remove_dir_all(&work);
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not save the video library folder: {e}"));
+        return Err(DownloadError::new(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not save the video library folder: {e}")));
     }
     let target_video = target_dir.join("video.mp4");
     if let Err(e) = std::fs::rename(&path, &target_video).or_else(|_| std::fs::copy(&path, &target_video).map(|_| ())) {
         let _ = std::fs::remove_dir_all(&work);
         let _ = std::fs::remove_dir_all(&target_dir);
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not save the downloaded video: {e}"));
+        return Err(DownloadError::new(StatusCode::INTERNAL_SERVER_ERROR, "download_failed", format!("Could not save the downloaded video: {e}")));
     }
     let mut has_captions = false;
     if let Some(caption_path) = find_caption_file(&work) {
@@ -790,7 +842,7 @@ pub async fn video_download(State(state): State<AppState>, Json(req): Json<Downl
     let _ = std::fs::write(target_dir.join("meta.json"), serde_json::to_vec(&meta_json).unwrap_or_default());
     let _ = std::fs::remove_dir_all(&work);
 
-    json_ok(json!({
+    Ok(json!({
         "ok": true,
         "id": video_id,
         "title": clean_title,
@@ -802,6 +854,105 @@ pub async fn video_download(State(state): State<AppState>, Json(req): Json<Downl
         "fileUrl": format!("/api/video/file/{video_id}"),
         "ffmpeg": ffmpeg.is_some(),
     }))
+}
+
+fn validate_download(req: &DownloadRequest) -> Result<(String, String), DownloadError> {
+    clean_youtube_url(&req.url).map_err(|(code, message)| {
+        let status = if code == "playlist" { StatusCode::UNPROCESSABLE_ENTITY } else { StatusCode::BAD_REQUEST };
+        DownloadError::new(status, code, message)
+    })
+}
+
+/// POST /api/video/download — download one video and its captions into the server library.
+/// Kept for older clients; the app now uses the background job endpoints below.
+pub async fn video_download(State(state): State<AppState>, Json(req): Json<DownloadRequest>) -> Response {
+    let (url, video_id) = match validate_download(&req) {
+        Ok(clean) => clean,
+        Err(err) => return err.into_response(),
+    };
+    let Ok(_permit) = DOWNLOAD_SLOTS.try_acquire() else {
+        return json_error(StatusCode::TOO_MANY_REQUESTS, "busy", "The downloader is already saving two videos. Wait for one to finish, then try again.");
+    };
+    match perform_download(&state, url, video_id, req.quality.as_deref()).await {
+        Ok(value) => json_ok(value),
+        Err(err) => err.into_response(),
+    }
+}
+
+/// POST /api/video/download/job — start a download in the background and return a job id at once.
+/// This keeps reverse proxies and mobile connections from timing out during long downloads.
+pub async fn video_download_job(State(state): State<AppState>, Json(req): Json<DownloadRequest>) -> Response {
+    let (url, video_id) = match validate_download(&req) {
+        Ok(clean) => clean,
+        Err(err) => return err.into_response(),
+    };
+    if find_ytdlp(&state).is_none() {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "missing_ytdlp", "The downloader is not set up yet. Open Videos and press “Set up downloader”.");
+    }
+    let Ok(permit) = DOWNLOAD_SLOTS.clone().try_acquire_owned() else {
+        return json_error(StatusCode::TOO_MANY_REQUESTS, "busy", "The downloader is already saving two videos. Wait for one to finish, then try again.");
+    };
+    let now = Instant::now();
+    cleanup_jobs(now);
+    let job_id = uuid::Uuid::new_v4().to_string();
+    let job = VideoJob {
+        status: "downloading",
+        message: "YouTube is sending the video to the server…".into(),
+        code: String::new(),
+        result: None,
+        created_at: now,
+        finished_at: None,
+    };
+    if let Ok(mut jobs) = VIDEO_JOBS.lock() {
+        jobs.insert(job_id.clone(), job);
+    }
+    let background_state = state.clone();
+    let background_job = job_id.clone();
+    let quality = req.quality.clone();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let outcome = perform_download(&background_state, url, video_id, quality.as_deref()).await;
+        if let Ok(mut jobs) = VIDEO_JOBS.lock() {
+            if let Some(entry) = jobs.get_mut(&background_job) {
+                match outcome {
+                    Ok(value) => {
+                        entry.status = "done";
+                        entry.message = "Video downloaded on the server.".into();
+                        entry.result = Some(value);
+                    }
+                    Err(err) => {
+                        entry.status = "error";
+                        entry.code = err.code.to_string();
+                        entry.message = err.message;
+                    }
+                }
+                entry.finished_at = Some(Instant::now());
+            }
+        }
+    });
+    (StatusCode::ACCEPTED, Json(json!({ "ok": true, "job": job_id, "status": "downloading", "message": "YouTube is sending the video to the server…" }))).into_response()
+}
+
+/// GET /api/video/job/{id} — poll a background download job.
+pub async fn video_job(State(_state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    cleanup_jobs(Instant::now());
+    let job = VIDEO_JOBS.lock().ok().and_then(|jobs| jobs.get(&id).cloned());
+    let Some(job) = job else {
+        return json_error(StatusCode::NOT_FOUND, "job_not_found", "That download job has expired or the server restarted. Start the download again.");
+    };
+    let mut payload = json!({
+        "ok": job.status != "error",
+        "job": id,
+        "status": job.status,
+        "message": job.message,
+    });
+    if !job.code.is_empty() {
+        payload["error"] = json!(job.code);
+    }
+    if let Some(result) = job.result {
+        payload["result"] = result;
+    }
+    json_ok(payload)
 }
 
 fn stream_file(path: PathBuf, start: u64, end_inclusive: u64) -> impl futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
@@ -946,7 +1097,10 @@ mod tests {
         let no_ffmpeg = format_selector(Some("720"), false);
         assert!(no_ffmpeg.starts_with("b[ext=mp4]"));
         assert!(!no_ffmpeg.starts_with("bv*"));
-        // A ready-made MP4 with sound is preferred before merged streams on phones.
+        // Both selectors fall back to a plain single file when only an unusual format exists.
+        assert!(format_selector(Some("720"), true).ends_with("/b"));
+        assert!(no_ffmpeg.ends_with("/b"));
+        // H.264 MP4 video + AAC audio is preferred before other streams.
         assert!(format_selector(Some("720"), true).contains("avc1"));
     }
 
@@ -997,6 +1151,10 @@ mod tests {
         assert_eq!(classify_failure("ERROR: Video unavailable").0, "unavailable");
         assert_eq!(classify_failure("ERROR: [youtube] x: Sign in to confirm you’re not a bot.").0, "bot_check");
         assert_eq!(classify_failure("ERROR: [youtube] x: Sign in to confirm your age. This video may be inappropriate for some users.").0, "unavailable");
+        assert_eq!(classify_failure("ERROR: unable to download video data: HTTP Error 403: Forbidden").0, "blocked");
+        assert_eq!(classify_failure("ERROR: [youtube] x: Requested format is not available.").0, "format_unavailable");
+        assert_eq!(classify_failure("ERROR: unable to download webpage: HTTP Error 429: Too Many Requests").0, "rate_limited");
+        assert_eq!(classify_failure("ERROR: [youtube] x: Unable to download webpage: <urlopen error [Errno -3] Temporary failure in name resolution>").0, "network");
         assert_eq!(classify_failure("ERROR: something strange").0, "download_failed");
     }
 

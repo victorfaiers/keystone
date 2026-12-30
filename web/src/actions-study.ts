@@ -7,7 +7,9 @@ import type { App } from './app';
 import { openAiCards, sendTutorMessage } from './actions';
 import { handleKoAction, handleKoForm, handleKoInput } from './actions-ko';
 import { apiFetch, clearAccountCache, clearAuthToken, clearDeviceWorkspace, clearNativeStorage, command, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta, setGuestMode } from './core';
-import { activeDecks, activeNotes, subjectIds } from './derive';
+import { activeDecks, activeNotes, subjectIds, subjectInfo } from './derive';
+import { cardsForSubject, cardsInGroup, encodePlacement, placeCards, placementTags, type CardGroupFilter } from './cardTopics';
+import { isCourseworkSubject, loadCoursework, newCourseworkItemId, saveCoursework, type CourseworkAo, type CourseworkComponent } from './coursework';
 import { KNOWLEDGE } from './data/ko';
 import { PAPER_QUESTIONS } from './data/papers';
 import { PAPER_SUBJECTS, firstPaperId } from './data/paperSubjects';
@@ -28,7 +30,7 @@ import {
 import { aiHintForQuestion, aiMarkAnswer, aiPointsToAwards, aiPointsToChecks, continueEssayCoach, finalEssayAudit, isEssayQuestion, isMatchingQuestion, startEssayCoach } from './marking';
 import { autoMarkPaper, autoMarkQuestion, summarizeAutoMark, type AutoMarkOutcome } from './autoMark';
 import { defaultBoardFor } from './examSchemes';
-import { allQuestions, customQuestions, findQuestion, questionsForPaper } from './paperBank';
+import { allQuestions, customQuestions, findQuestion, questionAllowedForProfile, questionsForPaper } from './paperBank';
 import { blankDraftQuestion, blankImportDraft, draftsToQuestions, extractPdfText, parsePaperJson, parsePaperText, type ImportDraft } from './paperImport';
 import {
   BLOCK_MINUTES, DEFAULT_SESSION_MINUTES, SESSION_MINUTE_OPTIONS, autoBlocksForLoads, defaultLoadFor, defaultRevisionSubjects,
@@ -37,7 +39,8 @@ import {
   type RevisionConfig, type RevisionOverride, type UserEvent,
 } from './revision';
 import { STUDY_LIST, loadTaskLists, taskListInfo, taskViewsFor } from './taskSystem';
-import { getMusic, playSpotify, setMusicTrack, setMusicVolume, setSpotifyUrl, spotifyEmbedUrl, stopAllMusic, stopSpotify, toggleMusic } from './music';
+import { cycleSpotifyPosition, getMusic, hideSpotify, playSpotify, setMusicTrack, setMusicVolume, setSpotifyUrl, showSpotify, spotifyEmbedUrl, stopAllMusic, stopSpotify, toggleMusic, toggleSpotifyCollapsed } from './music';
+import { dismissSetup, restoreSetup } from './timetableSetup';
 import { setSpotifyDraft, setSpotifyError } from './views/music';
 import { downloadFile, todayKey } from './ui';
 import { currentPlan } from './views/timetable';
@@ -195,7 +198,7 @@ function clearStudyTarget(app: App): void {
 
 function subjectTab(app: App, subjectId: string, tab: string): void {
   const sp = app.ui.subjectPage;
-  const next = tab === 'organisers' || tab === 'flashcards' || tab === 'papers' || tab === 'notes' ? tab : 'rag';
+  const next = tab === 'organisers' || tab === 'flashcards' || tab === 'papers' || tab === 'notes' || tab === 'coursework' ? tab : 'rag';
   sp.id = subjectId || sp.id;
   if (!sp.id) return;
   sp.tab = next;
@@ -282,11 +285,13 @@ function subjectNewCard(app: App, ds: DOMStringMap): void {
     }
     const topicTitle = ds.topicTitle || '';
     const subtopicTitle = ds.subtopicTitle || '';
+    const placement = { paperId: ds.paper || '', topicId: ds.topicId || '', subtopicId: ds.subtopicId || '' };
     const tags = [subjectId, topicTitle, subtopicTitle]
       .filter(Boolean)
       .map((v) => v.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''))
       .filter((v, i, arr) => v && arr.indexOf(v) === i)
       .slice(0, 4);
+    tags.push(...placementTags(placement));
     app.ui.cardDraft = {
       deck_id: deck.id,
       card_type: 'basic',
@@ -294,6 +299,7 @@ function subjectNewCard(app: App, ds: DOMStringMap): void {
       back: '',
       explanation: '',
       tags: tags.join(', '),
+      placement: encodePlacement(placement.paperId, placement.topicId, placement.subtopicId),
       context: subtopicTitle || topicTitle || subject.name,
     };
     app.ui.modal = 'card';
@@ -308,9 +314,58 @@ function subjectAiCards(app: App, ds: DOMStringMap): void {
   const subjectId = ds.subject || app.ui.subjectPage.id || '';
   if (!subjectId) return;
   const subject = app.catalog.find((s) => s.id === subjectId);
-  const deck = activeDecks(app.ws).find((d) => d.subject_id === subjectId);
+  const isScience = ['biology', 'chemistry', 'physics'].includes(subjectId);
+  const deck = activeDecks(app.ws).find((d) => d.subject_id === subjectId)
+    || (isScience && app.ws.profile?.science_route === 'combined' ? activeDecks(app.ws).find((d) => d.subject_id === 'combined-science') : undefined);
   const topic = [ds.topicTitle || '', ds.subtopicTitle || ''].filter(Boolean).join(' — ') || subject?.name || '';
-  openAiCards(app, { subjectId, deckId: deck?.id || '', topic, count: 8 });
+  openAiCards(app, {
+    subjectId,
+    deckId: deck?.id || '',
+    topic,
+    count: 8,
+    paperId: ds.paper || '',
+    topicId: ds.topicId || '',
+    subtopicId: ds.subtopicId || '',
+  });
+}
+
+/** Test yourself on one paper, topic, subtopic or the unplaced cards, even when they are not due. */
+function startCardGroup(app: App, ds: DOMStringMap): void {
+  const subjectId = ds.subject || app.ui.subjectPage.id || '';
+  if (!subjectId) return;
+  const sheets = sheetsForSubject(app, subjectId);
+  const cards = cardsForSubject(app.ws, subjectId);
+  const placed = placeCards(cards, sheets).filter((p) => !p.card.suspended);
+  const group: CardGroupFilter = {
+    paperId: ds.paper || '',
+    topicId: ds.topic || '',
+    subtopicId: ds.subtopic || '',
+    other: ds.other === '1',
+  };
+  const chosen = cardsInGroup(placed, group).map((p) => p.card);
+  if (chosen.length === 0) {
+    app.toast('There are no cards in that group yet.', 'info');
+    return;
+  }
+  let paperTitle = '';
+  let topicTitle = '';
+  let subtopicTitle = '';
+  for (const sheet of sheets) {
+    for (const paper of sheet.papers) {
+      if (paper.id !== group.paperId) continue;
+      paperTitle = paper.title;
+      for (const topic of paper.topics) {
+        if (topic.id !== group.topicId) continue;
+        topicTitle = topic.title;
+        const sub = topic.subtopics.find((x) => x.id === group.subtopicId);
+        if (sub) subtopicTitle = sub.title;
+      }
+    }
+  }
+  const subject = subjectInfo(app.catalog, subjectId);
+  const focus = subtopicTitle || topicTitle || paperTitle || (group.other ? 'Other cards' : 'all cards');
+  const modeLabel = `${subject.short_name || subject.name} · Test: ${focus.length > 46 ? `${focus.slice(0, 45).trimEnd()}…` : focus}`;
+  app.startCardSession({ cards: chosen, modeLabel, subjectId });
 }
 
 function subjectPractise(app: App, ds: DOMStringMap): void {
@@ -320,7 +375,7 @@ function subjectPractise(app: App, ds: DOMStringMap): void {
   const p = app.ui.papers;
   const searchIds = subjectId === 'combined-science' ? ['chemistry', 'biology', 'physics'] : [subjectId];
   p.subjectId = searchIds[0];
-  const match = topicTitle ? PAPER_QUESTIONS.find((q) => searchIds.includes(q.subjectId) && questionInRagTopic(q.subjectId, topicTitle, q.topic)) : undefined;
+  const match = topicTitle ? PAPER_QUESTIONS.find((q) => searchIds.includes(q.subjectId) && questionAllowedForProfile(q, app.ws.profile) && questionInRagTopic(q.subjectId, topicTitle, q.topic)) : undefined;
   if (match) p.subjectId = match.subjectId;
   p.paper = match?.paper || firstPaperId(p.subjectId);
   p.topic = match?.topic || 'all';
@@ -392,7 +447,7 @@ function openRagFromEntry(app: App, entry: KnowledgeEntry): void {
 
 function paperPool(app: App): PaperQuestion[] {
   const p = app.ui.papers;
-  let pool = questionsForPaper(p.subjectId, p.paper);
+  let pool = questionsForPaper(p.subjectId, p.paper).filter((q) => questionAllowedForProfile(q, app.ws.profile));
   if (p.topic !== 'all') pool = pool.filter((q) => q.topic === p.topic);
   if (p.tier !== 'all') pool = pool.filter((q) => !q.tier || q.tier === 'both' || q.tier === p.tier);
   return pool;
@@ -1413,7 +1468,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       const subjectId = ds.subject || 'chemistry';
       const topic = ds.topic || 'all';
       app.ui.papers.subjectId = subjectId;
-      const match = topic !== 'all' ? PAPER_QUESTIONS.find((q) => q.subjectId === subjectId && questionInRagTopic(subjectId, topic, q.topic)) : undefined;
+      const match = topic !== 'all' ? PAPER_QUESTIONS.find((q) => q.subjectId === subjectId && questionAllowedForProfile(q, app.ws.profile) && questionInRagTopic(subjectId, topic, q.topic)) : undefined;
       app.ui.papers.paper = match?.paper || firstPaperId(subjectId);
       app.ui.papers.topic = match?.topic || 'all';
       app.ui.papers.tier = 'all';
@@ -2283,6 +2338,14 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       app.ui.calTray = null;
       app.render();
       return true;
+    case 'tt-hide-setup':
+      dismissSetup();
+      app.render();
+      return true;
+    case 'tt-restore-setup':
+      restoreSetup();
+      app.render();
+      return true;
     case 'tt-open': {
       const subjectId = ds.subject || '';
       if (!subjectId) return true;
@@ -2402,7 +2465,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       setSpotifyError('');
       setSpotifyUrl(raw);
       playSpotify();
-      app.toast('Spotify player opened in the corner.', 'success');
+      app.toast('Spotify player ready.', 'success');
       app.render();
       return true;
     }
@@ -2419,6 +2482,55 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       app.render();
       return true;
     }
+    case 'music-spotify-show': {
+      showSpotify();
+      setSpotifyError('');
+      app.render();
+      return true;
+    }
+    case 'music-spotify-hide': {
+      hideSpotify();
+      app.render();
+      return true;
+    }
+    case 'music-spotify-collapse': {
+      toggleSpotifyCollapsed();
+      app.render();
+      return true;
+    }
+    case 'music-spotify-move': {
+      cycleSpotifyPosition();
+      app.render();
+      return true;
+    }
+
+    // ---------------- Coursework tracker ----------------
+    case 'coursework-toggle': {
+      const subjectId = ds.subject || app.ui.subjectPage.id || '';
+      if (!subjectId || !isCourseworkSubject(subjectId) || !id) return true;
+      const state = loadCoursework(subjectId);
+      const item = state.items.find((x) => x.id === id);
+      if (!item) return true;
+      item.done = !item.done;
+      saveCoursework(subjectId, state);
+      app.render();
+      return true;
+    }
+    case 'coursework-delete': {
+      const subjectId = ds.subject || app.ui.subjectPage.id || '';
+      if (!subjectId || !isCourseworkSubject(subjectId) || !id) return true;
+      const state = loadCoursework(subjectId);
+      const next = state.items.filter((x) => x.id !== id);
+      if (next.length === state.items.length) return true;
+      state.items = next;
+      saveCoursework(subjectId, state);
+      app.toast('Task removed from your coursework tracker.', 'info');
+      app.render();
+      return true;
+    }
+    case 'start-card-group':
+      startCardGroup(app, ds);
+      return true;
 
     // ---------------- Export the school timetable for Google Calendar ----------------
     case 'tt-export-ics': {
@@ -2637,6 +2749,34 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
     app.render();
     return true;
   }
+  if (kind === 'ai-cards-subject') {
+    const d = app.ui.aiCards;
+    if (!d) return false;
+    const form = el.closest('form');
+    if (form) {
+      const value = (name: string) => (form.querySelector(`[name="${name}"]`) as HTMLInputElement | HTMLSelectElement | null)?.value || '';
+      d.subjectId = el.value || d.subjectId;
+      d.topic = value('topic').trim();
+      d.notes = value('notes').trim();
+      d.count = Math.max(1, Math.min(12, Number(value('count')) || d.count));
+      const style = value('style');
+      d.style = style === 'basic' || style === 'cloze' ? style : 'mixed';
+      d.paperId = '';
+      d.topicId = '';
+      d.subtopicId = '';
+      d.cards = [];
+      d.error = '';
+      const isScience = ['biology', 'chemistry', 'physics'].includes(d.subjectId);
+      const deck = activeDecks(app.ws).find((x) => x.subject_id === d.subjectId)
+        || (isScience && app.ws.profile?.science_route === 'combined' ? activeDecks(app.ws).find((x) => x.subject_id === 'combined-science') : undefined);
+      // No matching deck yet: leave it empty so the modal says a new deck will be created.
+      d.deckId = deck ? deck.id : '';
+    } else {
+      d.subjectId = el.value || d.subjectId;
+    }
+    app.render();
+    return true;
+  }
   if (kind === 'rev-block-subject') {
     const subjectId = el.value || '';
     app.ui.revBlockSubject = subjectId;
@@ -2736,6 +2876,32 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
 /** Form submit events. Returns true when handled. */
 export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<boolean> {
   if (await handleKoForm(app, form)) return true;
+  if (form.dataset.form === 'coursework-add') {
+    const fd = new FormData(form);
+    const subjectId = String(fd.get('subject_id') || app.ui.subjectPage.id || '');
+    const title = String(fd.get('title') || '').trim().slice(0, 180);
+    if (!subjectId || !isCourseworkSubject(subjectId) || !title) {
+      app.toast('Write a task first.', 'error');
+      return true;
+    }
+    const rawComponent = String(fd.get('component') || 'c1');
+    const component: CourseworkComponent = rawComponent === 'c2' || rawComponent === 'general' ? rawComponent : 'c1';
+    const rawAo = String(fd.get('ao') || 'All');
+    const ao: CourseworkAo = rawAo === 'AO1' || rawAo === 'AO2' || rawAo === 'AO3' || rawAo === 'AO4' ? rawAo : 'All';
+    const state = loadCoursework(subjectId);
+    state.items.push({
+      id: newCourseworkItemId(),
+      title,
+      component,
+      ao,
+      due: String(fd.get('due') || '').slice(0, 10),
+      done: false,
+    });
+    saveCoursework(subjectId, state);
+    app.toast('Task added to your coursework tracker.', 'success');
+    app.render();
+    return true;
+  }
   if (form.dataset.form === 'profile-prefs') {
     return saveProfilePrefsFromForm(app, form);
   }

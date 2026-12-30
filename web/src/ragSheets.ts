@@ -41,10 +41,17 @@ const EXAM_SKILLS: { id: string; title: string; tag: string }[] = [
 ];
 
 /**
- * Subjects that do not get a RAG sheet. Graphics is coursework-based: rating topics
- * red/amber/green does not match how the subject is studied, so no sheet is shown.
+ * Subjects that do not get a RAG sheet. Art & Design subjects are coursework-based:
+ * rating topics red/amber/green does not match how they are studied, so no sheet is shown.
+ * Keep this list in sync with COURSEWORK_SUBJECT_IDS in coursework.ts.
  */
-export const NO_RAG_SUBJECT_IDS = new Set<string>(['art-graphic-communication']);
+export const NO_RAG_SUBJECT_IDS = new Set<string>([
+  'art-graphic-communication',
+  'art-fine-art',
+  'art-photography',
+  'art-textiles',
+  'art-3d-design',
+]);
 
 /** True when a subject should not have a RAG sheet at all. */
 export function subjectHasNoRag(subjectId: string): boolean {

@@ -7,6 +7,7 @@ import { defaultRevisionSubjects, buildWeekPlan, keyFromUtcMs, loadCalendar, loa
 import { dateKeyFromLocal } from './revision';
 import { subjectIds, subjectInfo, taskBuckets } from './derive';
 import { todayKey } from './ui';
+import { markTimetableSetupNotified, timetableSetupNotified } from './timetableSetup';
 
 export type NotifyCategory = 'updates' | 'tasks' | 'study' | 'social' | 'admin';
 
@@ -442,6 +443,45 @@ export async function checkStudyBlocks(app: App, now = new Date()): Promise<void
   }
 }
 
+/**
+ * New-user nudge: tell the student once that the school timetable is optional and
+ * how to add it. It appears in the notification inbox (and device notifications in
+ * the app shells) and opens Calendar when tapped.
+ */
+let timetableSetupQueued = false;
+let timetableSetupBusy = false;
+
+export async function checkTimetableSetup(app: App): Promise<void> {
+  if (timetableSetupQueued || timetableSetupBusy) return;
+  try {
+    if (!app.ws?.profile || app.ui.onboarding || app.ui.authGate) return;
+    if (timetableSetupNotified()) {
+      timetableSetupQueued = true;
+      return;
+    }
+    if (loadCalendar()) {
+      timetableSetupQueued = true;
+      markTimetableSetupNotified();
+      return;
+    }
+    timetableSetupBusy = true;
+    const sent = await pushNotification(app, 'study', {
+      title: 'Add your school timetable (optional)',
+      body: 'Import your school .ics file to show lessons beside your revision blocks. You can plan without it. Tap to see how.',
+      route: 'timetable',
+      tag: 'timetable-setup',
+    }, { force: true });
+    if (sent) {
+      timetableSetupQueued = true;
+      markTimetableSetupNotified();
+    }
+  } catch {
+    /* timetable data may not be ready yet */
+  } finally {
+    timetableSetupBusy = false;
+  }
+}
+
 let notifyTimer: number | null = null;
 
 /** Start the lightweight notification loop (one timer, once) and run the first checks. */
@@ -453,11 +493,15 @@ export function initNotifications(app: App): void {
       void checkTaskDigest(app);
       void checkStudyBlocks(app);
       void checkAdminAlerts(app);
+      void checkTimetableSetup(app);
     }, 60000);
   }
   void checkTaskDigest(app);
   void checkStudyBlocks(app);
   void checkAdminAlerts(app);
+  void checkTimetableSetup(app);
+  // A brand-new student may still be finishing onboarding: try again in a few seconds.
+  window.setTimeout(() => void checkTimetableSetup(app), 5000);
 }
 
 /** Runs when the app returns to the foreground or reconnects: catch up quietly. */
@@ -465,5 +509,7 @@ export function notificationsOnResume(app: App): void {
   void syncNativeSchedule();
   void syncNativeBackground(app);
   void checkTaskDigest(app);
+  void checkStudyBlocks(app);
   void checkAdminAlerts(app);
+  void checkTimetableSetup(app);
 }
