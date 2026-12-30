@@ -153,23 +153,17 @@ curl http://127.0.0.1:3001/api/health
 
 It should return JSON with `"status":"ok"` and the version number.
 
-## 6. Open the site from your other devices
+## 6. Open the site from other devices (HTTPS only)
 
-1. Find the server IP again if it may have changed: `hostname -I`.
-2. If a firewall is active on Debian, allow TCP port 3001:
-   ```bash
-   sudo ufw status
-   sudo ufw allow 3001/tcp
-   ```
-   (If `ufw` is not installed, there is usually no firewall rule to add.)
-3. On your PC, phone or tablet on the same Wi-Fi/LAN, open:
-   `http://192.168.1.118:3001`
-4. In the Windows and Android apps, enter `http://192.168.1.118:3001` in
-   **Account**. The Android app uses this address by default.
+The public site runs at `https://keystone.ddnsfree.com`. Put the server behind an HTTPS
+reverse proxy (for example Caddy) that forwards to port 3001 and sends
+`X-Forwarded-Proto: https`. Keep plain HTTP closed to the public; the server redirects
+`http://keystone.ddnsfree.com` requests to HTTPS and sends strict security headers.
 
-Keep this server inside the house. Do not forward port 3001 on your router to
-the internet. If you need access from outside, use a VPN such as Tailscale or
-WireGuard.
+The website, the Windows app and the Android app always use
+`https://keystone.ddnsfree.com`. There is no server address field in any app and no
+plain HTTP support: users only enter their email and password, and work syncs through
+that HTTPS server.
 
 ## 7. Update the server
 

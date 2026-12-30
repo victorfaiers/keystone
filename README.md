@@ -131,7 +131,7 @@ timetable comes from your own imported school calendar.
   plan** holds revision jobs. Make your own lists too. Tasks link to subjects and RAG
   subtopics, open the focus timer on Start, and show up on Home, Calendar, subject
   pages and the subject cards.
-- **Sync your way** — your own Keystone server with an account, **Sync with a code**
+- **Sync your way** — a Keystone account on `https://keystone.ddnsfree.com`, **Sync with a code**
   with no account at all (one `XXXX-XXXX-XXXX-XXXX` code shares a workspace across
   your devices; the landing page has a **Sync without an account** button), encrypted
   peer-to-peer through a relay (ChaCha20-Poly1305, the relay never stores data), or
@@ -275,7 +275,7 @@ username “Victor” and every permission at startup).
 
 | Feature | How it works |
 | --- | --- |
-| **Account** | Create an account or sign in inside the app (or on the welcome page at `/`). Passwords are stored hashed (PBKDF2) on your server, and the browser gets an HttpOnly session cookie. Your work is stored in the same SQLite database (`keystone.db`), so it is safe if a device is lost. |
+| **Account** | Create an account or sign in inside the app (or on the welcome page at `/`). Passwords are stored hashed (PBKDF2) on the Keystone server, and the browser gets an HttpOnly session cookie. Your work is stored in the same SQLite database (`keystone.db`), so it is safe if a device is lost. |
 | **Cloud sync** | On by default. Every device signed in to the same account shows the same profile, cards, notes, tasks, RAG colours, review history, imported timetable, calendar, revision plan, Pomodoro settings and focus log, preferences and exam-practice data (attempts, mistakes, mocks, planner, Cover & Check). Changes merge per item with newest wins, including when two devices edit while offline; lists are kept as one document per item, so additions from both devices are kept. A fresh device pulls everything as soon as you sign in. |
 | **Offline and reconnect** | Everything works offline and saves on the device. The sync pill shows **Offline mode**, and changes sync by themselves when you reconnect. |
 | **Opt out of server storage** | Turn off **Store my work on this server** in the account tab. The server deletes the cloud copy, keeps only your name, email and password hash, and refuses further sync for that account until you turn it back on. Your work stays on the device. |
@@ -342,20 +342,20 @@ apps, so backlinks, missing links and headings work in Keystone's preview.
 
 ```bash
 keystone vault-sync --vault ~/Vault --state ~/.keystone-vault.json \
-  --server https://study.example.com --code XXXX-XXXX-XXXX-XXXX
+  --code XXXX-XXXX-XXXX-XXXX
 # vault-only mirror (no server):
 keystone vault-sync --vault "C:\Users\you\Vault" --state "C:\Users\you\.keystone-vault.json"
 ```
 
-The CLI keeps its own state file (`--state`). Without `--server` and `--code` it only
-mirrors the vault into that local file. To sync an older share-code workspace, pass
-the server and its sync code (or set `KEYSTONE_SERVER_URL` and `KEYSTONE_SYNC_CODE`).
+The CLI keeps its own state file (`--state`). Without `--code` it only mirrors the
+vault into that local file. With `--code` it syncs through the fixed Keystone server
+(`https://keystone.ddnsfree.com`); you can also set `KEYSTONE_SYNC_CODE`.
 Account workspaces are tied to the signed-in session, so the app uses **Account &
 sync** for them instead. `keystone-server` is built at `target/release/keystone-server` (on Windows
 `keystone-server.exe`). Example scheduled task:
 
 ```powershell
-schtasks /Create /SC HOURLY /TN "Keystone Vault Sync" /TR "C:\Keystone\keystone-server.exe vault-sync --vault C:\Users\you\Vault --state C:\Users\you\.keystone-vault.json --server http://localhost:3000 --code XXXX-XXXX-XXXX-XXXX"
+schtasks /Create /SC HOURLY /TN "Keystone Vault Sync" /TR "C:\Keystone\keystone-server.exe vault-sync --vault C:\Users\you\Vault --state C:\Users\you\.keystone-vault.json --code XXXX-XXXX-XXXX-XXXX"
 ```
 
 The CLI also creates and merges offline handoff files:
@@ -374,27 +374,21 @@ with no network. It is not a browser shortcut to a website.
   `workspace-state.json` in the app data folder (temporary file, then rename), so a
   crash, update or WebView storage clean-up cannot lose work. The app reads it back at
   launch before any network call.
-- **Built-in local server** — a Keystone API server (accounts, sync storage, AI proxy
-  and encrypted P2P relay from `keystone-server`) starts inside the app on a random
-  `127.0.0.1` port. Local accounts and local sync work with no setup; set
-  `OMNIROUTE_API_KEY` (and optionally `OMNIROUTE_BASE_URL`) or `KEYSTONE_AI_CONFIG`
-  as environment variables, or put `ai.config.json` in the folder the app starts from,
-  to enable AI through it.
-- **Your Keystone server** — open **Account**, enter your server address in
-  **Keystone server URL** and sign in with the account you use on the web. The app
-  then downloads your profile, timetable, calendar, revision plan, Pomodoro log,
-  practice data, notes and cards and syncs by default; edits made offline merge when
-  you reconnect. App shells sign in with a bearer session token and the server allows
-  the `tauri.localhost` origin, so this works where browser cookies cannot cross sites.
+- **Fixed Keystone server** — the app has no local server and no server address field.
+  Open **Account**, sign in with your email and password (or create an account), and
+  the app talks only to `https://keystone.ddnsfree.com` over HTTPS. It downloads your
+  profile, timetable, calendar, revision plan, Pomodoro log, practice data, notes and
+  cards and syncs by default; edits made offline merge when you reconnect. App shells
+  sign in with a bearer session token and the server allows the `tauri.localhost`
+  origin, so this works where browser cookies cannot cross sites.
 - **Desktop controls** — keyboard shortcuts (Ctrl/⌘ K and the rest) stay available on
   Windows; touch devices hide them.
 
 **Offline:** onboarding, Smart Mix, recall, decks and cards, notes and Markdown
 preview, tasks, exam sprint, timetable and calendar, exam practice, local backups,
-handoff files, vault folder sync (preview and `.keystone-trash`) and the built-in
-local server all work with no network. Live account sync, P2P with other devices and
-hosted AI answers need a reachable Keystone server; the app shows offline mode and
-reconnects by itself.
+handoff files and vault folder sync (preview and `.keystone-trash`) all work with no
+network. Live account sync, P2P with other devices and hosted AI answers need the
+Keystone server over HTTPS; the app shows offline mode and reconnects by itself.
 
 ```powershell
 # Prerequisites: Rust, Node.js 20+, Microsoft C++ Build Tools, WebView2 (built into Windows 10/11)
@@ -427,12 +421,12 @@ the APK. All content is available offline from the first launch: onboarding, Sma
 Mix, flashcards, notes, tasks, timetable and calendar, exam practice, exam sprint,
 local backups, handoff files and progress tracking.
 
-- **Sign in and sync** — open **Account**, enter your Keystone server address
-  (required in the Android app) and sign in. Your timetable, calendar, revision plan,
-  Pomodoro log, practice data, notes and cards download to the phone and sync by
-  default; offline edits merge when you reconnect. The app keeps a bearer session
-  token, so sign-in and sync work from the app's WebView to your server (use HTTPS in
-  public; Android may block a plain `http://` server address on a local network).
+- **Sign in and sync** — open **Account** and sign in with your email and password.
+  The app always uses `https://keystone.ddnsfree.com` over HTTPS; there is no server
+  address to enter. Your timetable, calendar, revision plan, Pomodoro log, practice
+  data, notes and cards download to the phone and sync by default; offline edits
+  merge when you reconnect. The app keeps a bearer session token, so sign-in and sync
+  work from the app's WebView to the fixed server.
 - **Made for a phone** — keyboard-shortcut hints, shortcut lists and palette key
   hints are hidden on touch screens and in the Android app; tap targets are larger;
   inputs use a 16 px font so Android does not zoom on focus; the safe-area fix keeps
@@ -449,10 +443,9 @@ local backups, handoff files and progress tracking.
 - **Native workspace autosave** — the workspace is written atomically to
   `workspace-state.json` in the app data folder and restored at launch, so the study
   desk is on screen without waiting for a download.
-- **Limits** — the Android shell does not run a local API server, so accounts and AI
-  need a reachable Keystone server address. The Android app defaults to
-  `http://192.168.1.118:3001` and accepts a plain `http://` address on your home
-  network. Live vault folder sync is disabled on
+- **Limits** — the Android shell does not run a local API server, and it blocks plain
+  HTTP. Accounts, sync and AI work whenever `https://keystone.ddnsfree.com` is
+  reachable. Live vault folder sync is disabled on
   phones; use notes sync, handoff files or Markdown import. The Android UI is the
   shared Keystone web client inside the Rust host, while the home screen widgets are
   native Android `RemoteViews`, and startup time has not been measured on a physical
@@ -632,8 +625,7 @@ Keystone is offline-first on all three platforms:
   not read. Cloze cards use `{{c1::answer}}` and are exported with `#html:true`.
 - **Bluetooth / cable transfer** means moving the `.keystone` handoff file with your
   device's normal file sharing. The app does not drive Bluetooth radios itself.
-- **P2P** needs a reachable Keystone relay (your Keystone server). The desktop app's
-  local server listens only on `127.0.0.1` and cannot relay to other devices. P2P swaps
+- **P2P** uses the Keystone relay at `https://keystone.ddnsfree.com`. P2P swaps
   full encrypted snapshots; nothing is stored on the relay. A snapshot must fit in one
   relay message of 32 MB; for very large workspaces use server sync or an offline
   handoff file.

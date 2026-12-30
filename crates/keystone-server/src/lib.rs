@@ -32,6 +32,9 @@ use uuid::Uuid;
 
 pub const MAX_SYNC_RECORDS: usize = 10_000;
 const MAX_WS_RELAY_BYTES: usize = 32_000_000;
+/// The one public Keystone server address. Clients and the CLI always use it over HTTPS.
+pub const KEYSTONE_SERVER_URL: &str = "https://keystone.ddnsfree.com";
+const PUBLIC_HOST: &str = "keystone.ddnsfree.com";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AiConfig {
@@ -182,6 +185,8 @@ pub struct AppState {
     started: Instant,
     /// Server AI requests used today per account: (UTC day key, count). Kept in memory.
     ai_usage: Arc<StdMutex<HashMap<String, (String, u32)>>>,
+    /// Recent failed sign-in attempts per email and client address: (first, last, count).
+    login_failures: Arc<StdMutex<HashMap<String, (Instant, Instant, u32)>>>,
 }
 
 impl AppState {
@@ -213,6 +218,7 @@ impl AppState {
             updating_since: Arc::new(StdMutex::new(None)),
             started: Instant::now(),
             ai_usage: Arc::new(StdMutex::new(HashMap::new())),
+            login_failures: Arc::new(StdMutex::new(HashMap::new())),
         }
     }
 
@@ -730,8 +736,12 @@ pub async fn http_sync(
     since: u64,
     records: Vec<SyncRecord>,
 ) -> Result<SyncResponse, String> {
+    let server = server.trim().trim_end_matches('/');
+    if !server.starts_with("https://") {
+        return Err("The Keystone server must use https://.".into());
+    }
     let workspace = derive_workspace_id(code);
-    let url = format!("{}/api/sync", server.trim_end_matches('/'));
+    let url = format!("{server}/api/sync");
     let res = client
         .post(&url)
         .json(&SyncRequest { workspace, since, records })
@@ -1096,23 +1106,45 @@ fn wants_session_token(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
-fn session_cookie(token: &str, headers: &HeaderMap) -> String {
-    let https = headers
+/// True for plain local development and test requests (no TLS needed there).
+fn is_local_host_header(host_header: &str) -> bool {
+    host_header.is_empty()
+        || host_header == "localhost"
+        || host_header.starts_with("localhost:")
+        || host_header == "127.0.0.1"
+        || host_header.starts_with("127.0.0.1:")
+        || host_header.starts_with("[::1]")
+}
+
+/// True when the request came over HTTPS: a proxy says `x-forwarded-proto: https`, or the
+/// request uses any public host. Plain localhost requests in tests stay usable without TLS.
+fn is_https_request(headers: &HeaderMap) -> bool {
+    let proto = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.eq_ignore_ascii_case("https"))
-        .unwrap_or(false);
-    let secure = if https { "; Secure" } else { "" };
+        .and_then(|v| v.split(',').next())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !proto.is_empty() {
+        return proto == "https" || proto == "wss";
+    }
+    let host = headers
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    !is_local_host_header(&host)
+}
+
+fn session_cookie(token: &str, headers: &HeaderMap) -> String {
+    let secure = if is_https_request(headers) { "; Secure" } else { "" };
     format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}{secure}", 365 * 24 * 60 * 60)
 }
 
 fn clear_cookie(headers: &HeaderMap) -> String {
-    let https = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.eq_ignore_ascii_case("https"))
-        .unwrap_or(false);
-    format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{}", if https { "; Secure" } else { "" })
+    let secure = if is_https_request(headers) { "; Secure" } else { "" };
+    format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{secure}")
 }
 
 fn auth_payload(state: &AppState, account: &Account) -> Value {
@@ -1180,16 +1212,86 @@ pub async fn register(
     }
 }
 
+const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
+const LOGIN_LOCK: Duration = Duration::from_secs(5 * 60);
+const LOGIN_MAX_FAILURES: u32 = 8;
+const LOGIN_MAX_KEYS: usize = 4096;
+
+/// Keys that identify a sign-in attempt: the email, plus the client address when a proxy sends it.
+fn login_keys(req: &LoginRequest, headers: &HeaderMap) -> Vec<String> {
+    let mut keys = vec![format!("email:{}", req.email.trim().to_ascii_lowercase())];
+    let ip = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| headers.get("x-real-ip").and_then(|v| v.to_str().ok()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()));
+    if let Some(ip) = ip {
+        keys.push(format!("ip:{ip}"));
+    }
+    keys
+}
+
+/// Seconds until this attempt is allowed, when a key had too many recent failures.
+fn login_retry_after(state: &AppState, keys: &[String]) -> Option<u64> {
+    let map = state.login_failures.lock().ok()?;
+    keys.iter().find_map(|key| {
+        let (first, last, count) = map.get(key)?;
+        if *count >= LOGIN_MAX_FAILURES && first.elapsed() < LOGIN_WINDOW && last.elapsed() < LOGIN_LOCK {
+            Some(LOGIN_LOCK.saturating_sub(last.elapsed()).as_secs().max(1))
+        } else {
+            None
+        }
+    })
+}
+
+fn note_login_failure(state: &AppState, keys: &[String]) {
+    let Ok(mut map) = state.login_failures.lock() else { return };
+    let now = Instant::now();
+    if map.len() > LOGIN_MAX_KEYS {
+        map.retain(|_, (first, last, _)| first.elapsed() < LOGIN_WINDOW && last.elapsed() < LOGIN_WINDOW);
+    }
+    for key in keys {
+        let entry = map.entry(key.clone()).or_insert((now, now, 0));
+        if entry.0.elapsed() >= LOGIN_WINDOW {
+            *entry = (now, now, 0);
+        }
+        entry.1 = now;
+        entry.2 += 1;
+    }
+}
+
+fn clear_login_failures(state: &AppState, keys: &[String]) {
+    if let Ok(mut map) = state.login_failures.lock() {
+        for key in keys {
+            map.remove(key);
+        }
+    }
+}
+
 /// Sign in with email and password. Sets an HttpOnly session cookie.
 pub async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Response {
+    let keys = login_keys(&req, &headers);
+    if let Some(wait) = login_retry_after(&state, &keys) {
+        return error_json(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_attempts",
+            format!("Too many sign-in attempts. Wait {wait} seconds, then try again."),
+        );
+    }
     let account = match state.db.login(&req.email, &req.password) {
         Ok(a) => a,
-        Err(e) => return auth_error(e),
+        Err(e) => {
+            note_login_failure(&state, &keys);
+            return auth_error(e);
+        }
     };
+    clear_login_failures(&state, &keys);
     match state.db.create_session(&account.id) {
         Ok(token) => session_reply(&state, &account, &token, &headers),
         Err(e) => auth_error(e),
@@ -3843,59 +3945,70 @@ pub fn api_router(state: AppState) -> Router {
         .layer(cors_layer())
 }
 
+/// Send the public site to HTTPS, add strict security headers, and stop other sites from
+/// framing Keystone or reading API replies. Local test requests keep working.
+async fn https_and_security_headers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let host_header = req
+        .headers()
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let host = host_header.split(':').next().unwrap_or("").to_string();
+    let proto = req
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    // Only localhost may use plain HTTP. Any public host over HTTP is sent to HTTPS.
+    if !is_local_host_header(&host_header) && proto != "https" && proto != "wss" {
+        let path = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
+        let target = format!("https://{host_header}{path}");
+        if let Ok(value) = HeaderValue::from_str(&target) {
+            return Response::builder()
+                .status(StatusCode::PERMANENT_REDIRECT)
+                .header(axum::http::header::LOCATION, value)
+                .body(Body::empty())
+                .unwrap_or_else(|_| error_json(StatusCode::PERMANENT_REDIRECT, "https_required", "Use https://keystone.ddnsfree.com."));
+        }
+    }
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff"));
+    headers.insert(HeaderName::from_static("x-frame-options"), HeaderValue::from_static("SAMEORIGIN"));
+    headers.insert(HeaderName::from_static("referrer-policy"), HeaderValue::from_static("strict-origin-when-cross-origin"));
+    headers.insert(HeaderName::from_static("permissions-policy"), HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=()"));
+    headers.insert(HeaderName::from_static("cross-origin-opener-policy"), HeaderValue::from_static("same-origin"));
+    if host == PUBLIC_HOST || proto == "https" {
+        headers.insert(HeaderName::from_static("strict-transport-security"), HeaderValue::from_static("max-age=31536000; includeSubDomains"));
+    }
+    res
+}
+
 /// Origins of the Windows and Android app shells (Tauri 2). They call the API from the WebView,
 /// which is a different origin from a Keystone server, so the server must name them explicitly
 /// and allow credentials; a wildcard `*` is rejected by browsers on signed-in requests.
+/// No other site may call the API: the website uses its own origin.
 fn app_shell_origins() -> Vec<HeaderValue> {
     [
         "http://tauri.localhost",
         "https://tauri.localhost",
         "tauri://localhost",
-        "http://localhost:1420",
-        "http://127.0.0.1:1420",
     ]
     .iter()
     .filter_map(|origin| HeaderValue::from_str(origin).ok())
     .collect()
 }
 
-/// Normalise one browser origin for CORS: `http(s)://host[:port]` with no path, query or user info.
-pub fn normalize_cors_origin(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
-        ("https", rest)
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
-        ("http", rest)
-    } else {
-        return None;
-    };
-    let authority = rest.split('/').next().unwrap_or("").trim();
-    if authority.is_empty() || authority.contains(char::is_whitespace) || authority.contains('@') || authority.contains('?') || authority.contains('#') {
-        return None;
-    }
-    Some(format!("{scheme}://{authority}"))
-}
-
-/// Extra origins allowed to call the API from a browser (`KEYSTONE_CORS_ORIGINS`, comma-separated).
-/// Useful when the web client is hosted on a different origin from the API server.
-fn extra_cors_origins() -> Vec<HeaderValue> {
-    std::env::var("KEYSTONE_CORS_ORIGINS")
-        .unwrap_or_default()
-        .split(',')
-        .filter_map(normalize_cors_origin)
-        .filter_map(|origin| HeaderValue::from_str(&origin).ok())
-        .collect()
-}
-
 fn cors_layer() -> CorsLayer {
-    let mut origins = app_shell_origins();
-    for origin in extra_cors_origins() {
-        if !origins.contains(&origin) {
-            origins.push(origin);
-        }
-    }
     CorsLayer::new()
-        .allow_origin(AllowOrigin::list(origins))
+        .allow_origin(AllowOrigin::list(app_shell_origins()))
         .allow_credentials(true)
         .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
         // tower-http requires an explicit header list when credentials are allowed.
@@ -3994,6 +4107,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app/{*path}", get(make_handler()))
         .fallback_service(root_files)
         .layer(TraceLayer::new_for_http())
+        .layer(axum::middleware::from_fn(https_and_security_headers))
 }
 
 #[cfg(test)]

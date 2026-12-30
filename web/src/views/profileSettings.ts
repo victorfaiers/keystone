@@ -168,7 +168,8 @@ export function aiPlanPanel(app: App): string {
   const remaining = plan?.remaining;
   const own = loadOwnAiKey();
   const active = ownAiKeyActive();
-  const preset = AI_PROVIDER_PRESETS.find((p) => p.key === (own.provider || 'openai')) || AI_PROVIDER_PRESETS[1];
+  const presets = AI_PROVIDER_PRESETS.filter((p) => !p.base_url || p.base_url.startsWith('https://'));
+  const preset = presets.find((p) => p.key === (own.provider || 'openai')) || AI_PROVIDER_PRESETS[1];
   let usageHtml = '';
   if (!account) {
     usageHtml = `<p class="field-help">${icon('info')} <span>Sign in to use the server AI on the Free Plan. Without an account you can still add your own API key below and use every AI feature.</span></p>`;
@@ -185,7 +186,7 @@ export function aiPlanPanel(app: App): string {
       <p class="field-help">${icon('sparkles')} <span><strong>Free Plan:</strong> 15 requests a day and shorter answers. <strong>PRO:</strong> 120 requests a day and longer answers. <strong>VIP and Owner:</strong> unlimited requests. The server owner can change your plan in the admin panel.</span></p>
     </div>
     <div class="settings-block ai-own-block ${active ? 'is-on' : ''}">
-      <div class="settings-block-head"><h3>${icon('key-round')} Use my own API key</h3><span>${active ? 'On · your provider' : own.enabled ? 'On · add the missing details' : 'Off · using server AI'}</span></div>
+      <div class="settings-block-head"><h3>${icon('key-round')} Use my own API key</h3><span>${active ? 'On · your provider' : own.enabled ? 'On · HTTPS base URL needed' : 'Off · using server AI'}</span></div>
       <label class="prefs-toggle profile-toggle">
         <input type="checkbox" data-change="ai-own-key-enabled" ${own.enabled ? 'checked' : ''} />
         <span class="profile-toggle-icon">${icon('key-round')}</span>
@@ -195,7 +196,7 @@ export function aiPlanPanel(app: App): string {
         <div class="profile-form-grid">
           <div class="field"><label class="field-label" for="own-ai-provider">Provider</label>
             <select class="select" id="own-ai-provider" name="provider" data-change="ai-own-provider">
-              ${AI_PROVIDER_PRESETS.map((p) => `<option value="${esc(p.key)}" ${p.key === own.provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
+              ${presets.map((p) => `<option value="${esc(p.key)}" ${p.key === own.provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
             </select></div>
           <div class="field"><label class="field-label" for="own-ai-model">Model</label>
             <input class="input" id="own-ai-model" name="model" type="text" value="${esc(own.model || preset.model)}" placeholder="${esc(preset.model || 'Model name')}" spellcheck="false" autocomplete="off" /></div>
@@ -210,7 +211,7 @@ export function aiPlanPanel(app: App): string {
           <button type="button" class="btn btn-ghost btn-sm" data-action="ai-own-key-clear">${icon('trash-2')} Remove key</button>
         </div>
       </form>` : ''}
-      <p class="field-help">${icon('info')} <span>Works with OpenAI, OpenRouter, Groq, Google Gemini, DeepSeek, Mistral, xAI, a local Ollama server or any OpenAI-compatible endpoint. With your own key on, AI uses your provider even when you are signed out. The server AI keeps your Keystone notes and data private either way.</span></p>
+      <p class="field-help">${icon('info')} <span>Works with OpenAI, OpenRouter, Groq, Google Gemini, DeepSeek, Mistral, xAI or any OpenAI-compatible endpoint over HTTPS. With your own key on, AI uses your provider even when you are signed out. The server AI keeps your Keystone notes and data private either way.</span></p>
     </div>`;
 }
 

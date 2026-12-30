@@ -61,9 +61,9 @@ Open the website at `http://localhost:3000`, the app at
 `http://localhost:3000/app/`, and the server health check at
 `http://localhost:3000/api/health`.
 
-### Beta server on a house computer (LAN)
+### Server on a separate computer (HTTPS only)
 
-Run the server on a separate computer in the house and use it from every device:
+Run the server on a separate computer or VPS and reach it over HTTPS only:
 
 1. Clone the project on that computer: `git clone https://github.com/victorfaiers/keystone`,
    then run `npm run setup` in the clone (needs Node.js 20+ and Rust).
@@ -78,12 +78,11 @@ Run the server on a separate computer in the house and use it from every device:
      adds a Startup folder shortcut that runs the same runner at logon.
    - Linux / macOS: `bash scripts/run-server.sh` at boot (for example a systemd
      unit with `Restart=always`).
-4. Allow the server port in the server computer's firewall (3000 by default; 3001
-   in the example below). Other devices open `http://<server-ip>:<port>` (for example
-   `http://192.168.1.118:3001`). Enter that
-   address in Account in the Windows and Android apps. The Android app uses
-   `http://192.168.1.118:3001` by default and accepts plain `http://` addresses on
-   the home network.
+4. Publish the server over HTTPS at `https://keystone.ddnsfree.com` (for example with
+   Caddy or Nginx in front of the server port, forwarded with `X-Forwarded-Proto: https`).
+   The Windows and Android apps always use that address over HTTPS, and there is no
+   server address field in any app. Keep plain HTTP closed to the public and let the
+   proxy redirect it to HTTPS.
 5. Update the server from **Settings → Data & updates → Server admin** (signed in
    as the admin account, or with the admin token), or run `npm run update` on the
    server.
@@ -270,7 +269,6 @@ If GitHub cannot be reached, the download page falls back to files in `downloads
 | `KEYSTONE_GITHUB_TOKEN` | empty | Token for a private repository or higher GitHub API limits |
 | `KEYSTONE_RELEASES_URL` | empty | Overrides the Releases link (default: the repository's Releases page) |
 | `KEYSTONE_AI_CONFIG` | `ai.config.json` | Path to the AI provider config file |
-| `KEYSTONE_CORS_ORIGINS` | empty | Extra browser origins allowed to call the API (comma-separated), for a web client hosted on another origin. The Windows and Android app origins are always allowed |
 | `KEYSTONE_ADMIN_EMAIL` | `faiersvictor@gmail.com` | Email of the account that can use **Settings → Data & updates → Server admin** without a token. The account must exist when the server starts, so a new registration cannot claim it. Use `off` to turn the account off |
 | `KEYSTONE_ADMIN_TOKEN` | empty | Extra secret token for **Settings → Data & updates → Server admin**. Use a long random value and keep it secret. Empty turns the token off |
 | `KEYSTONE_APP_DIR` | `.` | Project folder (git checkout) that the admin update pulls and rebuilds |

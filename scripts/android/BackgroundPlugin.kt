@@ -117,7 +117,7 @@ object BackgroundScheduler {
         val config = BackgroundStore.readConfig(context)
         val enabled = config.optBoolean("enabled", false) &&
             config.optString("token", "").isNotBlank() &&
-            config.optString("serverUrl", "").isNotBlank()
+            config.optString("serverUrl", "").startsWith("https://")
         try {
             val app = context.applicationContext
             val manager = app.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
@@ -178,7 +178,8 @@ class KeystoneBackgroundJobService : JobService() {
         if (!config.optBoolean("enabled", false)) return
         val token = config.optString("token", "")
         val server = config.optString("serverUrl", "").trim().trimEnd('/')
-        if (token.isBlank() || server.isBlank()) return
+        // HTTPS only: the app never sends the session token over plain http.
+        if (token.isBlank() || !server.startsWith("https://")) return
 
         val prefs = BackgroundStore.prefs(context)
         val since = prefs.getLong("since", 0L)

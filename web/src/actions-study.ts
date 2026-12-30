@@ -2622,7 +2622,7 @@ async function signOut(app: App): Promise<void> {
   }
   // Offline or the last sync failed: keep this device's copy, but mark it as belonging to a
   // signed-out account so the next account that signs in here starts clean instead of inheriting it.
-  saveCloudMeta({ ...before, serverUrl: before.serverUrl || '', connected: false, code: accountCode, cursor: 0, sessionToken: '' });
+  saveCloudMeta({ ...before, connected: false, code: accountCode, cursor: 0, sessionToken: '' });
   app.ui.cloudStatus = 'offline';
   app.ui.cloudMessage = '';
   app.ui.authGate = true;

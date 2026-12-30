@@ -8,7 +8,7 @@ import init, {
   sealP2p,
   workspaceId,
 } from './wasm/keystone_wasm.js';
-import { DEFAULT_SERVER_URL, GITHUB_REPO, LEGACY_SERVER_URLS } from './serverConfig';
+import { GITHUB_REPO, KEYSTONE_SERVER_URL } from './serverConfig';
 import type {
   AccountPayload, AccountState, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, OwnAiKey, PlanInfo, ServerInfo, ServerUpdateStatus, SocialPayload, StudyStats, StudySyncReply, Subject,
   SyncRecord, VaultFile, VaultPlan, Workspace,
@@ -753,7 +753,7 @@ export function saveOwnAiKey(value: OwnAiKey): void {
 /** True when a complete own AI key is switched on, so AI calls go straight to that provider. */
 export function ownAiKeyActive(): boolean {
   const own = loadOwnAiKey();
-  return Boolean(own.enabled && own.api_key.trim() && own.base_url.trim() && own.model.trim());
+  return Boolean(own.enabled && own.api_key.trim() && own.base_url.trim() && own.model.trim() && /^https:\/\//i.test(own.base_url.trim()));
 }
 
 function ownAiUrl(base: string): string {
@@ -762,6 +762,9 @@ function ownAiUrl(base: string): string {
 }
 
 async function ownAiChat(messages: ChatMsg[], options: AiChatOptions, own: OwnAiKey): Promise<string> {
+  if (!/^https:\/\//i.test(own.base_url.trim())) {
+    throw new AiRequestError('Your own AI base URL must start with https://. Change it in Settings → AI.', 'own_url');
+  }
   const wantsStream = Boolean(options.onDelta);
   let response: Response;
   try {
@@ -971,10 +974,6 @@ export function parseCards(text: string): GeneratedCard[] {
 
 declare global {
   interface Window {
-    /** Injected by the Tauri desktop shell with the port of its in-process API server. */
-    __KEYSTONE_LOCAL_API__?: string;
-    /** Injected by the Android shell with the Keystone server address used for this build. */
-    __KEYSTONE_DEFAULT_SERVER__?: string;
     /** Injected by the Android shell so the web client knows it runs inside the mobile app. */
     __KEYSTONE_MOBILE__?: boolean;
   }
@@ -992,29 +991,21 @@ export function isAppShell(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-/** Base URL of the local API server bundled into the desktop app (empty in a browser). */
-export function localApiBase(): string {
-  if (typeof window === 'undefined') return '';
-  return String(window.__KEYSTONE_LOCAL_API__ || '').trim().replace(/\/+$/, '');
+/** The fixed Keystone server address. There is no option to use a different server. */
+export function serverUrl(): string {
+  return KEYSTONE_SERVER_URL;
 }
 
-/** Server address compiled into the Android app, used when the user has not set one. */
-export function defaultMobileServer(): string {
-  if (!isMobileShell()) return '';
-  const injected = String(window.__KEYSTONE_DEFAULT_SERVER__ || '').trim().replace(/\/+$/, '');
-  return injected || DEFAULT_SERVER_URL.trim().replace(/\/+$/, '');
-}
-
-/** Base for API calls: desktop sidecar, then the saved Keystone server, then the Android default. */
+/**
+ * Base for API calls. The Windows and Android apps always call https://keystone.ddnsfree.com.
+ * The website calls the same server that served the page (https://keystone.ddnsfree.com).
+ */
 export function apiBase(): string {
-  const local = localApiBase();
-  if (local) return local;
-  const configured = (getCloudMeta().serverUrl || '').trim().replace(/\/+$/, '');
-  if (configured) return configured;
-  return defaultMobileServer();
+  if (typeof window === 'undefined') return '';
+  return isAppShell() ? KEYSTONE_SERVER_URL : '';
 }
 
-/** Where AI and health requests go: the local sidecar, saved server, Android default or same origin. */
+/** Where AI and health requests go. */
 function apiUrl(path: string): string {
   const base = apiBase();
   return base ? `${base}${path}` : path;
@@ -1111,41 +1102,40 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
 export async function fetchAppUpdate(version: string): Promise<AppUpdateInfo> {
   if (!isOnline()) throw new Error('You are offline. Keystone will check for app updates when you reconnect.');
   const platform = isMobileShell() ? 'android' : 'windows';
-  const base = apiBase();
   let serverError = '';
-  if (base || typeof window === 'undefined' || !/tauri\.localhost$/i.test(window.location.hostname)) {
-    try {
-      const response = await fetchWithTimeout(
-        `${base}/api/app/update?platform=${platform}&version=${encodeURIComponent(version)}`,
-        { cache: 'no-store' },
-        8000,
-      );
-      if (response.ok) {
-        const data = (await response.json()) as Partial<AppUpdateInfo> & { ok?: boolean; message?: string };
-        if (data.ok && data.latest_version && data.url) {
-          const url = data.url.startsWith('http') ? data.url : `${base}${data.url}`;
-          return {
-            ok: true,
-            platform: data.platform || platform,
-            latest_version: data.latest_version,
-            current_version: data.current_version || version,
-            available: Boolean(data.available && isNewerVersion(data.latest_version, version)),
-            file: typeof data.file === 'string' ? data.file : undefined,
-            url,
-            size: Number(data.size) || 0,
-            updated: Number(data.updated) || 0,
-            sha256: typeof data.sha256 === 'string' ? data.sha256 : '',
-          };
-        }
-        if (data.message) serverError = data.message;
-      } else {
-        serverError = `The update server returned ${response.status}. Check the server address and try again.`;
+  try {
+    const response = await fetchWithTimeout(
+      apiUrl(`/api/app/update?platform=${platform}&version=${encodeURIComponent(version)}`),
+      { cache: 'no-store' },
+      8000,
+    );
+    if (response.ok) {
+      const data = (await response.json()) as Partial<AppUpdateInfo> & { ok?: boolean; message?: string };
+      if (data.ok && data.latest_version && data.url) {
+        const url = data.url.startsWith('https://') ? data.url : data.url.startsWith('/') ? apiUrl(data.url) : '';
+        if (!url.startsWith('https://')) {
+          serverError = 'The update server offered an insecure link.';
+        } else {
+        return {
+          ok: true,
+          platform: data.platform || platform,
+          latest_version: data.latest_version,
+          current_version: data.current_version || version,
+          available: Boolean(data.available && isNewerVersion(data.latest_version, version)),
+          file: typeof data.file === 'string' ? data.file : undefined,
+          url,
+          size: Number(data.size) || 0,
+          updated: Number(data.updated) || 0,
+          sha256: typeof data.sha256 === 'string' ? data.sha256 : '',
+        };
       }
-    } catch {
-      serverError = base ? `Could not reach the Keystone server at ${base}.` : 'The update server could not be reached.';
+      }
+      if (data.message) serverError = data.message;
+    } else {
+      serverError = `The update server returned ${response.status}. Try again.`;
     }
-  } else {
-    serverError = 'Add your Keystone server address in Account to check for app updates.';
+  } catch {
+    serverError = 'Could not reach the Keystone server. Check your connection and try again.';
   }
   // Fallback: ask GitHub directly, so updates still work away from the Keystone server.
   try {
@@ -1204,21 +1194,11 @@ export async function installNativeUpdate(url: string): Promise<void> {
 // ----------------------------- cloud sync -----------------------------
 
 export function defaultCloudMeta(): CloudMeta {
-  return { serverUrl: '', code: '', autoSync: true, connected: false, cursor: 0, lastSyncAt: null };
+  return { code: '', autoSync: true, connected: false, cursor: 0, lastSyncAt: null };
 }
 
 export function getCloudMeta(): CloudMeta {
-  const meta = loadJson<CloudMeta>(STORAGE.sync, defaultCloudMeta());
-  const saved = (meta.serverUrl || '').trim().replace(/\/+$/, '');
-  if (saved && isMobileShell() && LEGACY_SERVER_URLS.some((url) => url.replace(/\/+$/, '') === saved)) {
-    const current = defaultMobileServer();
-    if (current && current !== saved) {
-      const migrated: CloudMeta = { ...meta, serverUrl: current };
-      saveJson(STORAGE.sync, migrated);
-      return migrated;
-    }
-  }
-  return meta;
+  return loadJson<CloudMeta>(STORAGE.sync, defaultCloudMeta());
 }
 
 export function saveCloudMeta(meta: CloudMeta): void {
@@ -1253,12 +1233,12 @@ export function hasAuthToken(): boolean {
 
 /**
  * What the Android background worker needs to check for alerts while the app is closed.
- * It returns the saved server address and the app session token; the native side keeps
- * them in private app storage and never sends them anywhere except that Keystone server.
+ * It returns the fixed Keystone server address and the app session token; the native side
+ * keeps them in private app storage and never sends them anywhere except that server.
  */
 export function nativeBackgroundAuth(): { serverUrl: string; token: string; code: string } {
   return {
-    serverUrl: apiBase(),
+    serverUrl: serverUrl(),
     token: currentAuthToken(),
     code: (getCloudMeta().code || '').trim(),
   };
@@ -1284,10 +1264,9 @@ export async function checkSignedIn(timeoutMs = 2500): Promise<AccountPayload | 
   }
 }
 
-export function resolveServerBase(serverUrl: string): string {
-  const trimmed = serverUrl.trim().replace(/\/+$/, '');
-  if (trimmed) return trimmed;
-  // Desktop shell: its in-process API server. Mobile shell: the saved or compiled-in server.
+export function resolveServerBase(): string {
+  // The Keystone server is fixed: apps always call https://keystone.ddnsfree.com and the
+  // website calls the server that served it.
   const base = apiBase();
   return base || window.location.origin;
 }
@@ -1305,12 +1284,11 @@ export function isSyncUnreachable(error: unknown): boolean {
 }
 
 export async function syncTransport(
-  serverUrl: string,
   workspace: string,
   since: number,
   records: SyncRecord[],
 ): Promise<{ cursor: number; records: SyncRecord[]; applied: number; ignored: number }> {
-  const base = resolveServerBase(serverUrl);
+  const base = resolveServerBase();
   const url = base === window.location.origin ? '/api/sync' : `${base}/api/sync`;
   let response: Response;
   try {
@@ -1360,7 +1338,6 @@ export class P2PClient {
   private handlers: P2PHandlers;
 
   constructor(
-    private serverUrl: string,
     code: string,
     private getRecords: () => SyncRecord[],
     handlers: P2PHandlers,
@@ -1382,9 +1359,9 @@ export class P2PClient {
     this.setStatus('connecting', 'Connecting to the relay…');
     let base: URL;
     try {
-      base = new URL(resolveServerBase(this.serverUrl));
+      base = new URL(resolveServerBase());
     } catch {
-      this.setStatus('error', 'That server URL is not valid.');
+      this.setStatus('error', 'Could not connect to the Keystone relay.');
       return;
     }
     base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1404,10 +1381,10 @@ export class P2PClient {
     socket.onclose = () => {
       if (this.socket !== socket) return;
       this.socket = null;
-      if (!this.manualClose) this.setStatus('error', 'The relay connection closed. Check the server URL and try again.');
+      if (!this.manualClose) this.setStatus('error', 'The relay connection closed. Check your connection and try again.');
     };
     socket.onerror = () => {
-      if (this.socket === socket) this.setStatus('error', 'The peer relay connection failed. Check the server URL.');
+      if (this.socket === socket) this.setStatus('error', 'The peer relay connection failed. Check your connection and try again.');
     };
     socket.onmessage = (event) => {
       if (this.socket !== socket) return;

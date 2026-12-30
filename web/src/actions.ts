@@ -1,7 +1,7 @@
 import type { App } from './app';
 import {
   P2PClient, STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, clearDeviceWorkspace, clearNativeStorage,
-  command, createLocalBackup, defaultMobileServer, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
+  command, createLocalBackup, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
   getCloudMeta, installNativeUpdate, isAiConfigured, isAppShell, isNewerVersion, isOnline, nativeInvoke, setGuestMode, startServerUpdate,
   isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards, replaceEngineFromJson, replaceWorkspaceFromRecords,
   restoreLocalBackup, saveAccountCache, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
@@ -2030,10 +2030,8 @@ function onNoteFieldInput(app: App, fieldName: string, value: string): void {
 function openSync(app: App): void {
   const meta = getCloudMeta();
   app.ui.syncDraft = {
-    serverUrl: meta.serverUrl || defaultMobileServer(),
     code: app.ui.account?.code || app.ui.syncDraft.code || meta.code,
     autoSync: meta.autoSync,
-    p2pServerUrl: app.ui.syncDraft.p2pServerUrl || '',
     p2pCode: app.ui.syncDraft.p2pCode || app.ui.account?.code || meta.code,
     joinMode: !meta.connected ? (isWorkspaceUntouched() ? 'replace' : 'merge') : app.ui.syncDraft.joinMode,
   };
@@ -2058,14 +2056,11 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
   const email = field(form, '[name="email"]').trim();
   const password = field(form, '[name="password"]');
   const name = mode === 'register' ? field(form, '[name="name"]').trim() : '';
-  const serverField = form.querySelector<HTMLInputElement>('[name="serverUrl"]');
-  const raw = serverField ? serverField.value.trim().replace(/\/+$/, '') : '';
   // Keep everything typed so an error lets the student fix one field and retry.
   setAuthDraft({
     name: mode === 'register' ? field(form, '[name="name"]') : '',
     email: field(form, '[name="email"]'),
     password,
-    serverUrl: serverField ? serverField.value : '',
   });
   app.ui.authError = '';
   if (mode === 'register' && name.length < 2) {
@@ -2088,19 +2083,7 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
     app.render();
     return;
   }
-  // Apps (Android, Windows) can sign in to a Keystone server the student enters here.
-  if (serverField) {
-    if (raw && !/^https?:\/\/[^\s/]+/i.test(raw)) {
-      app.ui.authError = 'Enter the full server address, starting with http:// or https://.';
-      app.render();
-      return;
-    }
-    // Plain http:// is allowed on phones so the Android app can reach a Keystone server on the
-    // home network. The Android build enables cleartext traffic and the LAN permission.
-    app.ui.syncDraft.serverUrl = raw;
-    const current = getCloudMeta();
-    if (raw !== (current.serverUrl || '')) saveCloudMeta({ ...current, serverUrl: raw });
-  }
+  // Apps (Android, Windows) and the website always sign in to the fixed Keystone server.
   const submit = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
   if (submit) {
     submit.disabled = true;
@@ -2155,7 +2138,7 @@ async function changeCloudSync(app: App, enabled: boolean): Promise<void> {
     saveAccountCache(app.ui.account);
     const meta = getCloudMeta();
     if (enabled) {
-      saveCloudMeta({ ...meta, serverUrl: meta.serverUrl || '', code: account.code, connected: true, cursor: 0, lastSyncAt: null });
+      saveCloudMeta({ ...meta, code: account.code, connected: true, cursor: 0, lastSyncAt: null });
       app.ui.syncDraft.code = account.code;
       app.ui.cloudStatus = 'offline';
       app.ui.cloudMessage = '';
@@ -2163,7 +2146,7 @@ async function changeCloudSync(app: App, enabled: boolean): Promise<void> {
       await app.syncCloud(false);
     } else {
       clearPendingRestore();
-      saveCloudMeta({ ...meta, serverUrl: meta.serverUrl || '', code: account.code, connected: false, cursor: 0, lastSyncAt: null });
+      saveCloudMeta({ ...meta, code: account.code, connected: false, cursor: 0, lastSyncAt: null });
       app.ui.cloudStatus = 'offline';
       app.ui.cloudMessage = '';
       app.toast('Cloud sync is off. The server copy is deleted; your work stays on this device.', 'success');
@@ -2214,7 +2197,6 @@ async function testAiConnection(app: App): Promise<void> {
 
 async function submitP2PStart(app: App, form: HTMLFormElement): Promise<void> {
   const d = app.ui.syncDraft;
-  d.p2pServerUrl = field(form, '#p2p-server-url').trim().replace(/\/+$/, '');
   const code = field(form, '#p2p-code').trim().toUpperCase();
   if (app.ui.p2p.active) {
     const client = app.p2pClient;
@@ -2233,7 +2215,6 @@ async function submitP2PStart(app: App, form: HTMLFormElement): Promise<void> {
   }
   d.p2pCode = code;
   const client = new P2PClient(
-    d.p2pServerUrl,
     code,
     () => command<{ records: SyncRecord[] }>('sync_records').data.records,
     {
@@ -2548,7 +2529,6 @@ export async function checkAppUpdate(app: App, options: { manual?: boolean } = {
     }
   } catch (error) {
     const raw = errMsg(error);
-    const server = getCloudMeta().serverUrl || defaultMobileServer() || window.location.origin;
     const network = /failed to fetch|networkerror|load failed|network request failed|abort/i.test(raw) || /Could not reach/i.test(raw);
     app.ui.appUpdate = {
       ...app.ui.appUpdate,
@@ -2558,7 +2538,7 @@ export async function checkAppUpdate(app: App, options: { manual?: boolean } = {
       error: !isOnline()
         ? 'You are offline. Keystone checks for app updates when you reconnect.'
         : network
-          ? `Could not check for app updates (${server}). Check your connection and server address.`
+          ? 'Could not check for app updates. Check your connection and try again.'
           : raw,
     };
     if (options.manual || app.ui.modal === 'settings' || app.ui.modal === 'app-update') {
@@ -2635,7 +2615,7 @@ async function checkUpdates(app: App): Promise<void> {
       app.ui.updateCheck = {
         loading: false,
         ok: false,
-        message: upd.message || 'Could not reach the Keystone server. Check your connection and server address.',
+        message: upd.message || 'Could not reach the Keystone server. Check your connection and try again.',
       };
     }
     app.render();
@@ -2865,7 +2845,7 @@ async function processBackupRestore(app: App, file: File): Promise<void> {
         try {
           await accountRestoreCloud(records);
           clearPendingRestore();
-          saveCloudMeta({ ...getCloudMeta(), serverUrl: getCloudMeta().serverUrl || '', code: account.code, connected: true, cursor: 0, lastSyncAt: Date.now() });
+          saveCloudMeta({ ...getCloudMeta(), code: account.code, connected: true, cursor: 0, lastSyncAt: Date.now() });
           app.toast('Backup restored on this device and in your account.', 'success');
         } catch (error) {
           savePendingRestore(accountEmail, records);

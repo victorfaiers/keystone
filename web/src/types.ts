@@ -598,7 +598,6 @@ export interface AppUpdateInfo {
 }
 
 export interface CloudMeta {
-  serverUrl: string;
   code: string;
   autoSync: boolean;
   connected: boolean;

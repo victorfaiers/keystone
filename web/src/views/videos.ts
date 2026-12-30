@@ -64,14 +64,14 @@ function downloaderPanel(app: App): string {
   const busy = Boolean(v.downloading);
   let statusHtml = '';
   if (v.statusLoading) {
-    statusHtml = `<p class="vid-status is-checking">${icon('loader-circle', 'spin')} Checking the downloader on your server…</p>`;
+    statusHtml = `<p class="vid-status is-checking">${icon('loader-circle', 'spin')} Checking the downloader on the Keystone server…</p>`;
   } else if (v.statusError) {
     statusHtml = `<p class="vid-status is-error">${icon('circle-alert')} ${esc(v.statusError)}</p><div class="vid-setup-actions"><button type="button" class="btn btn-ghost btn-sm" data-action="video-status">${icon('refresh-cw')} Check again</button></div>`;
   } else if (st?.available) {
     statusHtml = `<p class="vid-status is-ready">${icon('circle-check')} Downloader ready${st.version ? ` · yt-dlp ${esc(st.version)}` : ''} · ${st.ffmpeg ? 'MP4 up to 720p with sound' : 'MP4 in the best single-file quality (up to 360p with sound)'} · English captions</p>${st.ffmpeg ? '' : `<p class="vid-status-hint">${icon('info')} ffmpeg was not found on the server, so Keystone picks the best ready-made MP4 (usually 360p with sound). To get 720p video with sound, install ffmpeg on the server or set KEYSTONE_FFMPEG to its path.</p>`}`;
   } else {
     statusHtml = `<div class="vid-setup">
-      <p class="vid-status is-missing">${icon('download')} The downloader needs the free yt-dlp tool on your server. ${st?.can_setup ? 'Keystone can install it for you in one click (about 30 MB, internet needed on the server).' : 'Ask the server admin to install yt-dlp.'}</p>
+      <p class="vid-status is-missing">${icon('download')} The downloader needs the free yt-dlp tool on the Keystone server. ${st?.can_setup ? 'Keystone can install it for you in one click (about 30 MB, internet needed on the server).' : 'Ask the server admin to install yt-dlp.'}</p>
       ${st?.message ? `<p class="vid-status-hint">${icon('info')} ${esc(st.message)}</p>` : ''}
       <div class="vid-setup-actions">
         ${st?.can_setup ? `<button type="button" class="btn btn-primary btn-sm" data-action="video-setup" ${v.setupBusy ? 'disabled' : ''}>${icon(v.setupBusy ? 'loader-circle' : 'download', v.setupBusy ? 'spin' : '')} ${v.setupBusy ? 'Setting up…' : 'Set up downloader'}</button>` : ''}

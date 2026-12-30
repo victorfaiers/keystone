@@ -551,8 +551,8 @@ export async function handleProfileForm(app: App, form: HTMLFormElement): Promis
       app.toast('Add the base URL, model and API key, or turn the switch off to use the Keystone server AI.', 'error');
       return true;
     }
-    if (!/^https?:\/\//i.test(baseUrl)) {
-      app.toast('The base URL must start with https:// (or http:// for a local server).', 'error');
+    if (!/^https:\/\//i.test(baseUrl)) {
+      app.toast('The base URL must start with https://.', 'error');
       return true;
     }
     saveOwnAiKey({ enabled: true, provider, base_url: baseUrl, model, api_key: apiKey });

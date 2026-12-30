@@ -3,7 +3,7 @@
 use clap::{Args, Parser, Subcommand};
 use keystone_core::sync::{export_bundle_json, import_bundle_json, records_from_workspace, merge_records};
 use keystone_core::{plan_vault_sync, VaultFile, VaultPlan, Workspace};
-use keystone_server::{backup as server_backup, build_router, http_sync, AiConfig, AppState};
+use keystone_server::{backup as server_backup, build_router, http_sync, AiConfig, AppState, KEYSTONE_SERVER_URL};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -111,10 +111,7 @@ struct VaultSyncArgs {
     /// Local state file. Created if missing. Raw workspace exports are accepted.
     #[arg(long, default_value = ".keystone-vault-state.json")]
     state: PathBuf,
-    /// Keystone server URL, e.g. http://localhost:3000. Requires --code.
-    #[arg(long, env = "KEYSTONE_SERVER_URL")]
-    server: Option<String>,
-    /// Sync code shared with your devices. Requires --server.
+    /// Sync code shared with your devices. Sync uses the fixed Keystone server (https://keystone.ddnsfree.com).
     #[arg(long, env = "KEYSTONE_SYNC_CODE")]
     code: Option<String>,
 }
@@ -267,10 +264,11 @@ async fn run_vault_sync(args: VaultSyncArgs) -> Result<(), String> {
     if !args.vault.is_dir() {
         return Err(format!("Vault folder not found: {}", args.vault.display()));
     }
-    let cloud = match (args.server.as_deref().map(str::trim), args.code.as_deref().map(str::trim)) {
-        (Some(server), Some(code)) if !server.is_empty() && !code.is_empty() => Some((server.to_string(), code.to_string())),
-        (None, None) | (Some(""), None) | (None, Some("")) => None,
-        _ => return Err("Pass both --server and --code to sync with a Keystone server.".into()),
+    let code = args.code.as_deref().map(str::trim).unwrap_or("");
+    let cloud = if code.is_empty() {
+        None
+    } else {
+        Some((KEYSTONE_SERVER_URL.to_string(), code.to_string()))
     };
     let now = now_ms();
     let mut state = load_cli_state(&args.state, now)?;

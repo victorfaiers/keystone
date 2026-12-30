@@ -1,14 +1,14 @@
 import type { App } from '../app';
-import { defaultMobileServer, getCloudMeta, isOnline } from '../core';
+import { getCloudMeta, isOnline } from '../core';
 import type { VaultPlan } from '../types';
 import { esc, fmtRelative, icon, initials, plural } from '../ui';
 import { avatarContent, localProfile, roleChip } from '../profileStore';
 import { browserCanPickFolder, getVaultInfo, isMobileShell, isTauri, vaultEmbedded } from '../vault';
 
 /** Text typed into the sign-in / create-account form, so an error does not clear it. */
-let authDraft: { name: string; email: string; password: string; serverUrl: string } | null = null;
+let authDraft: { name: string; email: string; password: string } | null = null;
 
-export function setAuthDraft(draft: { name: string; email: string; password: string; serverUrl: string } | null): void {
+export function setAuthDraft(draft: { name: string; email: string; password: string } | null): void {
   authDraft = draft;
 }
 
@@ -49,10 +49,6 @@ function accountTab(app: App): string {
   const account = app.ui.account;
   if (!account) {
     const mode = app.ui.authMode;
-    // The Android and Windows apps are not served by your Keystone server, so the student
-    // enters its address once. On the website the account lives on the same server.
-    const appShell = isTauri();
-    const mobile = isMobileShell();
     return `<div class="sync-status-card status-${online ? 'idle' : 'offline'}">
         <span class="sync-status-icon">${icon(online ? 'user-round' : 'cloud-off')}</span>
         <div><strong>${online ? 'Sign in to your account' : 'Offline — saved on this device'}</strong><span>${online ? 'Create an account or sign in. Your work is saved to your account and follows you to every device.' : 'You can sign in or create an account when you reconnect. Until then everything is saved on this device.'}</span></div>
@@ -64,7 +60,6 @@ function accountTab(app: App): string {
         </div>
         <form class="modal-form" data-form="account-auth">
           ${mode === 'register' ? `<div class="field"><label class="field-label" for="auth-name">Name</label><input class="input" id="auth-name" name="name" type="text" autocomplete="name" placeholder="Your name" maxlength="60" value="${esc(authDraft?.name || '')}" required /></div>` : ''}
-          ${appShell ? `<div class="field"><label class="field-label" for="auth-server">Keystone server URL ${mobile ? '' : '(optional)'}</label><input class="input" id="auth-server" name="serverUrl" type="url" inputmode="url" autocomplete="url" spellcheck="false" placeholder="${esc(defaultMobileServer() || 'https://your-keystone-server.example')}" value="${esc(authDraft ? authDraft.serverUrl : d.serverUrl || meta.serverUrl || defaultMobileServer())}" ${mobile ? 'required' : ''} /><p class="field-help">${mobile ? 'Enter your Keystone server address. This is the same account you use on the website.' : 'Leave blank to use this app’s own local account. Enter your Keystone server address to use the same account as the website.'}</p></div>` : ''}
           <div class="field"><label class="field-label" for="auth-email">Email</label><input class="input" id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" value="${esc(authDraft?.email || '')}" required /></div>
           <div class="field"><label class="field-label" for="auth-password">Password</label><input class="input" id="auth-password" name="password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" placeholder="${mode === 'register' ? 'At least 8 characters' : 'Your password'}" minlength="8" value="${esc(authDraft?.password || '')}" required /></div>
           ${app.ui.authError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(app.ui.authError)}</span></div>` : ''}
@@ -72,7 +67,7 @@ function accountTab(app: App): string {
             <button type="submit" class="btn btn-primary">${icon(mode === 'register' ? 'user-plus' : 'log-in')} ${mode === 'register' ? 'Create account' : 'Sign in'}</button>
           </div>
         </form>
-        <p class="field-help">${icon('shield-check')} <span>Passwords are stored hashed on your server. Signing in brings your work onto this device and saves your changes to your account. You can turn off server storage later: your account then keeps only your login and your work stays on your device. You can also use Keystone without an account — the backup buttons are below.</span></p>
+        <p class="field-help">${icon('shield-check')} <span>Passwords are stored safely on the Keystone server. Signing in brings your work onto this device and saves your changes to your account. You can turn off server storage later: your account then keeps only your login and your work stays on your device. You can also use Keystone without an account — the backup buttons are below.</span></p>
       </div>
       ${backupCard(app)}
       <div class="ob-sync-alt">
@@ -241,10 +236,6 @@ function p2pTab(app: App): string {
     </div>
     <form class="modal-form" data-form="p2p-start">
       <div class="field">
-        <label class="field-label" for="p2p-server-url">Relay server URL</label>
-        <input class="input" id="p2p-server-url" data-sync-field="p2pServerUrl" type="url" placeholder="This Keystone server (leave blank)" value="${esc(d.p2pServerUrl)}" autocomplete="off" spellcheck="false" ${active ? 'readonly' : ''} />
-      </div>
-      <div class="field">
         <label class="field-label" for="p2p-code">Pairing code</label>
         <div class="input-with-actions">
           <input class="input mono" id="p2p-code" data-sync-field="p2pCode" type="text" placeholder="XXXX-XXXX-XXXX-XXXX" value="${esc(d.p2pCode)}" autocomplete="off" spellcheck="false" autocapitalize="characters" ${active ? 'readonly' : ''} />
@@ -329,12 +320,8 @@ export function renderSyncModal(app: App): string {
 
 /** First screen: sign in, create an account, or continue without an account. */
 export function renderAuthGate(app: App): string {
-  const meta = getCloudMeta();
-  const d = app.ui.syncDraft;
   const mode = app.ui.authMode;
   const online = isOnline();
-  const appShell = isTauri();
-  const mobile = isMobileShell();
   return `<div class="auth-gate">
     <div class="auth-gate-card">
       <div class="auth-gate-brand">
@@ -352,7 +339,6 @@ export function renderAuthGate(app: App): string {
         </div>
         <form class="modal-form" data-form="account-auth">
           ${mode === 'register' ? `<div class="field"><label class="field-label" for="auth-name">Name</label><input class="input" id="auth-name" name="name" type="text" autocomplete="name" placeholder="Your name" maxlength="60" value="${esc(authDraft?.name || '')}" required /></div>` : ''}
-          ${appShell ? `<div class="field"><label class="field-label" for="auth-server">Keystone server URL ${mobile ? '' : '(optional)'}</label><input class="input" id="auth-server" name="serverUrl" type="url" inputmode="url" autocomplete="url" spellcheck="false" placeholder="${esc(defaultMobileServer() || 'https://your-keystone-server.example')}" value="${esc(authDraft ? authDraft.serverUrl : d.serverUrl || meta.serverUrl || defaultMobileServer())}" ${mobile ? 'required' : ''} /><p class="field-help">${mobile ? 'Enter your Keystone server address. Your account, timetable, calendar and revision plan come from there.' : 'Leave blank to use this app’s own local account. Enter your Keystone server address to use the same account as the website.'}</p></div>` : ''}
           <div class="field"><label class="field-label" for="auth-email">Email</label><input class="input" id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" value="${esc(authDraft?.email || '')}" required /></div>
           <div class="field"><label class="field-label" for="auth-password">Password</label><input class="input" id="auth-password" name="password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" placeholder="${mode === 'register' ? 'At least 8 characters' : 'Your password'}" minlength="8" value="${esc(authDraft?.password || '')}" required /></div>
           ${app.ui.authError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(app.ui.authError)}</span></div>` : ''}
@@ -424,7 +410,7 @@ export function renderVaultModal(app: App): string {
   } else if (picker) {
     help = 'Chrome or Edge asks once for permission. Keystone remembers the folder, syncs when you open Keystone or return to this tab, and keeps files on your device.';
   } else if (isMobileShell()) {
-    help = 'Two-way folder sync runs in the desktop app and in Chrome or Edge on a computer. Sync notes between devices through your Keystone server, or use Import / Export below.';
+    help = 'Two-way folder sync runs in the desktop app and in Chrome or Edge on a computer. Sync notes between devices through the Keystone server, or use Import / Export below.';
   } else {
     help = 'This browser cannot open folders directly. Use Chrome or Edge, open the desktop app, or use Import / Export below.';
   }
@@ -450,7 +436,7 @@ export function renderVaultModal(app: App): string {
             </div>
             ${connectedTools}
             <p class="field-help">${icon(blockedByFrame ? 'external-link' : 'info')}<span>${esc(help)}</span></p>
-            ${!folderAvailable && isMobileShell() ? `<button type="button" class="link-btn small" data-action="open-sync">${icon('cloud')} Sync notes through your server ${icon('arrow-right')}</button>` : ''}
+            ${!folderAvailable && isMobileShell() ? `<button type="button" class="link-btn small" data-action="open-sync">${icon('cloud')} Sync notes through Keystone ${icon('arrow-right')}</button>` : ''}
           </div>
           <div class="vault-card">
             <span class="vault-icon">${icon('file-up')}</span>

@@ -237,7 +237,7 @@ function aiPanel(app: App): string {
   return `<div class="settings-section">
     <div class="settings-intro">
       <h3>${icon('sparkles')} AI</h3>
-      <p>The tutor, flashcards, answer explanations, essay coach, hints and strict AI marking use the AI provider set on your Keystone server, or your own API key if you add one below.</p>
+      <p>The tutor, flashcards, answer explanations, essay coach, hints and strict AI marking use the AI provider set on the Keystone server, or your own API key if you add one below.</p>
     </div>
     ${aiPlanPanel(app)}
     <div class="ai-config-status ${ready ? 'is-on' : ''}">
@@ -253,7 +253,7 @@ function aiPanel(app: App): string {
       <p class="field-help">Sends one short message through the server to check that the provider answers. Your tutor, card generator and explanations use the same connection.</p>
       <button type="button" class="btn btn-secondary btn-sm" data-action="ai-test" ${test.loading || !online ? 'disabled' : ''}>${icon(test.loading ? 'loader-circle' : 'plug')} ${test.loading ? 'Testing…' : 'Test AI connection'}</button>
     </div>` : ''}
-    <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> prompts include only what you type plus a short profile summary (year group, tiers and subjects), and they go through your Keystone server to the AI provider set up on this server. Your notes, cards and keys are never used for training by Keystone.</span></div>
+    <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> prompts include only what you type plus a short profile summary (year group, tiers and subjects), and they go through the Keystone server to the AI provider set up on this server. Your notes, cards and keys are never used for training by Keystone.</span></div>
   </div>`;
 }
 
@@ -375,7 +375,7 @@ function aboutPanel(app: App): string {
     { icon: 'brain-circuit', title: 'FSRS-inspired recall', text: 'Stability, difficulty and retrievability drive every interval, with learning steps, undo and interleaved Smart Mix.' },
     { icon: 'graduation-cap', title: 'Every GCSE subject', text: 'Every core tier and 40+ option subjects, from Sciences and History to IT, Food Prep, Graphics, PE and Health & Social Care.' },
     { icon: 'notebook-tabs', title: 'Obsidian-ready notes', text: 'Markdown, frontmatter, wikilinks, backlinks, tags, outlines and two-way vault sync.' },
-    { icon: 'sparkles', title: 'AI tutor, ready for everyone', text: 'Tutor chat, answer explanations and flashcard generation through the AI provider set up on your Keystone server.' },
+    { icon: 'sparkles', title: 'AI tutor, ready for everyone', text: 'Tutor chat, answer explanations and flashcard generation through the AI provider set up on the Keystone server.' },
     { icon: 'cloud', title: 'One account, every device', text: 'Sign in to sync automatically, opt out of server storage, keep a full backup, or move work offline by USB, Bluetooth or peer relay.' },
     { icon: 'list-checks', title: 'Tasks and focus', text: 'Subject-linked tasks, estimates, priorities, a daily plan and a built-in focus timer.' },
   ];

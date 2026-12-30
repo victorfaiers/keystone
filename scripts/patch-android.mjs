@@ -2,11 +2,10 @@
 // Patch the generated Tauri Android project for Keystone.
 // Run by scripts/build-android.sh after `tauri android init`. Safe to run again.
 //
-//   1. Allow HTTP to the Keystone server in release builds (cleartext traffic).
+//   1. Block HTTP (cleartext traffic): the app talks only to https://keystone.ddnsfree.com.
 //   2. Allow the app to install its own APK updates (REQUEST_INSTALL_PACKAGES).
-//   3. Allow access to the local network (the Keystone server on the LAN) on Android 17+.
-//   4. Add UpdatePlugin.kt: the native download, verify and install plugin for auto-update.
-//   5. Write MainActivity.kt: edge-to-edge safe areas and the local network permission request.
+//   3. Add UpdatePlugin.kt: the native download, verify and install plugin for auto-update (HTTPS only).
+//   4. Write MainActivity.kt: edge-to-edge safe areas.
 //   6. Match the Android launch theme/splash to the app colours (no white flash, no spinner).
 //   7. Add the School day, Tasks and Calendar home screen widgets (WidgetPlugin.kt, providers,
 //      layouts, drawables, metadata and manifest receivers).
@@ -47,14 +46,15 @@ function writeIfChanged(path, text) {
 // ------------------------------------------------------------------ Gradle
 if (existsSync(gradlePath)) {
   const gradle = read(gradlePath);
+  // HTTPS only: never allow cleartext (plain http) traffic in the app.
   let next = gradle.replace(
-    /manifestPlaceholders\["usesCleartextTraffic"\]\s*=\s*"false"/g,
-    'manifestPlaceholders["usesCleartextTraffic"] = "true"',
+    /manifestPlaceholders\["usesCleartextTraffic"\]\s*=\s*"true"/g,
+    'manifestPlaceholders["usesCleartextTraffic"] = "false"',
   );
   if (!next.includes('usesCleartextTraffic')) {
     next = next.replace(
       /(defaultConfig\s*\{)/,
-      '$1\n        manifestPlaceholders["usesCleartextTraffic"] = "true"',
+      '$1\n        manifestPlaceholders["usesCleartextTraffic"] = "false"',
     );
   }
   // The closed-app inbox check uses the Android JobScheduler, so no extra library is needed.
@@ -68,7 +68,10 @@ if (existsSync(gradlePath)) {
 // ---------------------------------------------------------------- Manifest
 if (existsSync(manifestPath)) {
   let manifest = read(manifestPath);
-  const permissions = ['ACCESS_NETWORK_STATE', 'ACCESS_LOCAL_NETWORK', 'REQUEST_INSTALL_PACKAGES', 'RECEIVE_BOOT_COMPLETED', 'VIBRATE', 'POST_NOTIFICATIONS'];
+  // Older builds asked for local network access for a home server. The app now uses the
+  // public HTTPS server only, so remove that permission when patching an old project.
+  manifest = manifest.replace(/\s*<uses-permission\s+android:name="android\.permission\.ACCESS_LOCAL_NETWORK"\s*\/>/g, '');
+  const permissions = ['ACCESS_NETWORK_STATE', 'REQUEST_INSTALL_PACKAGES', 'RECEIVE_BOOT_COMPLETED', 'VIBRATE', 'POST_NOTIFICATIONS'];
   for (const perm of permissions) {
     if (manifest.includes(`android.permission.${perm}`)) continue;
     const line = `    <uses-permission android:name="android.permission.${perm}" />`;
@@ -81,10 +84,11 @@ if (existsSync(manifestPath)) {
       manifest = manifest.replace(/(<application\b)/, `${line}\n$1`);
     }
   }
+  manifest = manifest.replace(/android:usesCleartextTraffic="true"/g, 'android:usesCleartextTraffic="false"');
   if (!manifest.includes('android:usesCleartextTraffic')) {
     manifest = manifest.replace(
       /<application\b/,
-      '<application\n        android:usesCleartextTraffic="${usesCleartextTraffic}"',
+      '<application\n        android:usesCleartextTraffic="false"',
     );
   }
   if (!manifest.includes('androidx.core.content.FileProvider')) {
@@ -228,32 +232,17 @@ writeIfChanged(join(resDir, 'values-night-v31/themes.xml'), themeXml('@color/key
 const mainActivity = `package uk.keystone.study
 
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.view.View
 import androidx.activity.enableEdgeToEdge
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-
-// Android 17 (API 37) blocks local network (LAN) connections unless this permission is granted.
-private const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     WidgetStore.recordLaunch(this, intent)
-
-    // Without this permission the app cannot reach the Keystone server at a 192.168.x.x address.
-    // The permission name is a string so the build works with any compileSdk version.
-    if (Build.VERSION.SDK_INT >= 37 &&
-      ContextCompat.checkSelfPermission(this, LOCAL_NETWORK_PERMISSION) != PackageManager.PERMISSION_GRANTED
-    ) {
-      ActivityCompat.requestPermissions(this, arrayOf(LOCAL_NETWORK_PERMISSION), 1001)
-    }
 
     // Pad the WebView container by the system bars, camera cutout and keyboard so the
     // top bar and controls are never hidden behind the camera, status bar or action bar.
@@ -312,7 +301,7 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
     fun installApk(invoke: Invoke) {
         val args = invoke.parseArgs(InstallUpdateArgs::class.java)
         val url = args.url.trim()
-        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+        if (!url.startsWith("https://")) {
             invoke.reject("The update link is not valid.")
             return
         }
@@ -390,7 +379,7 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
             connection.disconnect()
             if (location.isNullOrBlank()) throw RuntimeException("The update server returned an empty redirect.")
             val next = URL(URL(url), location).toString()
-            if (!next.startsWith("http://") && !next.startsWith("https://")) {
+            if (!next.startsWith("https://")) {
                 throw RuntimeException("The update link redirected to an unsupported address.")
             }
             return openConnection(next, hops + 1)

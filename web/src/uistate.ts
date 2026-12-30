@@ -45,10 +45,8 @@ export interface NoteDraft {
 }
 
 export interface SyncDraft {
-  serverUrl: string;
   code: string;
   autoSync: boolean;
-  p2pServerUrl: string;
   p2pCode: string;
   /** First connection on this device: replace the local starter copy, or merge both workspaces. */
   joinMode: 'replace' | 'merge';

@@ -348,7 +348,7 @@ export async function loadVideoDownloaderStatus(app: App, force = false): Promis
     };
   } catch {
     v.status = null;
-    v.statusError = 'Could not reach the Keystone server. The downloader runs on the server, so start Keystone with the server (npm start) or connect this app to your server. Videos already saved in My videos still play offline.';
+    v.statusError = 'Could not reach the Keystone server. The downloader runs on the Keystone server. Videos already saved in My videos still play offline.';
   } finally {
     v.statusLoading = false;
     if (app.ui.route === 'videos') app.render();

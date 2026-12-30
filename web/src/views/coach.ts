@@ -129,7 +129,7 @@ export function renderCoach(app: App): string {
         ${!text && !ui.loading ? `<div class="coach-empty">
           <span class="coach-empty-icon">${icon('compass')}</span>
           <p>Press <strong>Build my study plan</strong>. The coach looks at your RAG marks, due mistakes, test scores, timetable and tasks, then suggests what to review next.</p>
-          <p class="field-help">${icon('lock')} <span>Your data is summarised into one prompt. With your own key it goes straight to your provider; otherwise it goes through your Keystone server. Plan limits apply exactly as they do for the tutor.</span></p>
+          <p class="field-help">${icon('lock')} <span>Your data is summarised into one prompt. With your own key it goes straight to your provider; otherwise it goes through the Keystone server. Plan limits apply exactly as they do for the tutor.</span></p>
         </div>` : ''}
       </section>
     </div>

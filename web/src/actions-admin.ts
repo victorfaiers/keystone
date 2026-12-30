@@ -218,7 +218,6 @@ export async function startGuestSync(app: App, rawCode: string): Promise<void> {
   const same = meta.code === code && meta.connected;
   saveCloudMeta({
     ...meta,
-    serverUrl: meta.serverUrl || '',
     code,
     connected: true,
     cursor: same ? meta.cursor : 0,
