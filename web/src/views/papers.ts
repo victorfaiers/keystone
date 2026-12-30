@@ -55,6 +55,9 @@ function syncPaperSubject(app: App, wantedId?: string) {
     p.topic = 'all';
     p.openId = null;
     p.hint = { open: false, loading: false, text: '', error: '' };
+    // Use the student's tier for the new subject, not the tier left over from the last one.
+    const tiered = ['mathematics', 'combined-science', 'biology', 'chemistry', 'physics'].includes(subject.id);
+    p.tier = tiered && app.ws.profile ? (subject.id === 'mathematics' ? app.ws.profile.maths_tier : app.ws.profile.science_tier) : 'all';
     if (app.ui.route !== 'subject') p.attempt = null;
   } else if (!validPaper) {
     p.paper = subject.papers[0]?.id || (custom[0] ? customPaperKey(custom[0].id) : '');

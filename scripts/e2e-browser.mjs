@@ -1104,13 +1104,16 @@ async function main() {
     await page.waitForTimeout(280);
     const afterCard = await page.evaluate(() => {
       const sub = Array.from(document.querySelectorAll('.sp-cg-sub')).find((el) => el.querySelector('.lib-front')?.textContent.trim() === 'What is an ionic bond?');
+      // The starter deck already has a card with this prompt; pick the newly added card by its placement tag.
+      const matching = (JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').cards || []).filter((c) => !c.deleted && c.front === 'What is an ionic bond?');
+      const addedCard = matching.find((c) => (c.tags || []).some((t) => t.startsWith('ks:'))) || matching[matching.length - 1];
       return {
         modal: Boolean(document.querySelector('.modal')),
         tab: document.querySelector('.sp-tabs .seg-tab.is-active')?.textContent.replace(/\s+/g, ' ').trim() || '',
         count: document.querySelectorAll('.sp-cg .lib-row').length,
         papers: document.querySelectorAll('.sp-cg-paper').length,
         placed: sub?.querySelector('h4')?.textContent.trim() || '',
-        tags: JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').cards.find((c) => !c.deleted && c.front === 'What is an ionic bond?')?.tags || [],
+        tags: addedCard?.tags || [],
       };
     });
     check('Add flashcard prefills the subtopic context and saves under that subtopic', /Use chemical symbols/.test(draftCard.context) && /compounds/.test(draftCard.tags) && draftCard.front === '' && !afterCard.modal && /^Flashcards/.test(afterCard.tab) && afterCard.count > 0 && afterCard.papers >= 1 && afterCard.placed === subLabel && afterCard.tags.includes('chemistry') && afterCard.tags.some((t) => t.startsWith('ks:')), `${draftCard.context.slice(0, 48)}; tab ${afterCard.tab}; ${afterCard.count} cards; placed ${afterCard.placed.slice(0, 30)}; tags ${afterCard.tags.join(',')}`);
