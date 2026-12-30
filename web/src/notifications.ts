@@ -270,7 +270,7 @@ export async function syncNativeSchedule(): Promise<void> {
 }
 
 /**
- * Closed-app background check for Android (WorkManager, periodic every 6 hours).
+ * Closed-app background check for Android (JobScheduler, periodic every 6 hours).
  * The native worker polls GET /api/inbox with the session token, needs a network connection,
  * skips when the battery is low and respects quiet hours. It sends nothing when nothing is new.
  * On every other platform this is a no-op.

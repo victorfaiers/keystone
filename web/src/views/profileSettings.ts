@@ -227,7 +227,7 @@ export function notificationsPanel(app: App): string {
   const history = loadNotifyHistory().slice(0, 5);
   const unread = unreadCount();
   const platformNote = isMobileShell()
-    ? 'On Android, Keystone keeps a lightweight background check (WorkManager). About every 6 hours, only when a network is available and the battery is not low, it asks the server for new app updates, friend requests and admin alerts, then sleeps again. The daily task reminder uses one inexact alarm. There is no constant polling, no wake-locks and no foreground service, so the battery cost is barely measurable.'
+    ? 'On Android, Keystone keeps a lightweight background check (the Android job scheduler). About every 6 hours, only when a network is available and the battery is not low, it asks the server for new app updates, friend requests and admin alerts, then sleeps again. The daily task reminder uses one inexact alarm. There is no constant polling, no wake-locks and no foreground service, so the battery cost is barely measurable.'
     : isTauri()
       ? 'On Windows, notifications arrive while Keystone is running. Task, study, update and admin checks are throttled, and nothing runs in the background after you close the app.'
       : 'In the browser, notifications appear in the bell menu inside Keystone. Device notifications need the Windows or Android app.';

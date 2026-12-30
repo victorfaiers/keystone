@@ -1,15 +1,12 @@
 package uk.keystone.study
 
 import android.app.Activity
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
 import android.content.Context
-import androidx.work.BackoffPolicy
-import androidx.work.Constraints
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.PeriodicWorkRequest
-import androidx.work.WorkManager
-import androidx.work.Worker
-import androidx.work.WorkerParameters
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -24,16 +21,20 @@ import java.net.URLEncoder
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
-// Closed-app background check for Android (WorkManager).
+// Closed-app background check for Android (framework JobScheduler).
 //
 // Design goals: tiny battery cost and no surprises.
-//  - One periodic job, about every 6 hours. WorkManager batches it with other apps' jobs.
+//  - One periodic job, about every 6 hours. The system batches it with other apps' jobs.
 //  - Needs a network connection and skips when the battery is low. No wake-locks, no
 //    foreground service, no polling loop, no push service.
 //  - One small GET /api/inbox request per run. It sends nothing when nothing is new.
 //  - Quiet hours silence friend and update alerts; admin alerts stay on because they are rare.
 //  - Invalid or missing sign-in stops the job until the app signs in again.
 //  - The daily task reminder stays on its own single inexact alarm in NotificationPlugin.kt.
+//
+// The job uses only Android framework classes (no WorkManager, no Room). WorkManager starts
+// its database when the app opens, and R8 shrinking in release builds stripped the classes
+// it loads by name, so the app crashed at launch. JobScheduler has no startup work at all.
 
 @InvokeArg
 class BackgroundConfigureArgs {
@@ -42,7 +43,7 @@ class BackgroundConfigureArgs {
 
 object BackgroundStore {
     private const val PREFS = "keystone_background"
-    const val WORK_NAME = "keystone_inbox_check"
+    const val JOB_ID = 4781
     const val PERIOD_HOURS = 6L
     private const val SEEN_MAX = 80
 
@@ -118,80 +119,97 @@ object BackgroundScheduler {
             config.optString("token", "").isNotBlank() &&
             config.optString("serverUrl", "").isNotBlank()
         try {
-            val manager = WorkManager.getInstance(context)
+            val app = context.applicationContext
+            val manager = app.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
             if (!enabled) {
-                manager.cancelUniqueWork(BackgroundStore.WORK_NAME)
+                manager.cancel(BackgroundStore.JOB_ID)
                 return
             }
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
+            // Keep the original schedule and timer when the app saves the same settings again.
+            if (manager.getPendingJob(BackgroundStore.JOB_ID) != null) return
+            val job = JobInfo.Builder(
+                BackgroundStore.JOB_ID,
+                ComponentName(app, KeystoneBackgroundJobService::class.java)
+            )
+                .setPersisted(true)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setRequiresBatteryNotLow(true)
+                .setPeriodic(TimeUnit.HOURS.toMillis(BackgroundStore.PERIOD_HOURS))
                 .build()
-            val request = PeriodicWorkRequest.Builder(
-                KeystoneBackgroundWorker::class.java,
-                BackgroundStore.PERIOD_HOURS,
-                TimeUnit.HOURS
-            )
-                .setConstraints(constraints)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.MINUTES)
-                .build()
-            // UPDATE keeps the original schedule, so changing a switch never resets the timer.
-            manager.enqueueUniquePeriodicWork(
-                BackgroundStore.WORK_NAME,
-                ExistingPeriodicWorkPolicy.UPDATE,
-                request
-            )
-        } catch (e: Exception) {
-            // WorkManager is unavailable on a few ROMs. The app still checks while open.
+            manager.schedule(job)
+        } catch (e: Throwable) {
+            // JobScheduler is unavailable on a few ROMs. The app still checks while open.
         }
     }
 }
 
-class KeystoneBackgroundWorker(appContext: Context, params: WorkerParameters) : Worker(appContext, params) {
-    override fun doWork(): Result {
+class KeystoneBackgroundJobService : JobService() {
+    override fun onStartJob(params: JobParameters): Boolean {
         val context = applicationContext
-        return try {
-            val config = BackgroundStore.readConfig(context)
-            if (!config.optBoolean("enabled", false)) return Result.success()
-            val token = config.optString("token", "")
-            val server = config.optString("serverUrl", "").trim().trimEnd('/')
-            if (token.isBlank() || server.isBlank()) return Result.success()
-
-            val prefs = BackgroundStore.prefs(context)
-            val since = prefs.getLong("since", 0L)
-            var url = server + "/api/inbox?platform=android&version=" + URLEncoder.encode(appVersion(context), "UTF-8")
-            if (since > 0L) url += "&since=" + since
-
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8000
-                readTimeout = 8000
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Authorization", "Bearer " + token)
-                setRequestProperty("User-Agent", "Keystone-Android-Background")
+        // Do the network call off the main thread, then tell Android the job is finished.
+        val worker = Thread({
+            try {
+                runCheck(context)
+            } catch (e: Throwable) {
+                // Offline, slow server or bad JSON: stay quiet and try again at the next period.
             }
             try {
-                val code = conn.responseCode
-                if (code == 401 || code == 403) {
-                    // Sign-in expired or revoked: stop polling quietly until the app signs in again.
-                    BackgroundStore.saveConfig(context, JSONObject(config.toString()).put("enabled", false).toString())
-                    return Result.success()
-                }
-                if (code != 200) return Result.success()
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                val data = JSONObject(text)
-                val advance = handle(context, config, data)
-                val serverTime = data.optLong("server_time", 0L)
-                if (advance && serverTime > 0L) prefs.edit().putLong("since", serverTime).apply()
-                // Remember whether anything was new so Android can show the app as active in battery stats.
-                prefs.edit().putLong("last_run", System.currentTimeMillis()).apply()
-            } finally {
-                conn.disconnect()
+                jobFinished(params, false)
+            } catch (e: Throwable) {
+                // The system already stopped the job. Nothing else to do.
             }
-            Result.success()
-        } catch (e: Exception) {
-            // Offline, slow server or bad JSON: stay quiet and try again at the next period.
-            Result.success()
+        }, "keystone-background")
+        try {
+            worker.start()
+        } catch (e: Throwable) {
+            return false
+        }
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean {
+        // The system stopped the job, for example because the network went away.
+        // The next periodic run catches up; the inbox cursor still points to the last full check.
+        return false
+    }
+
+    private fun runCheck(context: Context) {
+        val config = BackgroundStore.readConfig(context)
+        if (!config.optBoolean("enabled", false)) return
+        val token = config.optString("token", "")
+        val server = config.optString("serverUrl", "").trim().trimEnd('/')
+        if (token.isBlank() || server.isBlank()) return
+
+        val prefs = BackgroundStore.prefs(context)
+        val since = prefs.getLong("since", 0L)
+        var url = server + "/api/inbox?platform=android&version=" + URLEncoder.encode(appVersion(context), "UTF-8")
+        if (since > 0L) url += "&since=" + since
+
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Authorization", "Bearer " + token)
+            setRequestProperty("User-Agent", "Keystone-Android-Background")
+        }
+        try {
+            val code = conn.responseCode
+            if (code == 401 || code == 403) {
+                // Sign-in expired or revoked: stop polling quietly until the app signs in again.
+                BackgroundStore.saveConfig(context, JSONObject(config.toString()).put("enabled", false).toString())
+                return
+            }
+            if (code != 200) return
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            val data = JSONObject(text)
+            val advance = handle(context, config, data)
+            val serverTime = data.optLong("server_time", 0L)
+            if (advance && serverTime > 0L) prefs.edit().putLong("since", serverTime).apply()
+            // Remember when the job last ran so Android can show the app as active in battery stats.
+            prefs.edit().putLong("last_run", System.currentTimeMillis()).apply()
+        } finally {
+            conn.disconnect()
         }
     }
 
@@ -317,7 +335,7 @@ class BackgroundPlugin(private val activity: Activity) : Plugin(activity) {
             val ret = JSObject()
             ret.put("ok", true)
             invoke.resolve(ret)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             invoke.reject(e.message ?: "Could not configure background sync.")
         }
     }
