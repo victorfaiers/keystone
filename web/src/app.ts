@@ -1,5 +1,5 @@
 import {
-  P2PClient, STORAGE, accountRestoreCloud, apiFetch, checkSignedIn, clearAccountCache, clearDeviceWorkspace, clearNativeStorage, command, ensureDailyLocalBackup, fetchServerInfo,
+  STORAGE, accountRestoreCloud, apiFetch, checkSignedIn, clearAccountCache, clearDeviceWorkspace, clearNativeStorage, command, ensureDailyLocalBackup, fetchServerInfo, fetchSocialMessages,
   getCloudMeta, hasAuthToken, initCore, isAbortError, isAiConfigured, isAppShell, isGuestMode, isNewerVersion, isOnline, isWorkspaceUntouched, loadAccountCache, markWorkspaceTouched,
   nativeInvoke, replaceWorkspaceFromRecords, resolveServerBase, saveAccountCache, saveAuthToken, saveCloudMeta, setConnectivity, setGuestMode, stateJson, isSyncUnreachable, syncTransport, workspaceIdFor,
 } from './core';
@@ -9,7 +9,7 @@ import { emptyAnalytics, activeDecks, activeNotes, examSprint, subjectIds, subje
 import { cardMatchesSubject } from './cardTopics';
 import { mountIcons } from './icons';
 import type {
-  AccountPayload, AccountState, Analytics, Card, ChatMsg, MergeSummary, Note, NoteLinks, Profile, Route, ServerInfo, Subject,
+  AccountPayload, AccountState, Analytics, Card, ChatMsg, MergeSummary, Note, NoteLinks, Profile, Route, ServerInfo, SocialMessage, Subject,
   SyncRecord, VaultPlan, Workspace,
 } from './types';
 import {
@@ -70,13 +70,14 @@ import {
 import { clampConfig, formatTimer, loadPomo } from './pomodoro';
 import { buildKnowledgeContext, retrieveKnowledge, sourceLabels } from './retrieval';
 import { buildWidgetSnapshot, takeWidgetLaunchRoute } from './androidWidgets';
-import { renderFriendsModal } from './views/friends';
+import { renderSocial, renderStreakModal } from './views/social';
 import { renderNotificationsModal } from './views/notificationInbox';
-import { applyServerProfile, avatarContent, profileAvatar, refreshSocial, syncStudyActivity } from './profileStore';
+import { applyServerProfile, avatarContent, loadSocialCache, localProfile, profileAvatar, refreshSocial, syncStudyActivity } from './profileStore';
+import { studyStats } from './studyStats';
 import { checkStudyBlocks, initNotifications, notificationsOnResume, notifyUpdateAvailable, unreadCount } from './notifications';
 import { profileBoot, profileOnReconnect } from './actions-profile';
 
-const ROUTES: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'coach', 'notes', 'tasks', 'focus', 'videos', 'answers'];
+const ROUTES: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'coach', 'notes', 'tasks', 'focus', 'videos', 'answers', 'social'];
 
 const NAV_GROUPS: { label: string; items: { route: Route; label: string; icon: string }[] }[] = [
   {
@@ -98,6 +99,12 @@ const NAV_GROUPS: { label: string; items: { route: Route; label: string; icon: s
       { route: 'notes', label: 'Vault', icon: 'notebook-pen' },
       { route: 'tutor', label: 'Tutor', icon: 'sparkles' },
       { route: 'coach', label: 'Coach', icon: 'compass' },
+    ],
+  },
+  {
+    label: 'Connect',
+    items: [
+      { route: 'social', label: 'Social', icon: 'users' },
     ],
   },
 ];
@@ -129,7 +136,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.44';
+  version = '0.1.45';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -137,7 +144,8 @@ export class App {
   cloudSyncing = false;
   private cloudQueued = false;
   private cloudQueuedManual = false;
-  p2pClient: P2PClient | null = null;
+  /** Messages in the conversation open on the Social page. */
+  socialMessages: SocialMessage[] = [];
   tutorAbort: AbortController | null = null;
   private cloudTimer: number | null = null;
   private cloudRetryTimer: number | null = null;
@@ -153,8 +161,6 @@ export class App {
   private lastRoute: Route | null = null;
   private keyBuffer = '';
   private keyBufferAt = 0;
-  /** Set by ?sync=1 so the accountless sync panel opens after boot. */
-  pendingGuestSync = false;
   /** Android only: true while an overlay entry is pushed on the browser history stack. */
   private androidOverlayEntry = false;
 
@@ -186,24 +192,26 @@ export class App {
       }
     }
     app.refreshAnalytics();
-    // The website links open the app with ?guest=1 (no account) and ?sync=1 (accountless sync panel).
-    let wantGuestSync = false;
+    // Website links: ?guest=1 tries Keystone without an account, ?auth=login or ?auth=register
+    // opens the log in screen on that tab. The parameters are removed from the address bar.
+    let wantAuth: 'login' | 'register' | null = null;
     try {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('guest') === '1' || params.get('sync') === '1') setGuestMode(true);
-      if (params.get('sync') === '1') wantGuestSync = true;
-      if (params.has('guest') || params.has('sync')) {
+      if (params.get('guest') === '1') setGuestMode(true);
+      const authParam = params.get('auth');
+      if (authParam === 'login' || authParam === 'register') wantAuth = authParam;
+      if (params.has('guest') || params.has('auth')) {
         params.delete('guest');
-        params.delete('sync');
+        params.delete('auth');
         const query = params.toString();
         history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
       }
     } catch {
       /* ignore */
     }
-    app.pendingGuestSync = wantGuestSync;
-    // Sign in first by default. A saved session opens the desk straight away, even offline;
-    // otherwise the first screen asks the student to sign in or continue without an account.
+    if (wantAuth) app.ui.authMode = wantAuth;
+    // Log in first by default. A saved session opens the desk straight away, even offline;
+    // otherwise the first screen asks the student to log in or try without an account.
     if (!isGuestMode()) {
       const meta = getCloudMeta();
       const cached = loadAccountCache();
@@ -211,24 +219,22 @@ export class App {
       const hasHint = Boolean(cached || meta.code || meta.connected || meta.sessionToken) || hasAuthToken();
       // Never wait for the network before the first paint. A saved session opens the desk
       // straight away and the server check runs in the background (loadAccount). With no
-      // saved session at all, show the sign-in screen immediately.
+      // saved session at all, show the log in screen immediately.
       if (!app.ui.account && (!hasHint || !app.ws.profile)) app.ui.authGate = true;
     }
-    if (wantGuestSync) app.ui.authGate = false;
-    if (!app.ui.authGate) {
+    // "Try it without an account" opens a blank desk straight away: no account and no setup wizard.
+    if (isGuestMode()) {
+      app.ui.authGate = false;
+      app.ui.onboarding = null;
+      if (!app.ws.profile) app.createBlankGuestProfile();
+      if (app.ws.profile) app.ensureNoteDraft();
+    } else if (!app.ui.authGate) {
       if (!app.ws.profile) {
         app.ui.onboarding = profileToDraft(null, false);
         app.focusAfter = '#ob-name';
       } else {
         app.ensureNoteDraft();
       }
-    }
-    if (wantGuestSync) {
-      // "Sync without an account": open the code panel over the desk (or over onboarding).
-      const savedCode = app.ui.guestSync.code || getCloudMeta().code || '';
-      app.ui.guestSync = { ...app.ui.guestSync, code: savedCode, active: Boolean(savedCode) && getCloudMeta().connected };
-      app.ui.syncTab = 'code';
-      app.ui.modal = 'sync';
     }
     app.bindEvents();
     app.render();
@@ -245,6 +251,29 @@ export class App {
     // update checks run after the first paint, so they never slow the app down.
     app.startInBackground();
     return app;
+  }
+
+  /** Make a blank desk for "Try it without an account": default subjects, no tasks or notes. */
+  createBlankGuestProfile(): void {
+    try {
+      const draft = profileToDraft(null, false);
+      const input = {
+        name: 'Student',
+        year_group: draft.year_group,
+        exam_date: draft.exam_date,
+        maths_tier: draft.maths_tier,
+        science_route: draft.science_route,
+        science_tier: draft.science_tier,
+        english_lit: draft.english_lit,
+        options: draft.options,
+        daily_goal: draft.daily_goal,
+      };
+      const res = command('complete_onboarding', { input });
+      this.applyState(res.state);
+      this.refreshAnalytics();
+    } catch (error) {
+      console.warn('Could not create the guest desk', error);
+    }
   }
 
   /** Wait for the first frame, then start slow work so the app opens instantly. */
@@ -436,15 +465,14 @@ export class App {
       onboarding: null,
       modal: null,
       settingsTab: 'profile',
-      syncTab: 'account',
+      syncTab: 'sync',
       subjectModalId: null,
       syncDraft: {
         code: meta.code,
         autoSync: meta.autoSync,
-        p2pCode: meta.code,
         joinMode: !meta.connected && isWorkspaceUntouched() ? 'replace' : 'merge',
       },
-      p2p: { status: 'idle', message: '', peers: 0, active: false },
+      social: { tab: 'friends', chatWith: '', chatDraft: '', chatError: '', loadingChat: false, sending: false, chatNotice: '', statusDraft: '', statusBusy: false, statusError: '', chatCheckedAt: 0 },
       cloudStatus: 'offline',
       cloudUnreachable: false,
       cloudMessage: '',
@@ -564,7 +592,6 @@ export class App {
         repo: null,
         reports: [],
       },
-      guestSync: { code: '', active: false, message: '', error: '' },
       deleteAccount: { open: false, error: '', busy: false },
       feedback: { kind: 'idea', message: '', busy: false, error: '', sent: false },
       friends: { loading: false, busy: false, error: '', message: '', query: '', online: false, loaded: false, report: null },
@@ -743,6 +770,10 @@ export class App {
       const chat = document.querySelector('#tutor-messages') as HTMLElement | null;
       if (chat) chat.scrollTop = chat.scrollHeight;
     }
+    if (!this.ui.onboarding && this.ui.route === 'social' && this.ui.social.tab === 'messages' && this.ui.social.chatWith && !this.ui.modal) {
+      const chat = document.querySelector('#social-chat-messages') as HTMLElement | null;
+      if (chat) chat.scrollTop = chat.scrollHeight;
+    }
     if (this.focusAfter) {
       this.applyFocusAfter();
     } else if (openedNow) {
@@ -880,6 +911,8 @@ export class App {
         return renderStudyHub(this);
       case 'timetable':
         return renderTimetable(this);
+      case 'social':
+        return renderSocial(this);
       default:
         return renderHome(this);
     }
@@ -889,8 +922,8 @@ export class App {
     switch (this.ui.modal) {
       case 'settings':
         return renderSettingsModal(this);
-      case 'friends':
-        return renderFriendsModal(this);
+      case 'streak':
+        return renderStreakModal(this);
       case 'notifications':
         return renderNotificationsModal(this);
       case 'sync':
@@ -945,6 +978,12 @@ export class App {
     return `<button type="button" class="${cls} notify-bell-btn" data-action="notifications-open" aria-label="Notifications${unread ? `, ${unread} unread` : ''}" title="Notifications">${icon('bell')}<span class="notify-dot" data-notify-dot ${unread ? '' : 'hidden'}>${unread > 9 ? '9+' : unread || ''}</span></button>`;
   }
 
+  /** Personal study streak in the top bar. Press it to open the streak details. */
+  streakChipHtml(): string {
+    const days = Math.max(this.analytics.streak, studyStats(this).streak_days);
+    return `<button type="button" class="topbar-streak" data-action="open-streak" aria-label="Study streak: ${plural(days, 'day')}. Open streak details" title="Study streak — open details">${icon('flame')}<strong>${days}</strong><span>${days === 1 ? 'day' : 'days'}</span></button>`;
+  }
+
   timerChipHtml(): string {
     const f = this.ui.focus;
     const target = pomoTargetText(this);
@@ -964,13 +1003,8 @@ export class App {
     let tone = 'offline';
     let iconName = 'cloud-off';
     let title = 'On this device';
-    let sub = 'Sign in';
-    if (this.ui.p2p.active && this.ui.p2p.status === 'synced') {
-      tone = 'peer';
-      iconName = 'shield-check';
-      title = 'Peer synced';
-      sub = `${this.ui.p2p.peers || 2} devices in room`;
-    } else if (!isOnline()) {
+    let sub = 'Log in to sync';
+    if (!isOnline()) {
       tone = 'offline';
       iconName = 'cloud-off';
       title = 'Offline mode';
@@ -1021,7 +1055,6 @@ export class App {
   syncPillIconName(): string {
     const meta = getCloudMeta();
     const account = this.ui.account;
-    if (this.ui.p2p.active && this.ui.p2p.status === 'synced') return 'shield-check';
     if (!isOnline()) return 'cloud-off';
     if (account && !account.settings.cloud_sync) return 'cloud-off';
     if (this.ui.cloudStatus === 'syncing') return 'loader-circle';
@@ -1039,12 +1072,18 @@ export class App {
       || (route === 'papers' && this.ui.route === 'progress')
       || (route === 'study' && this.ui.route === 'focus');
     const taskBadge = taskBuckets(this.ws, todayKey()).todayCount;
+    const socialCache = loadSocialCache();
+    const socialBadge = (socialCache?.incoming.length || 0) + (Number(socialCache?.me?.unread_messages) || 0);
+    const navBadge = (route: Route) => {
+      if (route === 'social' && socialBadge > 0) return `<span class="nav-badge">${socialBadge > 9 ? '9+' : socialBadge}</span>`;
+      if (route === 'tasks' && taskBadge > 0) return `<span class="nav-badge">${taskBadge}</span>`;
+      return '';
+    };
     const sideNav = NAV_GROUPS.map((group) => `<div class="nav-group">
         <p class="nav-group-label">${esc(group.label)}</p>
         ${group.items.map((item) => {
           const active = navActive(item.route);
-          const badge = item.route === 'tasks' && taskBadge > 0 ? `<span class="nav-badge">${taskBadge}</span>` : '';
-          return `<button type="button" class="nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}<span>${esc(item.label)}</span>${badge}</button>`;
+          return `<button type="button" class="nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}<span>${esc(item.label)}</span>${navBadge(item.route)}</button>`;
         }).join('')}
       </div>`).join('');
     const mobileNav = MOBILE_NAV.map((item) => {
@@ -1052,8 +1091,7 @@ export class App {
         return `<button type="button" class="mobile-nav-item mobile-nav-more" data-action="open-menu">${icon('menu')}<span>${esc(item.label)}</span></button>`;
       }
       const active = navActive(item.route);
-      const badge = item.route === 'tasks' && taskBadge > 0 ? `<span class="nav-badge">${taskBadge}</span>` : '';
-      return `<button type="button" class="mobile-nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}${badge}<span>${esc(item.label)}</span></button>`;
+      return `<button type="button" class="mobile-nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}${navBadge(item.route)}<span>${esc(item.label)}</span></button>`;
     }).join('');
 
     if (isAndroidPlatform()) return this.renderAndroidShell(view, mobileNav);
@@ -1066,7 +1104,7 @@ export class App {
         </button>
         <nav class="nav" aria-label="Main navigation">${sideNav}</nav>
         <div class="sidebar-spacer"></div>
-        <button type="button" class="sync-pill" data-action="open-sync" data-sync-pill aria-label="Open account and sync">${this.syncPillHtml()}</button>
+        <button type="button" class="sync-pill" data-action="open-sync" data-sync-pill aria-label="Open sync">${this.syncPillHtml()}</button>
         <button type="button" class="profile-mini" data-action="open-settings">
           <span class="avatar">${avatarContent(profile.name, profileAvatar(this))}</span>
           <span class="profile-mini-text"><strong>${esc(profile.name)}</strong><small>${esc(profile.year_group)} · ${esc(profile.exam_date.slice(0, 4))}</small></span>
@@ -1081,6 +1119,7 @@ export class App {
             ${icon('search')}<span class="search-trigger-text">Search…</span><kbd>Ctrl K</kbd>
           </button>
           <div class="topbar-actions">
+            ${this.streakChipHtml()}
             ${this.ui.appUpdate.available ? `<button type="button" class="topbar-update-btn" data-action="open-app-update" aria-label="Update Keystone to version ${esc(this.ui.appUpdate.latestVersion)}" title="Update Keystone">${icon('download')}<span>Update</span></button>` : ''}
             ${this.timerChipHtml()}
             <button type="button" class="topbar-date" data-action="go" data-route="timetable" aria-label="Open calendar" title="Open calendar">${icon('calendar-days')} <span>${esc(dateKey(Date.now()) === todayKey() ? new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date()) : '')}</span></button>
@@ -1133,6 +1172,8 @@ export class App {
         return 'Videos';
       case 'answers':
         return 'Model answers';
+      case 'social':
+        return 'Social';
       default:
         return 'Keystone';
     }
@@ -1154,6 +1195,7 @@ export class App {
           : `<button type="button" class="android-back" data-action="android-back" aria-label="Go back">${icon('arrow-left')}</button>`}
         <div class="android-appbar-title"><strong>${esc(title)}</strong></div>
         <div class="android-appbar-actions">
+          ${this.streakChipHtml()}
           ${this.ui.appUpdate.available ? `<button type="button" class="icon-btn bordered" data-action="open-app-update" aria-label="Update Keystone to version ${esc(this.ui.appUpdate.latestVersion)}" title="Update Keystone">${icon('download')}</button>` : ''}
           ${this.timerChipHtml()}
           <button type="button" class="icon-btn bordered" data-action="open-sync" data-sync-pill-icon aria-label="Sync status">${icon(this.syncPillIconName(), this.ui.cloudStatus === 'syncing' ? 'spin' : '')}</button>
@@ -1204,6 +1246,11 @@ export class App {
     } catch { /* ignore */ }
     if (route !== previousRoute) hapticTick();
     if (route === 'notes') this.ensureNoteDraft();
+    // Opening Social loads the latest friends, messages, statuses and streaks.
+    if (route === 'social' && this.ui.account && localProfile(this).social_enabled) {
+      void syncStudyActivity(this);
+      void refreshSocial(this);
+    }
     if (route === 'subject' && !this.ui.subjectPage.id) {
       this.ui.subjectPage.id = subjectIds(this.ws.profile)[0] || 'chemistry';
     }
@@ -1230,7 +1277,7 @@ export class App {
       window.clearTimeout(this.snapshotTimer);
       this.snapshotTimer = null;
     }
-    if (!this.ws?.profile || !this.ui || this.ui.authGate || this.ui.onboarding || this.ui.modal || this.ui.study || this.ui.cover || this.ui.p2p?.active) return;
+    if (!this.ws?.profile || !this.ui || this.ui.authGate || this.ui.onboarding || this.ui.modal || this.ui.study || this.ui.cover) return;
     try {
       const html = this.root.innerHTML;
       if (html && html.length < 520000) localStorage.setItem(STORAGE.snapshot, html);
@@ -1275,9 +1322,11 @@ export class App {
         void import('./actions-admin').then((m) => m.loadAdmin(this));
         return;
       }
-      if (route === 'friends') {
-        this.ui.modal = 'friends';
-        this.render();
+      if (route === 'friends' || route === 'social') {
+        this.ui.social.tab = 'friends';
+        this.ui.social.chatWith = '';
+        this.ui.modal = null;
+        this.go('social');
         void refreshSocial(this);
         return;
       }
@@ -1357,7 +1406,6 @@ export class App {
   // ----------------------------- modals / overlays -----------------------------
 
   closeModal(): void {
-    if (this.ui.p2p.active) this.stopP2P();
     this.ui.modal = null;
     this.ui.subjectModalId = null;
     this.ui.cardDraft = null;
@@ -1371,13 +1419,6 @@ export class App {
     this.ui.importError = '';
     this.ui.importErrorSettings = '';
     this.render();
-  }
-
-  stopP2P(silent = true): void {
-    const client = this.p2pClient;
-    this.p2pClient = null;
-    if (client) client.stop(silent);
-    this.ui.p2p = { status: 'idle', message: '', peers: 0, active: false };
   }
 
   openPalette(): void {
@@ -1695,6 +1736,35 @@ export class App {
     }
   }
 
+  /**
+   * Manual "Sync now": push and pull changes, reload the account, friends and study totals,
+   * and check for a newer app or server version.
+   */
+  async syncNow(): Promise<void> {
+    this.flushNoteSave();
+    await this.syncCloud(true);
+    if (!isOnline()) return;
+    await this.loadAccount().catch(() => undefined);
+    if (this.ui.account) {
+      await syncStudyActivity(this);
+      await refreshSocial(this);
+    }
+    const info = await fetchServerInfo().catch(() => null);
+    if (info) {
+      const serverNewer = isNewerVersion(info.version, this.version);
+      this.serverInfo = info;
+      if (isAppShell()) {
+        if (serverNewer) await checkAppUpdate(this);
+        else await maybeAutoCheckAppUpdate(this);
+      } else if (serverNewer) {
+        this.toast(`A newer Keystone is on the server (v${info.version}). Reload the page to get the update.`, 'info');
+      }
+    } else if (isAppShell()) {
+      await maybeAutoCheckAppUpdate(this);
+    }
+    if (!this.isTyping()) this.render();
+  }
+
   /** React to the browser or device going offline or coming back online. */
   async handleConnectivityChange(online: boolean): Promise<void> {
     const rerender = this.ui.route === 'tutor' || this.ui.modal === 'settings' || this.ui.modal === 'sync' || this.ui.modal === 'vault';
@@ -1792,7 +1862,6 @@ export class App {
   }
 
   startStudy(opts: { deckId?: string; subjectId?: string; limit: number; modeLabel: string; excludeSubjectIds?: string[] }): void {
-    if (this.ui.p2p.active) this.stopP2P();
     try {
       const profile = this.ws.profile;
       // Combined Science cards live in the combined-science deck, but the app shows Biology,
@@ -1838,7 +1907,6 @@ export class App {
 
   /** Start a study session from a chosen set of cards (for example one topic), due or not. */
   startCardSession(opts: { cards: Card[]; modeLabel: string; subjectId?: string }): void {
-    if (this.ui.p2p.active) this.stopP2P();
     const queue = opts.cards.filter((c) => !c.deleted && !c.suspended).slice(0, 80);
     if (queue.length === 0) {
       this.toast('There are no cards in that group yet.', 'info');
@@ -1915,7 +1983,32 @@ export class App {
     }
     updatePaperTimer(this);
     updateCoverTimer(this);
+    // While a chat is open on the Social page, quietly load new messages every few seconds.
+    if (this.ui.route === 'social' && this.ui.social.tab === 'messages' && this.ui.social.chatWith && this.ui.account && !this.ui.modal && !this.ui.study && isOnline()) {
+      void this.pollSocialChat();
+    }
     void checkStudyBlocks(this);
+  }
+
+  /** Refresh the open chat without a spinner or a screen jump. */
+  async pollSocialChat(): Promise<void> {
+    const s = this.ui.social;
+    if (!s.chatWith || s.loadingChat || s.sending || !isOnline()) return;
+    const now = Date.now();
+    if (now - s.chatCheckedAt < 8000) return;
+    s.chatCheckedAt = now;
+    const withId = s.chatWith;
+    try {
+      const messages = await fetchSocialMessages(withId);
+      if (this.ui.social.chatWith !== withId) return;
+      const same = messages.length === this.socialMessages.length && messages.every((m, i) => m.id === this.socialMessages[i]?.id && m.body === this.socialMessages[i]?.body);
+      if (same) return;
+      this.socialMessages = messages;
+      if (this.ui.route === 'social' && this.ui.social.tab === 'messages' && !this.isTyping()) this.render();
+      void refreshSocial(this);
+    } catch {
+      /* stay quiet while polling: the chat still shows the last messages */
+    }
   }
 
   /** Read the signed-in account from the website server, when Keystone is served over HTTP. */
@@ -1957,7 +2050,7 @@ export class App {
       this.ui.authGate = true;
       this.ui.onboarding = null;
       this.ui.modal = null;
-      this.ui.syncTab = 'account';
+      this.ui.syncTab = 'sync';
       if (!this.isTyping()) this.render();
     }
   }

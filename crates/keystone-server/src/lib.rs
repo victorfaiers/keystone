@@ -4,7 +4,7 @@ pub mod backup;
 pub mod db;
 pub mod video;
 
-use crate::db::{Account, AuthError, Db, FriendshipRow, Profile, StudySessionInput, StudyStats, SESSION_COOKIE};
+use crate::db::{Account, AuthError, Db, FriendshipRow, MessageRow, Profile, StudySessionInput, StudyStats, SESSION_COOKIE};
 use axum::body::Body;
 use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -1594,6 +1594,53 @@ fn study_stats_for(state: &AppState, user_id: &str) -> StudyStats {
     state.db.study_stats(user_id, utc_week_start_ms(), utc_day_start_ms()).unwrap_or_default()
 }
 
+/// A status line is shown to friends for 24 hours after it is set.
+const STATUS_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+const MESSAGE_MAX_CHARS: usize = 500;
+const MESSAGES_PER_MINUTE: i64 = 30;
+
+fn active_status(state: &AppState, user_id: &str) -> Option<(String, i64)> {
+    let now = chrono::Utc::now().timestamp_millis();
+    state
+        .db
+        .status_of(user_id)
+        .ok()
+        .flatten()
+        .filter(|(text, at)| !text.trim().is_empty() && now - *at <= STATUS_TTL_MS)
+}
+
+fn today_day_number() -> i64 {
+    chrono::Utc::now().timestamp_millis().div_euclid(86_400_000)
+}
+
+/// Current friend streak, whether both friends studied today, and the best run so far.
+/// A friend streak counts the days in a row when both friends logged focus time (UTC days).
+fn friend_streak(my_days: &HashSet<i64>, their_days: &HashSet<i64>) -> (i64, bool, i64) {
+    let today = today_day_number();
+    let both = |day: i64| my_days.contains(&day) && their_days.contains(&day);
+    let both_today = both(today);
+    // Count today when both have studied today; otherwise yesterday keeps the streak alive.
+    let mut expected = if both_today { today } else { today - 1 };
+    let mut current = 0i64;
+    while both(expected) {
+        current += 1;
+        expected -= 1;
+    }
+    let mut shared: Vec<i64> = my_days.iter().filter(|d| their_days.contains(d)).copied().collect();
+    shared.sort_unstable();
+    let mut best = 0i64;
+    let mut run = 0i64;
+    let mut prev: Option<i64> = None;
+    for day in shared {
+        run = if prev == Some(day - 1) { run + 1 } else { 1 };
+        if run > best {
+            best = run;
+        }
+        prev = Some(day);
+    }
+    (current, both_today, best)
+}
+
 /// What a friend sees about an account. Hiding switches and the private profile are applied
 /// here, on the server, so other apps cannot read hidden details.
 fn social_person(state: &AppState, account: &Account, is_friend: bool) -> Value {
@@ -1606,6 +1653,15 @@ fn social_person(state: &AppState, account: &Account, is_friend: bool) -> Value 
     // A private profile shows only the name, username and plan badge to people who are not friends yet.
     let hidden = profile.private_profile && !is_friend;
     let minutes = if profile.share_study_time && !hidden { json!(minutes_this_week) } else { Value::Null };
+    // A status line is for friends only, and it fades after 24 hours.
+    let (status_text, status_at) = if is_friend {
+        match active_status(state, &account.id) {
+            Some((text, at)) => (text, Some(at)),
+            None => (String::new(), None),
+        }
+    } else {
+        (String::new(), None)
+    };
     json!({
         "id": account.id,
         "name": account.name,
@@ -1619,6 +1675,8 @@ fn social_person(state: &AppState, account: &Account, is_friend: bool) -> Value 
         "private_profile": profile.private_profile,
         // The streak is part of shared study time: hidden when the student does not share time.
         "streak_days": if profile.share_study_time && !hidden { stats.streak_days } else { 0 },
+        "status": status_text,
+        "status_at": status_at,
     })
 }
 
@@ -1626,6 +1684,9 @@ fn social_payload(state: &AppState, account: &Account) -> Result<Value, AuthErro
     let me_profile = state.db.profile_of(&account.id)?;
     let rows: Vec<FriendshipRow> = state.db.list_friendships(&account.id)?;
     let week = week_key_now();
+    let today_day = today_day_number();
+    let my_days: HashSet<i64> = state.db.study_days(&account.id).unwrap_or_default().into_iter().collect();
+    let summaries = state.db.conversation_summaries(&account.id).unwrap_or_default();
     let mut friends: Vec<Value> = Vec::new();
     let mut incoming: Vec<Value> = Vec::new();
     let mut outgoing: Vec<Value> = Vec::new();
@@ -1643,6 +1704,25 @@ fn social_payload(state: &AppState, account: &Account) -> Result<Value, AuthErro
         let mut person = social_person(state, &other, accepted);
         if accepted {
             person["friendship_id"] = json!(row.id);
+            // Friend streak: days in a row when both friends logged focus time. Hidden when
+            // either friend does not share study time.
+            let other_profile = state.db.profile_of(&other.id).unwrap_or_else(|_| empty_profile(&other.id));
+            let their_days: HashSet<i64> = state.db.study_days(&other.id).unwrap_or_default().into_iter().collect();
+            let shares = me_profile.share_study_time && other_profile.share_study_time;
+            let (current, both_today, best) = if shares { friend_streak(&my_days, &their_days) } else { (0, false, 0) };
+            person["friend_streak_days"] = json!(if shares { current } else { 0 });
+            person["friend_streak_best"] = json!(if shares { best } else { 0 });
+            person["friend_streak_today"] = json!(both_today);
+            person["friend_studied_today"] = json!(shares && their_days.contains(&today_day));
+            person["my_studied_today"] = json!(my_days.contains(&today_day));
+            if let Some(sum) = summaries.get(&other.id) {
+                let preview: String = sum.last_body.chars().take(160).collect();
+                person["last_message"] = json!(preview);
+                person["last_message_at"] = json!(sum.last_at);
+                person["last_message_from_me"] = json!(sum.last_from_me);
+                person["unread"] = json!(sum.unread);
+                person["message_count"] = json!(sum.total);
+            }
             friends.push(person);
         } else if row.addressee == account.id {
             person["request_id"] = json!(row.id);
@@ -1669,6 +1749,11 @@ fn social_payload(state: &AppState, account: &Account) -> Result<Value, AuthErro
         .filter_map(|id| state.db.account_by_id(&id).ok().flatten())
         .map(|a| json!({ "id": a.id, "name": a.name, "username": a.username }))
         .collect();
+    let (my_status, my_status_at) = match active_status(state, &account.id) {
+        Some((text, at)) => (text, Some(at)),
+        None => (String::new(), None),
+    };
+    let unread_messages: i64 = summaries.values().map(|s| s.unread).sum();
     Ok(json!({
         "ok": true,
         "week_key": week,
@@ -1681,6 +1766,10 @@ fn social_payload(state: &AppState, account: &Account) -> Result<Value, AuthErro
             "streak_days": me_stats.streak_days,
             "best_streak": me_stats.best_streak,
             "today_minutes": me_stats.today_minutes,
+            "studied_today": my_days.contains(&today_day),
+            "status": my_status,
+            "status_at": my_status_at,
+            "unread_messages": unread_messages,
         },
         "friends": friends,
         "incoming": incoming,
@@ -1888,6 +1977,129 @@ pub async fn social_activity(State(state): State<AppState>, headers: HeaderMap, 
     let profile = state.db.profile_of(&account.id).ok();
     let visible = profile.as_ref().map(|p| p.share_study_time).unwrap_or(true);
     Json(json!({ "ok": true, "week_key": week, "study_minutes": minutes, "visible_to_friends": visible })).into_response()
+}
+
+// ----------------------------- statuses & messages -----------------------------
+
+#[derive(Deserialize)]
+pub struct SocialStatusBody {
+    #[serde(default)]
+    text: String,
+}
+
+/// Set or clear the signed-in account's status line. Friends see it for 24 hours.
+pub async fn social_status(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<SocialStatusBody>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let clean: String = req.text.trim().chars().filter(|c| !c.is_control()).take(120).collect();
+    let clean = clean.trim().to_string();
+    if let Err(e) = state.db.set_status(&account.id, &clean) {
+        return auth_error(e);
+    }
+    let message = if clean.is_empty() { "Status cleared.".to_string() } else { "Status updated. Friends can see it for 24 hours.".to_string() };
+    social_reply(&state, &account, message)
+}
+
+#[derive(Deserialize)]
+pub struct SocialMessageQuery {
+    #[serde(default)]
+    with: String,
+}
+
+fn message_friend(state: &AppState, me: &Account, other_id: &str) -> Result<Account, Response> {
+    let key = other_id.trim();
+    if key.is_empty() {
+        return Err(error_json(StatusCode::BAD_REQUEST, "invalid_request", "Choose a friend first."));
+    }
+    let other = match state.db.account_by_id(key) {
+        Ok(Some(a)) if a.deleted_at.is_none() => a,
+        _ => return Err(error_json(StatusCode::NOT_FOUND, "friend_not_found", "That account could not be found.")),
+    };
+    if state.db.either_blocked(&me.id, &other.id).unwrap_or(false) {
+        return Err(error_json(StatusCode::FORBIDDEN, "blocked", "You cannot message this account."));
+    }
+    let friends = state.db.friendship_with(&me.id, &other.id).ok().flatten().map(|r| r.status == "accepted").unwrap_or(false);
+    if !friends {
+        return Err(error_json(StatusCode::FORBIDDEN, "not_friends", "You can only message accepted friends."));
+    }
+    Ok(other)
+}
+
+fn message_json(row: &MessageRow, me: &str) -> Value {
+    json!({
+        "id": row.id,
+        "from_me": row.sender == me,
+        "body": row.body,
+        "at": row.created_at,
+    })
+}
+
+/// Messages between the signed-in account and one accepted friend, oldest first.
+/// Their messages are marked as read.
+pub async fn social_messages(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<SocialMessageQuery>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let other = match message_friend(&state, &account, &query.with) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Err(e) = state.db.mark_messages_read(&account.id, &other.id) {
+        return auth_error(e);
+    }
+    let rows = match state.db.messages_between(&account.id, &other.id, 200) {
+        Ok(r) => r,
+        Err(e) => return auth_error(e),
+    };
+    let messages: Vec<Value> = rows.iter().map(|m| message_json(m, &account.id)).collect();
+    Json(json!({ "ok": true, "messages": messages })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct SocialMessageSendBody {
+    #[serde(default)]
+    to: String,
+    #[serde(default)]
+    body: String,
+}
+
+/// Send a direct message to an accepted friend.
+pub async fn social_message_send(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<SocialMessageSendBody>) -> Response {
+    let account = match require_account(&state, &headers) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let other = match message_friend(&state, &account, &req.to) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let clean: String = req
+        .body
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .take(MESSAGE_MAX_CHARS)
+        .collect();
+    let clean = clean.trim().to_string();
+    if clean.is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "empty_message", "Write a message first.");
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    if state.db.messages_sent_since(&account.id, now - 60_000).unwrap_or(0) >= MESSAGES_PER_MINUTE {
+        return error_json(StatusCode::TOO_MANY_REQUESTS, "message_limit", "You are sending messages very quickly. Wait a minute and try again.");
+    }
+    let id = format!("msg-{}", Uuid::new_v4().simple());
+    if let Err(e) = state.db.insert_message(&id, &account.id, &other.id, &clean, now) {
+        return auth_error(e);
+    }
+    Json(json!({
+        "ok": true,
+        "message": { "id": id, "from_me": true, "body": clean, "at": now },
+    }))
+    .into_response()
 }
 
 // ----------------------------- friend safety -----------------------------
@@ -3901,6 +4113,9 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/social/respond", post(social_respond))
         .route("/api/social/remove", post(social_remove))
         .route("/api/social/activity", post(social_activity))
+        .route("/api/social/status", post(social_status))
+        .route("/api/social/messages", get(social_messages))
+        .route("/api/social/messages/send", post(social_message_send))
         .route("/api/social/block", post(social_block))
         .route("/api/social/unblock", post(social_unblock))
         .route("/api/social/report", post(social_report))

@@ -143,9 +143,9 @@ function webCard(recommended: boolean, version = ''): string {
     ${rec}
     <p class="dl-file">keystone · on this website</p>
     <p class="dl-meta">${version ? `Version ${escapeHtml(version)} · ` : ''}Works on iPhone, iPad, Android, Windows, Mac and school PCs · no app store needed</p>
-    <a class="dl-btn" href="/app/">Open the Keystone web app ${ICON.arrow}</a>
+    <a class="dl-btn" href="/app/?auth=register">Get started ${ICON.arrow}</a>
     ${installBlock}
-    <p class="dl-help">Opens offline after the first visit and saves your work on the device. No account? <a class="auth-link" href="/app/?guest=1&sync=1">Sync without an account</a> with one code on all your devices, or work on this device only.</p>
+    <p class="dl-help">Already have an account? <a class="auth-link" href="/app/?auth=login">Log in</a>. No account? <a class="auth-link" href="/app/?guest=1">Try it without an account</a> — it opens a blank home page straight away and saves your work on this device. Opens offline after the first visit.</p>
   </article>`;
 }
 

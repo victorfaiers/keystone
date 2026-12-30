@@ -14,7 +14,7 @@ import {
 import type { AccountRole, SocialPayload } from '../types';
 import { esc, fmtRelative, icon, plural } from '../ui';
 import { isTauri } from '../vault';
-import { formatFocusMinutes } from './friends';
+import { formatFocusMinutes } from './social';
 import { studyStats } from '../studyStats';
 
 const MAX_TAGS = 5;
@@ -123,10 +123,10 @@ export function profileSocialPanel(app: App): string {
         ${toggle('private_profile', 'Private profile', 'only accepted friends can see your picture, bio, tags, badges and focus time. Everyone else sees just your name, username and plan badge.', local.private_profile, 'lock')}
       </div>
       <div class="profile-social-actions">
-        <button type="button" class="btn btn-primary btn-sm" data-action="open-friends" ${local.social_enabled ? '' : 'disabled'}>${icon('users')} Open friends ${incoming > 0 ? `<span class="count-pill">${incoming}</span>` : ''}</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="open-friends" ${local.social_enabled ? '' : 'disabled'}>${icon('users')} Open Social ${incoming > 0 ? `<span class="count-pill">${incoming}</span>` : ''}</button>
         ${cache?.me.friend_code ? `<button type="button" class="btn btn-secondary btn-sm" data-action="copy-friend-code" data-code="${esc(cache.me.friend_code)}">${icon('copy')} Copy friend code <code>${esc(cache.me.friend_code)}</code></button>` : ''}
       </div>
-      <p class="field-help">${icon('shield-check')} <span>Safety tools are in the friends list: block anyone (they cannot send requests or see your profile), report an account to the server owner, and use request limits to stop spam. ${account ? 'Your switches, friends list and focus sessions are saved on this device and sync when you reconnect.' : 'Friends need a free account. The switches and your profile still work on this device.'}</span></p>
+      <p class="field-help">${icon('shield-check')} <span>Friends, messages, statuses and friend streaks live in the Social section. Safety tools are there too: block anyone (they cannot send requests or see your profile), report an account to the server owner, and use request limits to stop spam. ${account ? 'Your switches, friends list and focus sessions are saved on this device and sync when you reconnect.' : 'Friends and messages need a free account. The switches and your profile still work on this device.'}</span></p>
     </div>`;
 }
 

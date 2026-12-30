@@ -8,6 +8,7 @@ use keystone_core::sync::workspace_id as derive_workspace_id;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -229,6 +230,27 @@ pub struct ReportRow {
     pub note: String,
     pub status: String,
     pub created_at: i64,
+}
+
+/// One direct message between two friends.
+#[derive(Debug, Clone)]
+pub struct MessageRow {
+    pub id: String,
+    pub sender: String,
+    pub recipient: String,
+    pub body: String,
+    pub created_at: i64,
+    pub read_at: Option<i64>,
+}
+
+/// Latest message and unread count for one conversation, from one account's point of view.
+#[derive(Debug, Clone, Default)]
+pub struct ConversationSummary {
+    pub last_body: String,
+    pub last_at: i64,
+    pub last_from_me: bool,
+    pub unread: i64,
+    pub total: i64,
 }
 
 /// One row of the friendships table (pending or accepted).
@@ -542,7 +564,21 @@ impl Db {
                page TEXT NOT NULL DEFAULT '',
                status TEXT NOT NULL DEFAULT 'open',
                created_at INTEGER NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS statuses (
+               user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+               text TEXT NOT NULL,
+               updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS messages (
+               id TEXT PRIMARY KEY,
+               sender TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               recipient TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               body TEXT NOT NULL,
+               created_at INTEGER NOT NULL,
+               read_at INTEGER
+             );
+             CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages(sender, recipient, created_at);",
         )
         .map_err(|e| format!("Could not prepare the database: {e}"))?;
         // Older databases were created before accounts had cloud-sync settings.
@@ -1429,6 +1465,122 @@ impl Db {
             prev = Some(*day);
         }
         Ok(StudyStats { week_minutes, today_minutes, streak_days, best_streak, total_minutes, total_sessions })
+    }
+
+    /// UTC day numbers (days since 1970-01-01) on which this account logged focus time.
+    pub fn study_days(&self, user_id: &str) -> Result<Vec<i64>, AuthError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT at / 86400000 AS day FROM study_sessions WHERE user_id = ?1 AND minutes > 0 ORDER BY day DESC LIMIT 400")
+            .map_err(|e| AuthError::Internal(format!("Could not read study sessions: {e}")))?;
+        let rows = stmt
+            .query_map(params![user_id], |r| r.get::<_, i64>(0))
+            .map_err(|e| AuthError::Internal(format!("Could not read study sessions: {e}")))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    // ----------------------------- statuses & messages -----------------------------
+
+    /// Save a short status line for an account. An empty line clears it.
+    pub fn set_status(&self, user_id: &str, text: &str) -> Result<(), AuthError> {
+        let conn = self.lock()?;
+        if text.trim().is_empty() {
+            conn.execute("DELETE FROM statuses WHERE user_id = ?1", params![user_id])
+                .map_err(|e| AuthError::Internal(format!("Could not clear the status: {e}")))?;
+            return Ok(());
+        }
+        conn.execute(
+            "INSERT INTO statuses (user_id, text, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(user_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+            params![user_id, text, now_ms() as i64],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not save the status: {e}")))?;
+        Ok(())
+    }
+
+    /// The status line and when it was set, if any.
+    pub fn status_of(&self, user_id: &str) -> Result<Option<(String, i64)>, AuthError> {
+        let conn = self.lock()?;
+        conn.query_row("SELECT text, updated_at FROM statuses WHERE user_id = ?1", params![user_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(|e| AuthError::Internal(format!("Could not read the status: {e}")))
+    }
+
+    /// Store one direct message between two friends.
+    pub fn insert_message(&self, id: &str, sender: &str, recipient: &str, body: &str, created_at: i64) -> Result<(), AuthError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO messages (id, sender, recipient, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, sender, recipient, body, created_at],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not send the message: {e}")))?;
+        Ok(())
+    }
+
+    /// Messages between two accounts, oldest first (the newest `limit` messages).
+    pub fn messages_between(&self, a: &str, b: &str, limit: i64) -> Result<Vec<MessageRow>, AuthError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, sender, recipient, body, created_at, read_at FROM (
+                   SELECT id, sender, recipient, body, created_at, read_at FROM messages
+                   WHERE (sender = ?1 AND recipient = ?2) OR (sender = ?2 AND recipient = ?1)
+                   ORDER BY created_at DESC, id DESC LIMIT ?3
+                 ) ORDER BY created_at ASC, id ASC",
+            )
+            .map_err(|e| AuthError::Internal(format!("Could not read messages: {e}")))?;
+        let rows = stmt
+            .query_map(params![a, b, limit], |r| {
+                Ok(MessageRow { id: r.get(0)?, sender: r.get(1)?, recipient: r.get(2)?, body: r.get(3)?, created_at: r.get(4)?, read_at: r.get(5)? })
+            })
+            .map_err(|e| AuthError::Internal(format!("Could not read messages: {e}")))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    /// Mark every unread message from `sender` to `recipient` as read.
+    pub fn mark_messages_read(&self, recipient: &str, sender: &str) -> Result<(), AuthError> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE messages SET read_at = ?1 WHERE recipient = ?2 AND sender = ?3 AND read_at IS NULL",
+            params![now_ms() as i64, recipient, sender],
+        )
+        .map_err(|e| AuthError::Internal(format!("Could not update messages: {e}")))?;
+        Ok(())
+    }
+
+    /// How many messages one account sent since a time (spam guard).
+    pub fn messages_sent_since(&self, sender: &str, since_ms: i64) -> Result<i64, AuthError> {
+        let conn = self.lock()?;
+        conn.query_row("SELECT COUNT(*) FROM messages WHERE sender = ?1 AND created_at >= ?2", params![sender, since_ms], |r| r.get(0))
+            .map_err(|e| AuthError::Internal(format!("Could not count messages: {e}")))
+    }
+
+    /// Latest message, unread count and total for each conversation this account is part of.
+    pub fn conversation_summaries(&self, user_id: &str) -> Result<HashMap<String, ConversationSummary>, AuthError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT sender, recipient, body, created_at, read_at FROM messages WHERE sender = ?1 OR recipient = ?1 ORDER BY created_at ASC, id ASC")
+            .map_err(|e| AuthError::Internal(format!("Could not read messages: {e}")))?;
+        let rows = stmt
+            .query_map(params![user_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, Option<i64>>(4)?))
+            })
+            .map_err(|e| AuthError::Internal(format!("Could not read messages: {e}")))?;
+        let mut out: HashMap<String, ConversationSummary> = HashMap::new();
+        for row in rows.filter_map(|r| r.ok()) {
+            let (sender, recipient, body, created_at, read_at) = row;
+            let from_me = sender == user_id;
+            let other = if from_me { recipient } else { sender };
+            let entry = out.entry(other).or_default();
+            entry.last_body = body;
+            entry.last_at = created_at;
+            entry.last_from_me = from_me;
+            entry.total += 1;
+            if !from_me && read_at.is_none() {
+                entry.unread += 1;
+            }
+        }
+        Ok(out)
     }
 
     /// Feedback counts for admin alerts: (open total, new since the given time).

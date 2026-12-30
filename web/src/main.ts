@@ -14,6 +14,7 @@ import './styles/mobile.css';
 import './styles/profile.css';
 import './styles/coach.css';
 import './styles/ux-core.css';
+import './styles/social.css';
 import { App } from './app';
 import { setMusicChangeListener } from './music';
 import { isMobileShell } from './core';

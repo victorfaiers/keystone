@@ -3,17 +3,15 @@ import init, {
   appVersion as wasmVersion,
   buildAiMessages,
   catalogJson,
-  openP2p,
   parseGeneratedCards,
-  sealP2p,
   workspaceId,
 } from './wasm/keystone_wasm.js';
 import { GITHUB_REPO, KEYSTONE_SERVER_URL } from './serverConfig';
 import type {
-  AccountPayload, AccountState, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, OwnAiKey, PlanInfo, ServerInfo, ServerUpdateStatus, SocialPayload, StudyStats, StudySyncReply, Subject,
+  AccountPayload, AccountState, AppUpdateInfo, ChatMsg, CloudMeta, GeneratedCard, MergeSummary, OwnAiKey, PlanInfo, ServerInfo, ServerUpdateStatus, SocialMessage, SocialPayload, StudyStats, StudySyncReply, Subject,
   SyncRecord, VaultFile, VaultPlan, Workspace,
 } from './types';
-import { generateDeviceId, loadJson, randomNonceHex, saveJson, uid } from './ui';
+import { generateDeviceId, loadJson, saveJson, uid } from './ui';
 
 export const STORAGE = {
   state: 'keystone.state.v1',
@@ -685,6 +683,41 @@ export function socialReport(id: string, reason: string, note: string): Promise<
   return socialPost('/api/social/report', { id, reason, note });
 }
 
+/** Set or clear your status line (friends see it for 24 hours). */
+export function socialSetStatus(text: string): Promise<SocialPayload> {
+  return socialPost('/api/social/status', { text });
+}
+
+/** Load the conversation with one friend. Their messages are marked as read. */
+export async function fetchSocialMessages(withId: string): Promise<SocialMessage[]> {
+  let res: Response;
+  try {
+    res = await apiFetch(`/api/social/messages?with=${encodeURIComponent(withId)}`, { cache: 'no-store' });
+  } catch {
+    throw new Error('Could not reach the Keystone server. Check your connection and try again.');
+  }
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not load your messages.'));
+  return Array.isArray(data.messages) ? (data.messages as SocialMessage[]) : [];
+}
+
+/** Send a direct message to an accepted friend. */
+export async function sendSocialMessage(to: string, body: string): Promise<SocialMessage> {
+  let res: Response;
+  try {
+    res = await apiFetch('/api/social/messages/send', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ to, body }),
+    });
+  } catch {
+    throw new Error('Could not reach the Keystone server. Check your connection and try again.');
+  }
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not send your message.'));
+  return data.message as SocialMessage;
+}
+
 /** Merge the focus sessions recorded on this device with the account on the server. */
 export async function syncStudySessionsApi(sessions: { id: string; at: number; minutes: number; subject_id: string; label: string }[]): Promise<StudySyncReply> {
   let res: Response;
@@ -1317,174 +1350,4 @@ export async function syncTransport(
     throw new Error(message);
   }
   return (await response.json()) as { cursor: number; records: SyncRecord[]; applied: number; ignored: number };
-}
-
-// ----------------------------- P2P relay -----------------------------
-
-export type P2PStatus = 'idle' | 'connecting' | 'waiting' | 'peer-found' | 'synced' | 'error' | 'closed';
-
-export interface P2PHandlers {
-  onStatus: (status: P2PStatus, message: string, peers: number) => void;
-  onRecords: (records: SyncRecord[]) => MergeSummary;
-}
-
-export class P2PClient {
-  private socket: WebSocket | null = null;
-  private code = '';
-  private workspace = '';
-  private peers = 0;
-  private status: P2PStatus = 'idle';
-  private manualClose = false;
-  private handlers: P2PHandlers;
-
-  constructor(
-    code: string,
-    private getRecords: () => SyncRecord[],
-    handlers: P2PHandlers,
-  ) {
-    this.code = code.trim();
-    this.workspace = workspaceId(this.code);
-    this.handlers = handlers;
-  }
-
-  private setStatus(status: P2PStatus, message: string): void {
-    this.status = status;
-    this.handlers.onStatus(status, message, this.peers);
-  }
-
-  start(): void {
-    this.stop(true);
-    this.manualClose = false;
-    this.peers = 0;
-    this.setStatus('connecting', 'Connecting to the relay…');
-    let base: URL;
-    try {
-      base = new URL(resolveServerBase());
-    } catch {
-      this.setStatus('error', 'Could not connect to the Keystone relay.');
-      return;
-    }
-    base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${base.origin}${base.pathname.replace(/\/+$/, '')}/api/ws/${this.workspace}`;
-    let socket: WebSocket;
-    try {
-      socket = new WebSocket(url);
-    } catch {
-      this.setStatus('error', 'Could not open the peer relay connection.');
-      return;
-    }
-    this.socket = socket;
-    socket.onopen = () => {
-      if (this.socket !== socket) return;
-      this.setStatus('waiting', 'Connected. Waiting for another device with the same code…');
-    };
-    socket.onclose = () => {
-      if (this.socket !== socket) return;
-      this.socket = null;
-      if (!this.manualClose) this.setStatus('error', 'The relay connection closed. Check your connection and try again.');
-    };
-    socket.onerror = () => {
-      if (this.socket === socket) this.setStatus('error', 'The peer relay connection failed. Check your connection and try again.');
-    };
-    socket.onmessage = (event) => {
-      if (this.socket !== socket) return;
-      let message: { type?: string; peers?: number; message?: string; payload?: { kind?: string; id?: string; reply_to?: string; sealed?: string } };
-      try {
-        message = JSON.parse(String(event.data));
-      } catch {
-        return;
-      }
-      if (message.type === 'error') {
-        this.setStatus('error', typeof message.message === 'string' && message.message ? message.message : 'The peer relay reported an error.');
-        return;
-      }
-      if (message.type === 'presence') {
-        const previous = this.peers;
-        this.peers = Number(message.peers || 0);
-        if (this.peers <= 1) {
-          this.setStatus('waiting', 'Waiting for another device with the same code…');
-        } else {
-          this.setStatus(previous < 2 ? 'peer-found' : this.status, `${this.peers} devices in this room. Exchanging encrypted changes…`);
-          if (previous < 2) this.sendOffer();
-        }
-      } else if (message.type === 'p2p' && message.payload?.sealed) {
-        this.receive(message.payload);
-      }
-    };
-  }
-
-  stop(silent = false): void {
-    this.manualClose = true;
-    const socket = this.socket;
-    this.socket = null;
-    if (socket) {
-      try {
-        socket.close();
-      } catch {
-        /* ignore */
-      }
-    }
-    this.peers = 0;
-    if (!silent) this.setStatus('closed', 'Peer session stopped.');
-  }
-
-  /** Send a fresh sealed snapshot to everyone in the room. */
-  syncNow(): boolean {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-      this.setStatus('error', 'The relay is not connected yet.');
-      return false;
-    }
-    if (this.peers < 2) {
-      this.setStatus('waiting', 'Waiting for another device with the same code…');
-      return false;
-    }
-    this.sendOffer();
-    return true;
-  }
-
-  private seal(): string {
-    const records = this.getRecords();
-    const nonce = randomNonceHex();
-    return sealP2p(JSON.stringify(records), this.code, nonce);
-  }
-
-  private transmit(payload: Record<string, unknown>): void {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
-    this.socket.send(JSON.stringify({ type: 'p2p', payload }));
-  }
-
-  private sendOffer(): void {
-    try {
-      const sealed = this.seal();
-      this.transmit({ kind: 'offer', id: uid('offer'), sealed });
-      this.setStatus('peer-found', `${this.peers} devices in this room. Encrypting and sending your changes…`);
-    } catch (error) {
-      this.setStatus('error', error instanceof Error ? error.message : 'Could not encrypt the peer payload.');
-    }
-  }
-
-  private sendAnswer(replyTo: string): void {
-    try {
-      const sealed = this.seal();
-      this.transmit({ kind: 'answer', id: uid('answer'), reply_to: replyTo, sealed });
-    } catch {
-      /* the offer was already merged; a failed answer will be retried on the next presence change */
-    }
-  }
-
-  private receive(payload: { kind?: string; id?: string; reply_to?: string; sealed?: string }): void {
-    if (!payload.sealed) return;
-    try {
-      const plain = openP2p(payload.sealed, this.code);
-      const records = JSON.parse(plain) as SyncRecord[];
-      if (!Array.isArray(records)) throw new Error('Unexpected peer payload.');
-      const summary = this.handlers.onRecords(records);
-      if (payload.kind === 'offer' && payload.id) this.sendAnswer(payload.id);
-      const changed = summary.applied > 0 ? `${summary.applied} change${summary.applied === 1 ? '' : 's'} merged` : 'already up to date';
-      this.setStatus('synced', `Synced peer-to-peer · ${changed}. Both devices now match.`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Could not decrypt the peer payload.';
-      this.setStatus('error', `${message} Check that both devices use the same share code.`);
-    }
-  }
 }

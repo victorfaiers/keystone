@@ -131,13 +131,20 @@ timetable comes from your own imported school calendar.
   plan** holds revision jobs. Make your own lists too. Tasks link to subjects and RAG
   subtopics, open the focus timer on Start, and show up on Home, Calendar, subject
   pages and the subject cards.
-- **Sync your way** — a Keystone account on `https://keystone.ddnsfree.com`, **Sync with a code**
-  with no account at all (one `XXXX-XXXX-XXXX-XXXX` code shares a workspace across
-  your devices; the landing page has a **Sync without an account** button), encrypted
-  peer-to-peer through a relay (ChaCha20-Poly1305, the relay never stores data), or
-  fully offline `.keystone` handoff files moved by Bluetooth, USB cable, AirDrop or
-  anything else. The landing page and onboarding say **Already have an account? Log
-  in** clearly, and you can sign out inside the web app.
+- **Social** — a dedicated **Social** section with four tabs: **Friends** (friend code,
+  requests, weekly focus ranking, block and report), **Messages** (private one-to-one
+  chats with accepted friends), **Status** (a short line friends see for 24 hours) and
+  **Streaks** (your personal streak plus friend streaks that count the days in a row
+  when both friends log focus time). Your personal study streak sits at the top of the
+  app; click it to see your streak details and 28-day activity.
+- **Sync your way** — a Keystone account on `https://keystone.ddnsfree.com`. Logging in is
+  separate from syncing: the first screen asks you to log in or create an account, and
+  **Sync now** sends your changes, reloads updates from your account and checks for a
+  newer version. **Try it without an account** opens a blank home page straight away
+  and keeps your work on that device. Offline sync moves a `.keystone` handoff file by
+  USB cable, Bluetooth, AirDrop or anything else. The landing page leads with **Get
+  started** next to **Already have an account? Log in**, and you can log out inside the
+  web app.
 - **Admin panel, accounts and feedback** — Settings has an **Admin panel** button that
   only appears for the owner account (username Victor, email
   `faiersvictor@gmail.com` by default; set `KEYSTONE_ADMIN_EMAIL` to change it, or
@@ -258,18 +265,22 @@ there is no `ai.config.json`.
 
 ## 3. Accounts, sync, backups and offline use
 
-Open **Account** from the sidebar (or the sync pill).
+Open **Sync** from the sidebar (or the sync pill).
 
-When Keystone opens on a new browser or app, the first screen asks you to sign in or
-create an account. Press **Sync without an account** to use a sync code, or
-**Continue without an account** to keep your work on that device only; you can sign in
-later from **Account**. The **Admin panel** button in Settings appears only for the
-owner and admin accounts (`KEYSTONE_ADMIN_EMAIL` is promoted to owner, tag “Owner”,
-username “Victor” and every permission at startup).
+When Keystone opens on a new browser or app, the first screen asks you to log in or
+create an account: **Get started** on the website (`/app/?auth=register`) opens the
+create-account form and **Already have an account? Log in** (`/app/?auth=login`) opens
+the log-in form. **Try it without an account** (`/app/?guest=1`) jumps straight into a
+blank home page and keeps your work on that device only; you can log in later from
+**Sync**. The **Admin panel** button in Settings appears only for the owner and admin
+accounts (`KEYSTONE_ADMIN_EMAIL` is promoted to owner, tag “Owner”, username “Victor”
+and every permission at startup).
 
 | Feature | How it works |
 | --- | --- |
-| **Accountless sync** | **Sync → Sync with a code** (or `/app/?guest=1&sync=1`) generates or accepts a code shaped `XXXX-XXXX-XXXX-XXXX`. Devices with the same code share one workspace with no account. Keep the code safe: there is no account recovery. |
+| **Social** | **Friends** (friend code, requests, ranking, block and report), **Messages** (private chats with accepted friends), **Status** (shown to friends for 24 hours) and **Streaks** (personal streak plus friend streaks for days in a row when both friends studied). Needs an account. |
+| **Sync now** | In **Sync**, press **Sync now** to send your changes, reload newer updates from your account, refresh friends and study totals, and check for a newer app or server version. |
+| **Offline sync** | **Sync → Offline sync** creates or opens a `.keystone` handoff file for USB cable, Bluetooth, AirDrop or any file transfer; downloading and restoring backups live there too. |
 | **Admin panel** | **Overview & health** (versions, uptime, disk use, database, AI, backup and update status), **Accounts** (create admins, tags, usernames, roles, permissions, delete, restore), **Backups** (create, list, delete, restore), **AI config**, **Feedback** (mark open/done, delete), **Server** (check GitHub, pull and rebuild, restart). Restore and restart use `scripts/restart.sh` to stop the server, save a pre-restore backup when needed, swap the database and start the server again; the page reloads when it answers. |
 | **Delete account** | Sign out everywhere and remove synced work after typing DELETE; the account and work can be restored by signing in again within **3 days**. After 3 days they are purged. Admin-deleted accounts only return via the panel's Restore button. |
 
@@ -318,7 +329,7 @@ Open **Notes → Obsidian vault**:
   - Browsers only show the folder picker and the permission prompt in a top-level
     tab. If Keystone is embedded in a preview pane, open it in a new tab first.
   - Android and iOS cannot hold a live vault folder, so that option is disabled there;
-    use server sync, P2P or `.md` import/export on phones and tablets.
+    use server sync, offline sync files or `.md` import/export on phones and tablets.
 - **Pick .md files / Import a folder** — one-way import for any browser. Tags, folders,
   frontmatter, wikilinks and checklists come across; the picked files are not changed.
 - **Export vault (.zip)** — download every note as Markdown with folders and
@@ -387,7 +398,7 @@ with no network. It is not a browser shortcut to a website.
 **Offline:** onboarding, Smart Mix, recall, decks and cards, notes and Markdown
 preview, tasks, exam sprint, timetable and calendar, exam practice, local backups,
 handoff files and vault folder sync (preview and `.keystone-trash`) all work with no
-network. Live account sync, P2P with other devices and hosted AI answers need the
+network. Live account sync and hosted AI answers need the
 Keystone server over HTTPS; the app shows offline mode and reconnects by itself.
 
 ```powershell
@@ -504,7 +515,7 @@ build; `setup.sh` does the same unless a parent script already bumped.
   release through `/api/downloads` (repository from `KEYSTONE_GITHUB_REPO`), so the
   Android and Windows cards always link to the newest published builds.
 - **Start all services:** `npm start` starts the server (website + web app + account
-  API + SQLite + P2P relay + AI proxy). AI settings come from `ai.config.json`. When
+  API + SQLite + social API + AI proxy). AI settings come from `ai.config.json`. When
   that file is missing and nothing answers on `OMNIROUTE_BASE_URL`, it starts a local
   Omniroute helper with `npx omniroute`. `npm start -- --no-ai` starts the server
   only. Details: [docs/RUNNING.md](docs/RUNNING.md).
@@ -580,7 +591,7 @@ npm run test:e2e
 ```
 crates/keystone-core      Pure-Rust study engine (no platform dependencies)
 crates/keystone-wasm      JSON-command bridge that runs the core in the browser
-crates/keystone-server    Website, accounts and sync settings (SQLite), backups, sync API, P2P relay, AI proxy (ai.config.json), downloads, CLI (binary: keystone)
+crates/keystone-server    Website, accounts and sync settings (SQLite), backups, sync API, social API, AI proxy (ai.config.json), downloads, CLI (binary: keystone)
 web/                      Welcome website (landing.html) + web client (TypeScript + Vite) and PWA assets
 downloads/                App builds offered on the welcome page (Android .apk, Windows .exe/.msi)
 .github/workflows/        Release workflow: website + server, Windows installer, Android APK
@@ -609,7 +620,7 @@ Keystone is offline-first on all three platforms:
   calendar, exam practice, built-in study music, exam sprint, local backups, handoff
   files, and vault sync on Windows/browsers with a saved folder.
 - **What needs a connection:** AI tutor, AI card generation, AI explanations, server
-  sync and P2P. While offline these show friendly messages, skip network calls and
+  sync. While offline these show friendly messages, skip network calls and
   switch back on when the `online` event fires; server sync then pushes local edits
   and pulls remote ones automatically.
 - **On-device backups:** **Settings → Data & updates → On-device backups** keeps the
@@ -625,10 +636,6 @@ Keystone is offline-first on all three platforms:
   not read. Cloze cards use `{{c1::answer}}` and are exported with `#html:true`.
 - **Bluetooth / cable transfer** means moving the `.keystone` handoff file with your
   device's normal file sharing. The app does not drive Bluetooth radios itself.
-- **P2P** uses the Keystone relay at `https://keystone.ddnsfree.com`. P2P swaps
-  full encrypted snapshots; nothing is stored on the relay. A snapshot must fit in one
-  relay message of 32 MB; for very large workspaces use server sync or an offline
-  handoff file.
 - **Server security**: the website and app have accounts and login, and account
   passwords are stored only as PBKDF2 hashes. Cloud sync uses the signed-in session
   cookie (or the account's sync code for older clients) and workspace records are

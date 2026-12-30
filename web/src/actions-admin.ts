@@ -5,7 +5,7 @@ import {
   accountDelete, adminRequest, clearAuthToken, clearDeviceWorkspace, clearNativeStorage, fetchServerInfo,
   getCloudMeta, isOnline, saveCloudMeta, sendFeedback, setGuestMode,
 } from './core';
-import { copyText, generateSyncCode } from './ui';
+import { copyText } from './ui';
 import { subjectIds, subjectInfo } from './derive';
 import { applyTheme, loadPrefs, savePrefs } from './examStore';
 import type { AccentName, DensityName, FontName, FontSizeName } from './examStore';
@@ -189,70 +189,6 @@ function setPref(app: App, pref: string, value: string): void {
   else return;
   savePrefs(prefs);
   applyTheme(prefs);
-  app.render();
-}
-
-// ----------------------------- accountless sync (code only) -----------------------------
-
-export function normaliseSyncCode(raw: string): string {
-  const clean = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 16);
-  return clean.replace(/(.{4})(?=.)/g, '$1-');
-}
-
-export async function startGuestSync(app: App, rawCode: string): Promise<void> {
-  const g = app.ui.guestSync;
-  g.error = '';
-  const code = normaliseSyncCode(rawCode || '');
-  if (!/^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$/.test(code)) {
-    g.error = 'Enter or generate a sync code in the form XXXX-XXXX-XXXX-XXXX.';
-    app.render();
-    return;
-  }
-  if (!isOnline()) {
-    g.error = 'You are offline. Connect to the internet to sync with a code.';
-    app.render();
-    return;
-  }
-  setGuestMode(true);
-  const meta = getCloudMeta();
-  const same = meta.code === code && meta.connected;
-  saveCloudMeta({
-    ...meta,
-    code,
-    connected: true,
-    cursor: same ? meta.cursor : 0,
-    lastSyncAt: same ? meta.lastSyncAt : null,
-    sessionToken: '',
-  });
-  g.code = code;
-  g.active = true;
-  g.message = 'Syncing with your code…';
-  app.ui.cloudStatus = 'syncing';
-  app.render();
-  await app.syncCloud(true);
-  const after = app.ui.guestSync;
-  const status: string = app.ui.cloudStatus;
-  after.active = Boolean(getCloudMeta().connected && getCloudMeta().code === code);
-  if (status === 'error') {
-    after.error = app.ui.cloudMessage || 'Sync failed. Check the code and your connection.';
-    after.message = '';
-  } else if (status === 'synced') {
-    after.message = 'Synced. Anyone who enters this code shares this workspace. There is no account — keep the code safe.';
-  } else {
-    after.message = app.ui.cloudMessage || 'Syncing needs a connection.';
-  }
-  if (app.ui.modal === 'sync' || app.ui.modal === null) app.render();
-}
-
-function stopGuestSync(app: App): void {
-  const meta = getCloudMeta();
-  const g = app.ui.guestSync;
-  if (g.code) saveCloudMeta({ ...meta, connected: false, code: '', cursor: 0, lastSyncAt: null, sessionToken: '' });
-  g.active = false;
-  g.error = '';
-  g.message = 'Syncing stopped. Your work stays on this device. Start again with the same code to pick up where you left off.';
-  app.ui.cloudStatus = 'offline';
-  app.ui.cloudMessage = '';
   app.render();
 }
 
@@ -472,44 +408,6 @@ export async function handleCustomAction(app: App, action: string, target: HTMLE
         setPref(app, ds.pref || '', ds.value || '');
         return true;
 
-      // ---------- accountless sync ----------
-      case 'auth-gate-sync': {
-        setGuestMode(true);
-        app.ui.authGate = false;
-        app.ui.authError = '';
-        app.ui.syncTab = 'code';
-        app.ui.modal = 'sync';
-        app.ui.guestSync = { ...app.ui.guestSync, error: '' };
-        app.render();
-        return true;
-      }
-      case 'guest-sync-generate': {
-        app.ui.guestSync.code = generateSyncCode();
-        app.ui.guestSync.error = '';
-        app.render();
-        return true;
-      }
-      case 'guest-sync-copy': {
-        const code = app.ui.guestSync.code;
-        if (!code.trim()) {
-          app.toast('Generate a code first.', 'info');
-          return true;
-        }
-        const ok = await copyText(code);
-        app.toast(ok ? 'Sync code copied.' : 'Could not copy automatically — select the code and copy it.', ok ? 'success' : 'error');
-        return true;
-      }
-      case 'guest-sync-start': {
-        const input = document.getElementById('guest-sync-code-input') as HTMLInputElement | null;
-        const typed = input?.value || app.ui.guestSync.code;
-        app.ui.guestSync.code = normaliseSyncCode(typed);
-        await startGuestSync(app, app.ui.guestSync.code);
-        return true;
-      }
-      case 'guest-sync-stop':
-        stopGuestSync(app);
-        return true;
-
       // ---------- delete account ----------
       case 'account-delete-open':
         app.ui.deleteAccount = { open: true, error: '', busy: false };
@@ -533,10 +431,6 @@ export async function handleCustomAction(app: App, action: string, target: HTMLE
       if (app.ui.modal === 'admin') app.render();
     } else {
       app.toast(message, 'error');
-      if (action.startsWith('guest-sync')) {
-        app.ui.guestSync.error = message;
-        app.render();
-      }
     }
     return true;
   }
@@ -567,11 +461,6 @@ export function handleCustomChange(app: App, el: HTMLInputElement | HTMLTextArea
     app.render();
     return true;
   }
-  if (el.id === 'guest-sync-code-input') {
-    app.ui.guestSync.code = normaliseSyncCode(el.value);
-    el.value = app.ui.guestSync.code;
-    return true;
-  }
   return false;
 }
 
@@ -580,13 +469,6 @@ export function handleCustomChange(app: App, el: HTMLInputElement | HTMLTextArea
 export async function handleCustomForm(app: App, form: HTMLFormElement): Promise<boolean> {
   const which = form.dataset.form || '';
   const ui = app.ui.admin;
-  if (which === 'guest-sync-start') {
-    const input = form.querySelector('#guest-sync-code-input') as HTMLInputElement | null;
-    const code = normaliseSyncCode(input?.value || app.ui.guestSync.code);
-    app.ui.guestSync.code = code;
-    await startGuestSync(app, code);
-    return true;
-  }
   if (which === 'feedback') {
     const f = app.ui.feedback;
     const textarea = form.querySelector('[name="message"]') as HTMLTextAreaElement | null;

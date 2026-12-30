@@ -131,6 +131,21 @@ if (existsSync(manifestPath)) {
     ].join('\n');
     manifest = manifest.replace('</application>', `${receiver}\n    </application>`);
   }
+  // Scrollable collection widgets bind these services to fill their ListView rows.
+  const widgetServices = [
+    'uk.keystone.study.TasksWidgetService',
+    'uk.keystone.study.TimetableWidgetService',
+  ];
+  for (const name of widgetServices) {
+    if (manifest.includes(`android:name="${name}"`)) continue;
+    const service = [
+      '        <service',
+      `            android:name="${name}"`,
+      '            android:permission="android.permission.BIND_REMOTEVIEWS"',
+      '            android:exported="false" />',
+    ].join('\n');
+    manifest = manifest.replace('</application>', `${service}\n    </application>`);
+  }
   // One lightweight receiver for the daily task reminder and for rescheduling after reboot or clock changes.
   if (!manifest.includes('uk.keystone.study.NotificationReceiver')) {
     const notifyReceiver = [
@@ -443,9 +458,10 @@ const widgetStrings = `<?xml version="1.0" encoding="utf-8"?>
     <string name="keystone_widget_tasks_label">Tasks</string>
     <string name="keystone_widget_calendar_label">Calendar</string>
     <string name="keystone_widget_timetable_label">School day</string>
-    <string name="keystone_widget_tasks_description">Homework and tasks due today or overdue.</string>
+    <string name="keystone_widget_tasks_description">Homework and tasks due today, overdue and coming up. Scroll for later days.</string>
+    <string name="keystone_widget_loading">Open Keystone to update this widget.</string>
     <string name="keystone_widget_calendar_description">Today\u2019s lessons, revision blocks and tasks, with a week strip.</string>
-    <string name="keystone_widget_timetable_description">Today\u2019s school lessons, or no lessons today.</string>
+    <string name="keystone_widget_timetable_description">Today\u2019s school lessons, or no lessons today and the next school days. Scroll for later days.</string>
 </resources>
 `;
 writeIfChanged(join(resDir, 'values/keystone_widgets.xml'), widgetStrings);
@@ -582,23 +598,79 @@ function widgetListLayout(title) {
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="13dp">
+    android:paddingStart="13dp"
+    android:paddingEnd="8dp"
+    android:paddingTop="13dp"
+    android:paddingBottom="9dp">
 
 ${widgetHeader(title)}
 
-    <LinearLayout
-        android:id="@+id/widget_rows"
+    <ListView
+        android:id="@+id/widget_list"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:orientation="vertical" />
+        android:layout_height="0dp"
+        android:layout_marginTop="4dp"
+        android:layout_weight="1"
+        android:divider="@null"
+        android:dividerHeight="0dp"
+        android:fadeScrollbars="false"
+        android:listSelector="@android:color/transparent"
+        android:overScrollMode="ifContentScrolls"
+        android:scrollbarStyle="outsideOverlay"
+        android:scrollbars="vertical" />
 
-${widgetEmptyViews('10dp')}
+    <TextView
+        android:id="@+id/widget_empty"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:paddingStart="5dp"
+        android:paddingEnd="5dp"
+        android:text="@string/keystone_widget_loading"
+        android:textColor="@color/keystone_widget_muted"
+        android:textSize="12.5sp"
+        android:visibility="gone" />
 </LinearLayout>
 `;
 }
 writeIfChanged(join(resDir, 'layout/widget_tasks.xml'), widgetListLayout('Tasks'));
 writeIfChanged(join(resDir, 'layout/widget_timetable.xml'), widgetListLayout('School day'));
+
+// Day heading / status row for the scrollable School day and Tasks widgets.
+const widgetDayRow = `<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/row_wrap"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="2dp"
+    android:paddingEnd="2dp"
+    android:paddingTop="7dp"
+    android:paddingBottom="2dp">
+
+    <TextView
+        android:id="@+id/row_day_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="@color/keystone_widget_text"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/row_day_sub"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="1dp"
+        android:ellipsize="end"
+        android:maxLines="2"
+        android:textColor="@color/keystone_widget_muted"
+        android:textSize="10.5sp" />
+</LinearLayout>
+`;
+writeIfChanged(join(resDir, 'layout/widget_day_row.xml'), widgetDayRow);
 
 const widgetLessonRow = `<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -658,6 +730,7 @@ writeIfChanged(join(resDir, 'layout/widget_lesson_row.xml'), widgetLessonRow);
 
 const widgetTaskRow = `<?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/row_wrap"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:gravity="center_vertical"
@@ -1049,6 +1122,395 @@ class TimetableWidgetProvider : KeystoneWidgetProvider()
 `;
 writeIfChanged(join(kotlinDir, 'WidgetProviders.kt'), widgetProviders);
 
+const widgetServicesKt = `package uk.keystone.study
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.view.View
+import android.widget.RemoteViews
+import android.widget.RemoteViewsService
+import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+// Scrollable rows for the Tasks and School day widgets. Each factory turns the saved
+// snapshot into a flat list of day headings and rows, so the widget scrolls down to later
+// school days and to tasks that are due later.
+
+data class WidgetRow(
+    val layout: Int,
+    val title: String,
+    val sub: String = "",
+    val time: String = "",
+    val meta: String = "",
+    val week: String = "",
+    val color: Int = 0,
+    val isHeader: Boolean = false,
+    val muted: Boolean = false,
+    val highlight: Boolean = false,
+    val tone: Int = 0,
+    val route: String = "home",
+)
+
+abstract class KeystoneListFactory(protected val context: Context) : RemoteViewsService.RemoteViewsFactory {
+    protected val rows = ArrayList<WidgetRow>()
+    protected val accent: Int = ContextCompat.getColor(context, R.color.keystone_widget_accent)
+    protected val muted: Int = ContextCompat.getColor(context, R.color.keystone_widget_muted)
+    protected val text: Int = ContextCompat.getColor(context, R.color.keystone_widget_text)
+    protected val danger: Int = ContextCompat.getColor(context, R.color.keystone_widget_danger)
+
+    protected fun snapshot(): JSONObject? {
+        val raw = WidgetStore.readData(context)
+        if (raw.isBlank()) return null
+        return try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    protected fun parseColor(value: String?, fallback: Int): Int {
+        if (value.isNullOrBlank()) return fallback
+        return try {
+            Color.parseColor(value.trim())
+        } catch (e: Exception) {
+            fallback
+        }
+    }
+
+    protected fun parseDay(key: String): Date? {
+        return try {
+            val format = SimpleDateFormat("yyyy-MM-dd", Locale.UK)
+            format.isLenient = false
+            format.parse(key)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    protected fun formatDay(date: Date, pattern: String): String = SimpleDateFormat(pattern, Locale.UK).format(date)
+
+    protected fun dayLabel(key: String): String {
+        val date = parseDay(key) ?: return key
+        return formatDay(date, "EEE d MMM")
+    }
+
+    protected fun minutesOf(hhmm: String): Int {
+        val parts = hhmm.split(":")
+        if (parts.size < 2) return -1
+        val h = parts[0].trim().toIntOrNull() ?: return -1
+        val m = parts[1].trim().toIntOrNull() ?: return -1
+        return h * 60 + m
+    }
+
+    protected fun nowMinutes(now: Date): Int {
+        val calendar = Calendar.getInstance()
+        calendar.time = now
+        return calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
+    }
+
+    // Due label plus tone: 2 = overdue, 1 = today, 0 = later.
+    protected fun dueLabel(due: String, now: Date): Pair<String, Int>? {
+        if (due.isBlank()) return null
+        val dueDate = parseDay(due) ?: return Pair(due, 0)
+        val today = Calendar.getInstance()
+        today.time = now
+        today.set(Calendar.HOUR_OF_DAY, 0)
+        today.set(Calendar.MINUTE, 0)
+        today.set(Calendar.SECOND, 0)
+        today.set(Calendar.MILLISECOND, 0)
+        val diff = Math.round((dueDate.time - today.time.time) / 86400000.0).toInt()
+        return when {
+            diff < 0 -> Pair("Overdue", 2)
+            diff == 0 -> Pair("Today", 1)
+            diff == 1 -> Pair("Tomorrow", 0)
+            else -> Pair(formatDay(dueDate, "EEE d MMM"), 0)
+        }
+    }
+
+    protected fun addHeader(title: String, sub: String, route: String, highlight: Boolean = false) {
+        rows.add(WidgetRow(R.layout.widget_day_row, title, sub = sub, isHeader = true, highlight = highlight, route = route))
+    }
+
+    protected abstract fun buildRows(now: Date)
+
+    override fun onCreate() {}
+
+    override fun onDestroy() {}
+
+    override fun onDataSetChanged() {
+        rows.clear()
+        buildRows(Date())
+    }
+
+    override fun getCount(): Int = rows.size
+
+    override fun getViewAt(position: Int): RemoteViews? {
+        val row = rows.getOrNull(position) ?: return null
+        val views = RemoteViews(context.packageName, row.layout)
+        if (row.isHeader) {
+            views.setTextViewText(R.id.row_day_title, row.title)
+            if (row.sub.isBlank()) {
+                views.setViewVisibility(R.id.row_day_sub, View.GONE)
+            } else {
+                views.setViewVisibility(R.id.row_day_sub, View.VISIBLE)
+                views.setTextViewText(R.id.row_day_sub, row.sub)
+            }
+            if (row.highlight) views.setInt(R.id.row_wrap, "setBackgroundResource", R.drawable.widget_row_now)
+        } else if (row.layout == R.layout.widget_lesson_row) {
+            views.setTextViewText(R.id.row_time, row.time)
+            views.setTextViewText(R.id.row_title, row.title)
+            if (row.sub.isBlank()) {
+                views.setViewVisibility(R.id.row_sub, View.GONE)
+            } else {
+                views.setViewVisibility(R.id.row_sub, View.VISIBLE)
+                views.setTextViewText(R.id.row_sub, row.sub)
+            }
+            views.setTextColor(R.id.row_dot, if (row.color != 0) row.color else accent)
+            views.setTextColor(R.id.row_time, if (row.muted) muted else accent)
+            views.setTextColor(R.id.row_title, if (row.muted) muted else text)
+            if (row.highlight) views.setInt(R.id.row_wrap, "setBackgroundResource", R.drawable.widget_row_now)
+        } else {
+            views.setTextViewText(R.id.row_title, row.title)
+            if (row.week.isBlank()) {
+                views.setViewVisibility(R.id.row_week, View.GONE)
+            } else {
+                views.setViewVisibility(R.id.row_week, View.VISIBLE)
+                views.setTextViewText(R.id.row_week, row.week)
+            }
+            if (row.sub.isBlank()) {
+                views.setViewVisibility(R.id.row_sub, View.GONE)
+            } else {
+                views.setViewVisibility(R.id.row_sub, View.VISIBLE)
+                views.setTextViewText(R.id.row_sub, row.sub)
+            }
+            views.setTextColor(R.id.row_dot, if (row.color != 0) row.color else accent)
+            if (row.meta.isBlank()) {
+                views.setViewVisibility(R.id.row_meta, View.GONE)
+            } else {
+                views.setViewVisibility(R.id.row_meta, View.VISIBLE)
+                views.setTextViewText(R.id.row_meta, row.meta)
+                views.setTextColor(R.id.row_meta, when (row.tone) {
+                    2 -> danger
+                    1 -> accent
+                    else -> muted
+                })
+            }
+        }
+        val fill = Intent().putExtra(WidgetStore.ROUTE_EXTRA, row.route)
+        views.setOnClickFillInIntent(R.id.row_wrap, fill)
+        return views
+    }
+
+    override fun getViewTypeCount(): Int = 3
+
+    override fun getItemId(position: Int): Long = position.toLong()
+
+    override fun hasStableIds(): Boolean = false
+}
+
+// Tasks: due and overdue first, then later tasks grouped by the day they are due.
+class TasksWidgetFactory(context: Context) : KeystoneListFactory(context) {
+    override fun buildRows(now: Date) {
+        val snap = snapshot()
+        if (snap == null) {
+            addHeader("Open Keystone to load your tasks.", "", "tasks")
+            return
+        }
+        val array = snap.optJSONArray("tasks") ?: JSONArray()
+        val todayKey = formatDay(now, "yyyy-MM-dd")
+        val dueNow = ArrayList<JSONObject>()
+        val later = ArrayList<JSONObject>()
+        var overdue = 0
+        var todayCount = 0
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val due = item.optString("due", "")
+            if (due.isBlank()) continue
+            if (due <= todayKey) {
+                dueNow.add(item)
+                if (due < todayKey) overdue += 1 else todayCount += 1
+            } else {
+                later.add(item)
+            }
+        }
+        if (dueNow.isEmpty()) {
+            val hasAny = snap.optBoolean("hasAnyTasks", false)
+            if (later.isNotEmpty()) {
+                val next = later[0]
+                val due = dueLabel(next.optString("due", ""), now)?.first ?: next.optString("due", "")
+                addHeader("Nothing due today", "Next: " + next.optString("title", "Task") + " · " + due, "tasks")
+            } else {
+                addHeader(
+                    if (hasAny) "Nothing due today" else "No tasks yet",
+                    if (hasAny) "No overdue homework." else "Add homework in Keystone.",
+                    "tasks",
+                )
+            }
+        } else {
+            val parts = ArrayList<String>()
+            if (overdue > 0) parts.add(overdue.toString() + " overdue")
+            if (todayCount > 0) parts.add(todayCount.toString() + " today")
+            addHeader("Due now", parts.joinToString(" · "), "tasks", highlight = overdue > 0)
+            for (task in dueNow) addTask(task, now)
+        }
+        var lastDay = ""
+        for (task in later) {
+            val due = task.optString("due", "")
+            if (due != lastDay) {
+                lastDay = due
+                val count = later.count { it.optString("due", "") == due }
+                val label = dueLabel(due, now)?.first ?: dayLabel(due)
+                addHeader(label, count.toString() + " " + (if (count == 1) "task" else "tasks"), "tasks")
+            }
+            addTask(task, now)
+        }
+    }
+
+    private fun addTask(task: JSONObject, now: Date) {
+        val subject = task.optString("subject", "")
+        val listName = task.optString("list", "")
+        val priority = task.optString("priority", "")
+        val details = ArrayList<String>()
+        if (subject.isNotBlank()) details.add(subject)
+        if (listName.isNotBlank() && listName != subject && listName != "Brain dump") details.add(listName)
+        if (priority == "high") details.add("High priority")
+        val due = dueLabel(task.optString("due", ""), now)
+        rows.add(
+            WidgetRow(
+                layout = R.layout.widget_task_row,
+                title = task.optString("title", "Task"),
+                sub = details.joinToString(" · "),
+                meta = due?.first ?: "",
+                week = task.optString("week", ""),
+                color = parseColor(task.optString("color", ""), accent),
+                tone = due?.second ?: 0,
+                route = "tasks",
+            ),
+        )
+    }
+}
+
+// School day: today's lessons, or "No lessons today" and the next school day, then the
+// next two weeks of school days with lessons, each with its own heading.
+class TimetableWidgetFactory(context: Context) : KeystoneListFactory(context) {
+    override fun buildRows(now: Date) {
+        val snap = snapshot()
+        if (snap == null) {
+            addHeader("Open Keystone to load your school day.", "", "timetable")
+            return
+        }
+        val school = snap.optJSONObject("school")
+        if (school == null || !school.optBoolean("hasCalendar", false)) {
+            addHeader("Add your school timetable", "Import your school calendar in Keystone Settings, then lessons show here.", "timetable")
+            return
+        }
+        if (!school.optBoolean("enabled", true)) {
+            addHeader("Timetable is off", "Turn the school timetable on in Keystone settings.", "timetable")
+            return
+        }
+        val today = school.optJSONArray("lessons") ?: JSONArray()
+        val upcoming = school.optJSONArray("upcoming") ?: JSONArray()
+        val next = school.optJSONObject("next")
+        val todayKey = formatDay(now, "yyyy-MM-dd")
+        if (today.length() == 0) {
+            val sub = if (next != null) {
+                val nextLessons = next.optJSONArray("lessons") ?: JSONArray()
+                val word = if (nextLessons.length() == 1) "lesson" else "lessons"
+                "Next school day: " + dayLabel(next.optString("date", "")) + " · " + nextLessons.length().toString() + " " + word
+            } else {
+                "No school lessons in the next two weeks."
+            }
+            addHeader("No lessons today", sub, "timetable")
+        } else {
+            val nowMin = nowMinutes(now)
+            var currentIdx = -1
+            var nextIdx = -1
+            for (i in 0 until today.length()) {
+                val item = today.optJSONObject(i) ?: continue
+                val start = minutesOf(item.optString("start", ""))
+                val end = minutesOf(item.optString("end", ""))
+                if (start >= 0 && end > start && nowMin >= start && nowMin < end) currentIdx = i
+                if (start > nowMin && nextIdx == -1) nextIdx = i
+            }
+            val currentItem = if (currentIdx >= 0) today.optJSONObject(currentIdx) else null
+            val nextItem = if (nextIdx >= 0) today.optJSONObject(nextIdx) else null
+            val count = today.length().toString()
+            val sub = when {
+                currentItem != null -> "Now: " + currentItem.optString("title", "") + " · ends " + currentItem.optString("end", "")
+                nextItem != null -> count + " lessons · next " + nextItem.optString("start", "")
+                else -> count + " lessons · finished"
+            }
+            addHeader("Today · " + dayLabel(todayKey), sub, "timetable")
+            for (i in 0 until today.length()) {
+                val lesson = today.optJSONObject(i) ?: continue
+                val room = lesson.optString("room", "")
+                val tag = when (i) {
+                    currentIdx -> "Now"
+                    nextIdx -> "Next"
+                    else -> ""
+                }
+                val parts = ArrayList<String>()
+                if (room.isNotBlank()) parts.add(room)
+                if (tag.isNotBlank()) parts.add(tag)
+                val finished = if (currentIdx >= 0) i < currentIdx else if (nextIdx >= 0) i < nextIdx else true
+                rows.add(
+                    WidgetRow(
+                        layout = R.layout.widget_lesson_row,
+                        title = lesson.optString("title", ""),
+                        sub = parts.joinToString(" · "),
+                        time = lesson.optString("start", ""),
+                        color = parseColor(lesson.optString("color", ""), accent),
+                        muted = finished,
+                        highlight = i == currentIdx,
+                        route = "timetable",
+                    ),
+                )
+            }
+        }
+        for (d in 0 until upcoming.length()) {
+            val day = upcoming.optJSONObject(d) ?: continue
+            val lessons = day.optJSONArray("lessons") ?: JSONArray()
+            if (lessons.length() == 0) continue
+            val dateKey = day.optString("date", "")
+            val first = lessons.optJSONObject(0)
+            val firstText = if (first != null && first.optString("start", "").isNotBlank()) " · starts " + first.optString("start", "") else ""
+            val word = if (lessons.length() == 1) "lesson" else "lessons"
+            val isNext = today.length() == 0 && d == 0
+            val prefix = if (isNext) "Next school day · " else ""
+            addHeader(prefix + dayLabel(dateKey), lessons.length().toString() + " " + word + firstText, "timetable", highlight = isNext)
+            for (i in 0 until lessons.length()) {
+                val lesson = lessons.optJSONObject(i) ?: continue
+                rows.add(
+                    WidgetRow(
+                        layout = R.layout.widget_lesson_row,
+                        title = lesson.optString("title", ""),
+                        sub = lesson.optString("room", ""),
+                        time = lesson.optString("start", ""),
+                        color = parseColor(lesson.optString("color", ""), accent),
+                        route = "timetable",
+                    ),
+                )
+            }
+        }
+    }
+}
+
+class TasksWidgetService : RemoteViewsService() {
+    override fun onGetViewFactory(intent: Intent): RemoteViewsFactory = TasksWidgetFactory(applicationContext)
+}
+
+class TimetableWidgetService : RemoteViewsService() {
+    override fun onGetViewFactory(intent: Intent): RemoteViewsFactory = TimetableWidgetFactory(applicationContext)
+}
+`;
+writeIfChanged(join(kotlinDir, 'WidgetServices.kt'), widgetServicesKt);
+
 const widgetRenderer = `package uk.keystone.study
 
 import android.app.PendingIntent
@@ -1229,107 +1691,64 @@ object WidgetRenderer {
         views.setViewVisibility(R.id.widget_more, View.GONE)
     }
 
+    // Collection widgets use a mutable click template: each row fills in the page to open.
+    private fun listTemplate(context: Context, route: String, requestCode: Int): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(WidgetStore.ROUTE_EXTRA, route)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getActivity(context, requestCode, intent, flags)
+    }
+
+    private fun attachList(context: Context, views: RemoteViews, id: Int, service: Class<*>, snapshot: JSONObject?, route: String) {
+        val stamp = snapshot?.optLong("updatedAt", 0L) ?: 0L
+        val uri = android.net.Uri.parse("keystone://widget/" + route + "/" + id.toString() + "/" + stamp.toString())
+        val intent = Intent(context, service).apply {
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+            this.data = uri
+        }
+        views.setRemoteAdapter(R.id.widget_list, intent)
+        views.setEmptyView(R.id.widget_list, R.id.widget_empty)
+        views.setPendingIntentTemplate(R.id.widget_list, listTemplate(context, route, id * 10 + 5))
+        views.setOnClickPendingIntent(R.id.widget_root, openApp(context, route, id * 10 + 1))
+    }
+
     private fun updateTasks(context: Context, manager: AppWidgetManager, id: Int, snapshot: JSONObject?, now: Date) {
         val views = RemoteViews(context.packageName, R.layout.widget_tasks)
-        views.setOnClickPendingIntent(R.id.widget_root, openApp(context, "tasks", id * 10 + 1))
-        val rowCount = ((minHeight(manager, id, 120) - 62) / 38).coerceIn(1, 8)
-        views.removeAllViews(R.id.widget_rows)
-        views.setViewVisibility(R.id.widget_more, View.GONE)
+        attachList(context, views, id, TasksWidgetService::class.java, snapshot, "tasks")
         if (snapshot == null) {
             views.setTextViewText(R.id.widget_meta, "")
-            setEmpty(views, "Open Keystone to load your tasks.", "")
             manager.updateAppWidget(id, views)
+            manager.notifyAppWidgetViewDataChanged(id, R.id.widget_list)
             return
         }
         val tasks = snapshot.optJSONArray("tasks") ?: JSONArray()
         val todayKey = formatDay(now, "yyyy-MM-dd")
-        val dueNow = ArrayList<JSONObject>()
-        val upcoming = ArrayList<JSONObject>()
         var overdueCount = 0
         var todayCount = 0
+        var laterCount = 0
         for (i in 0 until tasks.length()) {
             val item = tasks.optJSONObject(i) ?: continue
             val due = item.optString("due", "")
             if (due.isBlank()) continue
-            if (due <= todayKey) {
-                dueNow.add(item)
-                if (due < todayKey) overdueCount += 1 else todayCount += 1
-            } else {
-                upcoming.add(item)
+            when {
+                due < todayKey -> overdueCount += 1
+                due == todayKey -> todayCount += 1
+                else -> laterCount += 1
             }
-        }
-        if (dueNow.isEmpty()) {
-            if (upcoming.isNotEmpty()) {
-                val next = upcoming[0]
-                val dueText = dueInfo(next.optString("due", ""), now)?.first ?: next.optString("due", "")
-                views.setTextViewText(R.id.widget_meta, "All clear")
-                setEmpty(views, "Nothing due today.", "Next: " + next.optString("title", "Task") + " · " + dueText)
-            } else {
-                val hasAny = snapshot.optBoolean("hasAnyTasks", false)
-                views.setTextViewText(R.id.widget_meta, "All clear")
-                setEmpty(
-                    views,
-                    if (hasAny) "Nothing due today." else "No tasks yet.",
-                    if (hasAny) "No overdue homework." else "Add homework in Keystone.",
-                )
-            }
-            manager.updateAppWidget(id, views)
-            return
         }
         val metaParts = ArrayList<String>()
         if (overdueCount > 0) metaParts.add(overdueCount.toString() + " overdue")
         if (todayCount > 0) metaParts.add(todayCount.toString() + " today")
-        views.setTextViewText(R.id.widget_meta, metaParts.joinToString(" · "))
-        hideEmpty(views)
-        val accent = ContextCompat.getColor(context, R.color.keystone_widget_accent)
-        val muted = ContextCompat.getColor(context, R.color.keystone_widget_muted)
-        val danger = ContextCompat.getColor(context, R.color.keystone_widget_danger)
-        val limit = minOf(dueNow.size, rowCount)
-        for (i in 0 until limit) {
-            val task = dueNow[i]
-            val row = RemoteViews(context.packageName, R.layout.widget_task_row)
-            row.setTextViewText(R.id.row_title, task.optString("title", "Task"))
-            val week = task.optString("week", "")
-            if (week.isBlank()) {
-                row.setViewVisibility(R.id.row_week, View.GONE)
-            } else {
-                row.setViewVisibility(R.id.row_week, View.VISIBLE)
-                row.setTextViewText(R.id.row_week, week)
-            }
-            val subject = task.optString("subject", "")
-            val listName = task.optString("list", "")
-            val priority = task.optString("priority", "")
-            val details = ArrayList<String>()
-            if (subject.isNotBlank()) details.add(subject)
-            if (listName.isNotBlank() && listName != subject && listName != "Brain dump") details.add(listName)
-            if (priority == "high") details.add("High priority")
-            if (details.isEmpty()) {
-                row.setViewVisibility(R.id.row_sub, View.GONE)
-            } else {
-                row.setViewVisibility(R.id.row_sub, View.VISIBLE)
-                row.setTextViewText(R.id.row_sub, details.joinToString(" · "))
-            }
-            row.setTextColor(R.id.row_dot, parseColor(task.optString("color", ""), accent))
-            val due = dueInfo(task.optString("due", ""), now)
-            if (due == null) {
-                row.setViewVisibility(R.id.row_meta, View.GONE)
-            } else {
-                row.setViewVisibility(R.id.row_meta, View.VISIBLE)
-                row.setTextViewText(R.id.row_meta, due.first)
-                row.setTextColor(R.id.row_meta, when (due.second) {
-                    2 -> danger
-                    1 -> accent
-                    else -> muted
-                })
-            }
-            views.addView(R.id.widget_rows, row)
-        }
-        val hidden = dueNow.size - limit
-        if (hidden > 0) {
-            views.setViewVisibility(R.id.widget_more, View.VISIBLE)
-            views.setTextViewText(R.id.widget_more, "+" + hidden.toString() + " more due")
-        }
+        if (laterCount > 0) metaParts.add(laterCount.toString() + " later")
+        views.setTextViewText(R.id.widget_meta, if (metaParts.isEmpty()) "All clear" else metaParts.joinToString(" · "))
         manager.updateAppWidget(id, views)
+        manager.notifyAppWidgetViewDataChanged(id, R.id.widget_list)
     }
 
     private fun buildEventRow(context: Context, item: JSONObject, emptyTimeLabel: String): RemoteViews {
@@ -1460,108 +1879,10 @@ object WidgetRenderer {
 
     private fun updateTimetable(context: Context, manager: AppWidgetManager, id: Int, snapshot: JSONObject?, now: Date) {
         val views = RemoteViews(context.packageName, R.layout.widget_timetable)
-        views.setOnClickPendingIntent(R.id.widget_root, openApp(context, "timetable", id * 10 + 3))
+        attachList(context, views, id, TimetableWidgetService::class.java, snapshot, "timetable")
         views.setTextViewText(R.id.widget_meta, formatDay(now, "EEE d MMM"))
-        val rowCount = ((minHeight(manager, id, 110) - 56) / 25).coerceIn(1, 10)
-        views.removeAllViews(R.id.widget_rows)
-        views.setViewVisibility(R.id.widget_more, View.GONE)
-        if (snapshot == null) {
-            setEmpty(views, "Open Keystone to load your school day.", "")
-            manager.updateAppWidget(id, views)
-            return
-        }
-        val school = snapshot.optJSONObject("school")
-        if (school == null || !school.optBoolean("hasCalendar", false)) {
-            views.setTextViewText(R.id.widget_meta, "")
-            setEmpty(views, "Add your school timetable", "Import your school calendar in Keystone Settings, then today's lessons show here.")
-            manager.updateAppWidget(id, views)
-            return
-        }
-        if (!school.optBoolean("enabled", true)) {
-            views.setTextViewText(R.id.widget_meta, "")
-            setEmpty(views, "Timetable is off", "Turn the school timetable on in Keystone settings.")
-            manager.updateAppWidget(id, views)
-            return
-        }
-        val lessons = school.optJSONArray("lessons") ?: JSONArray()
-        if (lessons.length() == 0) {
-            val next = school.optJSONObject("next")
-            var sub = "No school lessons in the next two weeks."
-            if (next != null) {
-                val nextLessons = next.optJSONArray("lessons") ?: JSONArray()
-                val label = dayLabel(next.optString("date", ""))
-                val first = if (nextLessons.length() > 0) nextLessons.optJSONObject(0) else null
-                var firstText = ""
-                if (first != null && first.optString("start", "").isNotBlank()) {
-                    firstText = " · " + first.optString("start", "") + " " + first.optString("title", "")
-                }
-                val word = if (nextLessons.length() == 1) "lesson" else "lessons"
-                sub = "Next school day: " + label + " · " + nextLessons.length().toString() + " " + word + firstText
-            }
-            setEmpty(views, "No lessons today", sub)
-            manager.updateAppWidget(id, views)
-            return
-        }
-        val nowMin = nowMinutes(now)
-        var currentIdx = -1
-        var nextIdx = -1
-        for (i in 0 until lessons.length()) {
-            val item = lessons.optJSONObject(i) ?: continue
-            val start = minutesOf(item.optString("start", ""))
-            val end = minutesOf(item.optString("end", ""))
-            if (start >= 0 && end > start && nowMin >= start && nowMin < end) currentIdx = i
-            if (start > nowMin && nextIdx == -1) nextIdx = i
-        }
-        val currentItem = if (currentIdx >= 0) lessons.optJSONObject(currentIdx) else null
-        val nextItem = if (nextIdx >= 0) lessons.optJSONObject(nextIdx) else null
-        val lessonCount = lessons.length().toString()
-        views.setTextViewText(R.id.widget_meta, when {
-            currentItem != null -> "Now: " + currentItem.optString("title", "") + " · ends " + currentItem.optString("end", "")
-            nextItem != null -> lessonCount + " lessons · next " + nextItem.optString("start", "")
-            else -> lessonCount + " lessons · finished"
-        })
-        hideEmpty(views)
-        val accent = ContextCompat.getColor(context, R.color.keystone_widget_accent)
-        val muted = ContextCompat.getColor(context, R.color.keystone_widget_muted)
-        val text = ContextCompat.getColor(context, R.color.keystone_widget_text)
-        val limit = minOf(lessons.length(), rowCount)
-        for (i in 0 until limit) {
-            val lesson = lessons.optJSONObject(i) ?: continue
-            val row = RemoteViews(context.packageName, R.layout.widget_lesson_row)
-            val start = lesson.optString("start", "")
-            val room = lesson.optString("room", "")
-            row.setTextViewText(R.id.row_time, start)
-            row.setTextViewText(R.id.row_title, lesson.optString("title", ""))
-            val tag = when (i) {
-                currentIdx -> "Now"
-                nextIdx -> "Next"
-                else -> ""
-            }
-            val subParts = ArrayList<String>()
-            if (room.isNotBlank()) subParts.add(room)
-            if (tag.isNotBlank()) subParts.add(tag)
-            if (subParts.isEmpty()) {
-                row.setViewVisibility(R.id.row_sub, View.GONE)
-            } else {
-                row.setViewVisibility(R.id.row_sub, View.VISIBLE)
-                row.setTextViewText(R.id.row_sub, subParts.joinToString(" · "))
-            }
-            row.setTextColor(R.id.row_dot, parseColor(lesson.optString("color", ""), accent))
-            val finished = if (currentIdx >= 0) i < currentIdx else if (nextIdx >= 0) i < nextIdx else true
-            row.setTextColor(R.id.row_time, if (finished) muted else accent)
-            row.setTextColor(R.id.row_title, if (finished) muted else text)
-            if (i == currentIdx) row.setInt(R.id.row_wrap, "setBackgroundResource", R.drawable.widget_row_now)
-            views.addView(R.id.widget_rows, row)
-        }
-        val hidden = lessons.length() - limit
-        if (hidden > 0) {
-            views.setViewVisibility(R.id.widget_more, View.VISIBLE)
-            val lastLesson = lessons.optJSONObject(lessons.length() - 1)
-            val dayEnd = lastLesson?.optString("end", "") ?: ""
-            val tail = if (dayEnd.isNotBlank()) " · ends " + dayEnd else ""
-            views.setTextViewText(R.id.widget_more, "+" + hidden.toString() + " more lessons" + tail)
-        }
         manager.updateAppWidget(id, views)
+        manager.notifyAppWidgetViewDataChanged(id, R.id.widget_list)
     }
 }
 `;
@@ -1601,6 +1922,8 @@ const keepRules = `# Keystone: native plugin classes, argument classes and manif
 -keep class uk.keystone.study.TasksWidgetProvider { *; }
 -keep class uk.keystone.study.CalendarWidgetProvider { *; }
 -keep class uk.keystone.study.TimetableWidgetProvider { *; }
+-keep class uk.keystone.study.TasksWidgetService { *; }
+-keep class uk.keystone.study.TimetableWidgetService { *; }
 `;
 writeIfChanged(join(appDir, 'keystone-keep.pro'), keepRules);
 

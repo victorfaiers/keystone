@@ -180,7 +180,7 @@ export async function pushLocalProfile(app: App): Promise<boolean> {
       saveAccountCache(payload);
       app.applyAccountPayload({ ...payload, token: undefined });
     }
-    if (app.ui.modal === 'settings' || app.ui.modal === 'friends') app.render();
+    if (app.ui.modal === 'settings' || app.ui.route === 'social' || app.ui.modal === 'streak') app.render();
     return true;
   } catch {
     return false;
@@ -309,12 +309,12 @@ export async function refreshSocial(app: App): Promise<void> {
     saveSocialCache(payload);
     app.ui.friends.online = true;
     app.ui.friends.loaded = true;
-    if (app.ui.modal === 'friends' || app.ui.modal === 'settings') app.render();
+    if (app.ui.route === 'social' || app.ui.modal === 'settings' || app.ui.modal === 'streak') app.render();
   } catch (error) {
     app.ui.friends.online = false;
     app.ui.friends.loaded = true;
     if (!loadSocialCache()) app.ui.friends.error = error instanceof Error ? error.message : 'Could not load your friends.';
-    if (app.ui.modal === 'friends') app.render();
+    if (app.ui.route === 'social' || app.ui.modal === 'streak') app.render();
   } finally {
     app.ui.friends.loading = false;
   }

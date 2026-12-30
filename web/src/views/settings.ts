@@ -149,7 +149,7 @@ function profilePanel(app: App): string {
     ${profileSocialPanel(app)}
     <div class="settings-shortcuts">
       <button type="button" class="btn btn-secondary" data-action="open-help" data-topic="start">${icon('circle-help')} Open help</button>
-      <button type="button" class="btn btn-secondary" data-action="open-sync">${icon('user-round')} Open account</button>
+      <button type="button" class="btn btn-secondary" data-action="open-sync">${icon('user-round')} Sync &amp; account</button>
       <button type="button" class="btn btn-secondary" data-action="open-vault">${icon('folder-sync')} Open Obsidian vault</button>
       ${feedbackButton('Send feedback', 'btn btn-secondary')}
       ${app.ui.account?.is_admin ? `<button type="button" class="btn btn-primary" data-action="open-admin">${icon('shield-check')} Admin panel</button>` : ''}
@@ -324,8 +324,8 @@ function dataPanel(app: App): string {
       </div>
       <div class="data-card">
         <span class="data-icon">${icon('cloud')}</span>
-        <div><strong>Account</strong><p>Sign in or create an account, or keep your work on this device.</p></div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="open-sync">${icon('user-round')} Open account</button>
+        <div><strong>Sync &amp; account</strong><p>Log in, sync now to check for updates, use offline sync, or keep your work on this device.</p></div>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="open-sync">${icon('user-round')} Open sync</button>
       </div>
     </div>
     <div class="settings-block backup-block">
@@ -376,7 +376,7 @@ function aboutPanel(app: App): string {
     { icon: 'graduation-cap', title: 'Every GCSE subject', text: 'Every core tier and 40+ option subjects, from Sciences and History to IT, Food Prep, Graphics, PE and Health & Social Care.' },
     { icon: 'notebook-tabs', title: 'Obsidian-ready notes', text: 'Markdown, frontmatter, wikilinks, backlinks, tags, outlines and two-way vault sync.' },
     { icon: 'sparkles', title: 'AI tutor, ready for everyone', text: 'Tutor chat, answer explanations and flashcard generation through the AI provider set up on the Keystone server.' },
-    { icon: 'cloud', title: 'One account, every device', text: 'Sign in to sync automatically, opt out of server storage, keep a full backup, or move work offline by USB, Bluetooth or peer relay.' },
+    { icon: 'cloud', title: 'One account, every device', text: 'Log in to sync automatically, opt out of server storage, keep a full backup, or move work offline by USB cable or Bluetooth with an offline sync file.' },
     { icon: 'list-checks', title: 'Tasks and focus', text: 'Subject-linked tasks, estimates, priorities, a daily plan and a built-in focus timer.' },
   ];
   const touchUI = isTouchUI();

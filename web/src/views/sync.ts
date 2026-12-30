@@ -41,41 +41,31 @@ function backupCard(app: App): string {
     </div>`;
 }
 
-function accountTab(app: App): string {
+function syncTab(app: App): string {
   const meta = getCloudMeta();
   const d = app.ui.syncDraft;
   const status = app.ui.cloudStatus;
   const online = isOnline();
   const account = app.ui.account;
   if (!account) {
-    const mode = app.ui.authMode;
     return `<div class="sync-status-card status-${online ? 'idle' : 'offline'}">
-        <span class="sync-status-icon">${icon(online ? 'user-round' : 'cloud-off')}</span>
-        <div><strong>${online ? 'Sign in to your account' : 'Offline — saved on this device'}</strong><span>${online ? 'Create an account or sign in. Your work is saved to your account and follows you to every device.' : 'You can sign in or create an account when you reconnect. Until then everything is saved on this device.'}</span></div>
+        <span class="sync-status-icon">${icon(online ? 'cloud' : 'cloud-off')}</span>
+        <div><strong>${online ? 'Sync across your devices' : 'Offline — saved on this device'}</strong><span>${online ? 'Log in or create an account to save your work and sync it on every device. Logging in is separate from syncing, and you can sign out at any time.' : 'You can log in when you reconnect. Until then everything is saved on this device. Offline sync can move a file between your devices without the internet.'}</span></div>
       </div>
-      <div class="account-auth-card">
-        <div class="account-auth-tabs" role="tablist" aria-label="Account">
-          <button type="button" class="account-auth-tab ${mode === 'login' ? 'is-active' : ''}" data-action="auth-mode" data-mode="login" role="tab" aria-selected="${mode === 'login'}">${icon('log-in')} Sign in</button>
-          <button type="button" class="account-auth-tab ${mode === 'register' ? 'is-active' : ''}" data-action="auth-mode" data-mode="register" role="tab" aria-selected="${mode === 'register'}">${icon('user-plus')} Create account</button>
-        </div>
-        <form class="modal-form" data-form="account-auth">
-          ${mode === 'register' ? `<div class="field"><label class="field-label" for="auth-name">Name</label><input class="input" id="auth-name" name="name" type="text" autocomplete="name" placeholder="Your name" maxlength="60" value="${esc(authDraft?.name || '')}" required /></div>` : ''}
-          <div class="field"><label class="field-label" for="auth-email">Email</label><input class="input" id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" value="${esc(authDraft?.email || '')}" required /></div>
-          <div class="field"><label class="field-label" for="auth-password">Password</label><input class="input" id="auth-password" name="password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" placeholder="${mode === 'register' ? 'At least 8 characters' : 'Your password'}" minlength="8" value="${esc(authDraft?.password || '')}" required /></div>
-          ${app.ui.authError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(app.ui.authError)}</span></div>` : ''}
-          <div class="modal-actions">
-            <button type="submit" class="btn btn-primary">${icon(mode === 'register' ? 'user-plus' : 'log-in')} ${mode === 'register' ? 'Create account' : 'Sign in'}</button>
-          </div>
-        </form>
-        <p class="field-help">${icon('shield-check')} <span>Passwords are stored safely on the Keystone server. Signing in brings your work onto this device and saves your changes to your account. You can turn off server storage later: your account then keeps only your login and your work stays on your device. You can also use Keystone without an account — the backup buttons are below.</span></p>
+      <div class="modal-actions sync-login-actions">
+        <button type="button" class="btn btn-primary" data-action="open-login" ${online ? '' : 'disabled'}>${icon('log-in')} Log in</button>
+        <button type="button" class="btn btn-secondary" data-action="open-register" ${online ? '' : 'disabled'}>${icon('user-plus')} Create account</button>
+        <button type="button" class="btn btn-ghost" data-action="sync-tab" data-tab="offline">${icon('file-down')} Offline sync</button>
       </div>
-      ${backupCard(app)}
-      <div class="ob-sync-alt">
-        <span class="ob-sync-icon">${icon('key-round')}</span>
-        <div><strong>No account? Sync with a code</strong><small>Share one code across your devices. No email and no password.</small></div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="sync-tab" data-tab="code">${icon('key-round')} Sync without an account</button>
+      <div class="steps-card">
+        <h3>${icon('refresh-cw')} How sync works</h3>
+        <ol>
+          <li><span>1</span><div><strong>Log in on each device</strong><small>Use the same email and password on your phone, laptop and school PC. Your work appears there.</small></div></li>
+          <li><span>2</span><div><strong>Press Sync now to check for updates</strong><small>It sends your changes, reloads newer changes from your account and checks for a newer app version.</small></div></li>
+          <li><span>3</span><div><strong>No internet at all?</strong><small>Use Offline sync to move a file by USB cable, Bluetooth or AirDrop, or keep a backup file.</small></div></li>
+        </ol>
       </div>
-      <p class="modal-note">${icon('info')} <span><strong>No account?</strong> Everything stays on this device. Use the <strong>Offline transfer</strong> tab to move your work by USB cable, Bluetooth or a file, or keep a backup file safe.</span></p>`;
+      <p class="modal-note">${icon('info')} <span><strong>No account?</strong> Everything stays on this device. You can log in later from here or from Settings → Data &amp; updates → Sync.</span></p>`;
   }
   const cloudOn = Boolean(account.settings.cloud_sync);
   const connected = cloudOn && meta.connected && Boolean(meta.code);
@@ -105,7 +95,7 @@ function accountTab(app: App): string {
     : !cloudOn
       ? 'The server keeps only your login. Nothing you write is stored on it.'
       : status === 'syncing'
-        ? 'Sending local changes and checking for updates.'
+        ? 'Sending local changes, reloading updates and checking for a newer version.'
         : status === 'synced'
           ? `Last synced ${fmtRelative(meta.lastSyncAt)}. Changes sync automatically while you work.`
           : status === 'error'
@@ -113,8 +103,8 @@ function accountTab(app: App): string {
             : unreachable
               ? 'Your work is saved on this device. Keystone will sync it by itself when the sync server is reachable again.'
               : connected
-                ? `Last synced ${fmtRelative(meta.lastSyncAt)}. Press Sync now to check again.`
-                : 'Your work is saved on this device. Press Sync now to save it to your account.';
+                ? `Last synced ${fmtRelative(meta.lastSyncAt)}. Press Sync now to check for updates.`
+                : 'Your work is saved on this device. Press Sync now to save it to your account and check for updates.';
   const statusIcon = !online || !cloudOn || unreachable ? 'cloud-off' : status === 'syncing' ? 'loader-circle' : status === 'synced' ? 'cloud-upload' : status === 'error' ? 'circle-alert' : connected ? 'cloud' : 'cloud-off';
   const pic = localProfile(app).avatar || account.profile?.avatar || '';
   const badges = [
@@ -130,7 +120,7 @@ function accountTab(app: App): string {
     </div>
     <div class="account-quick-links">
       <button type="button" class="btn btn-secondary btn-sm" data-action="open-settings" data-tab="profile">${icon('user-round')} Edit profile, picture &amp; badges</button>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="open-friends">${icon('users')} Friends</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="open-friends">${icon('users')} Open Social</button>
       <button type="button" class="btn btn-secondary btn-sm" data-action="open-settings" data-tab="notifications">${icon('bell')} Notifications</button>
     </div>
     <div class="sync-status-card status-${!online || !cloudOn || unreachable ? 'offline' : status}">
@@ -139,7 +129,7 @@ function accountTab(app: App): string {
     </div>
     <div class="modal-form account-sync-form">
       <div class="field">
-        <span class="field-label">Options for this account</span>
+        <span class="field-label">Sync options</span>
         <label class="check-line account-switch">
           <input type="checkbox" data-change="cloud-sync" ${cloudOn ? 'checked' : ''} />
           <span><strong>Store my work on this server</strong><small>On: your work is saved to your account and syncs on every device, online or after you reconnect. Off: the cloud copy is deleted, the server keeps only your login, and your work stays on this device.</small></span>
@@ -150,17 +140,14 @@ function accountTab(app: App): string {
         </label>
       </div>
       <div class="modal-actions">
-        <button type="button" class="btn btn-primary" data-action="cloud-sync-now" ${!online || !cloudOn || status === 'syncing' ? 'disabled' : ''}>${icon(status === 'syncing' ? 'loader-circle' : 'refresh-cw')} ${status === 'syncing' ? 'Syncing…' : 'Sync now'}</button>
+        <button type="button" class="btn btn-primary" data-action="cloud-sync-now" ${!online || !cloudOn || status === 'syncing' ? 'disabled' : ''}>${icon(status === 'syncing' ? 'loader-circle' : 'refresh-cw', status === 'syncing' ? 'spin' : '')} ${status === 'syncing' ? 'Checking…' : 'Sync now'}</button>
       </div>
+      <p class="field-help">${icon('refresh-cw')} <span><strong>Sync now</strong> sends your changes, reloads newer updates from your account, refreshes your friends and study totals, and checks for a newer version of Keystone. To move work without the internet, open <strong>Offline sync</strong>.</span></p>
     </div>
-    ${backupCard(app)}
-    <div class="steps-card">
-      <h3>${icon('refresh-cw')} How sync works now</h3>
-      <ol>
-        <li><span>1</span><div><strong>Sign in on each device</strong><small>Use the same account on your phone, laptop and school PC. Your work appears there.</small></div></li>
-        <li><span>2</span><div><strong>Work anywhere, online or offline</strong><small>Offline changes stay on the device and sync by themselves when you reconnect.</small></div></li>
-        <li><span>3</span><div><strong>No internet at all?</strong><small>Use Offline transfer to move a file by USB cable, Bluetooth or AirDrop, or keep a backup file.</small></div></li>
-      </ol>
+    <div class="sync-status-card status-idle sync-offline-shortcut">
+      <span class="sync-status-icon">${icon('file-down')}</span>
+      <div><strong>No internet, or moving to a new device?</strong><span>Offline sync creates a file with your work that you can carry by USB cable, Bluetooth or AirDrop. Backups are there too.</span></div>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="sync-tab" data-tab="offline">${icon('file-down')} Offline sync</button>
     </div>
     <p class="modal-note">${icon('shield-check')} <span><strong>Your choice:</strong> turn off “Store my work on this server” to remove your cloud copy at any time. Your account then keeps only your name, email and password hash.</span></p>
     <div class="danger-zone account-delete-zone">
@@ -187,88 +174,11 @@ function accountTab(app: App): string {
     </form>` : ''}`;
 }
 
-function codeTab(app: App): string {
-  const g = app.ui.guestSync;
-  const online = isOnline();
-  return `<div class="sync-status-card status-${g.active ? 'connected' : online ? 'idle' : 'offline'}">
-      <span class="sync-status-icon">${icon(g.active ? 'cloud-upload' : 'key-round')}</span>
-      <div><strong>${g.active ? 'Syncing with a code — no account needed' : online ? 'Sync without an account' : 'Offline — saved on this device'}</strong><span>${g.active ? 'Your work syncs to a shared workspace with this code. Anyone who enters the same code gets the same workspace. Keep the code safe — there is no account to recover it.' : 'Use one code on every device. No email, no password. Keep the code safe: anyone with the code can open this workspace.'}</span></div>
-    </div>
-    <form class="modal-form" data-form="guest-sync-start">
-      <div class="field">
-        <label class="field-label" for="guest-sync-code-input">Sync code</label>
-        <div class="input-with-actions">
-          <input class="input mono" id="guest-sync-code-input" type="text" placeholder="XXXX-XXXX-XXXX-XXXX" value="${esc(g.code)}" autocomplete="off" spellcheck="false" autocapitalize="characters" ${g.active ? 'readonly' : ''} />
-          <button type="button" class="btn btn-ghost btn-sm" data-action="guest-sync-generate" ${g.active ? 'disabled' : ''}>${icon('refresh-cw')} Generate</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-action="guest-sync-copy">${icon('copy')} Copy</button>
-        </div>
-        <p class="field-help">${icon('lock')} The code is the only key. Keep it somewhere safe. There is no account to recover it.</p>
-      </div>
-      ${g.error ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(g.error)}</span></div>` : ''}
-      ${g.message ? `<div class="ai-test-result ${g.active ? 'is-ok' : 'is-error'}">${icon(g.active ? 'circle-check' : 'info')} <span>${esc(g.message)}</span></div>` : ''}
-      <div class="modal-actions">
-        <button type="submit" class="btn btn-primary" ${!online || g.active ? 'disabled' : ''}>${icon('cloud-upload')} ${g.active ? 'Syncing is on' : 'Start syncing'}</button>
-        ${g.active ? `<button type="button" class="btn btn-ghost danger-text" data-action="guest-sync-stop">${icon('square')} Stop syncing</button>` : ''}
-      </div>
-    </form>
-    <div class="steps-card">
-      <h3>${icon('key-round')} How syncing with a code works</h3>
-      <ol>
-        <li><span>1</span><div><strong>Generate a code on your first device</strong><small>Press Generate, then Start syncing. Copy the code.</small></div></li>
-        <li><span>2</span><div><strong>Enter the same code on your other device</strong><small>Open Sync → Sync with a code, type the code and press Start syncing.</small></div></li>
-        <li><span>3</span><div><strong>Your work follows the code</strong><small>All devices with the code share one workspace. You can still sign in or create an account later.</small></div></li>
-      </ol>
-    </div>
-    <p class="modal-note">${icon('info')} <span>Syncing with a code needs a connection. Without one, everything stays saved on this device and syncs when you reconnect.</span></p>`;
-}
-
-function p2pTab(app: App): string {
-  const d = app.ui.syncDraft;
-  const p = app.ui.p2p;
-  const active = p.active;
-  const statusClass = p.status === 'error' ? 'status-error' : p.status === 'synced' ? 'status-synced' : active ? 'status-syncing' : 'status-offline';
-  const title = p.status === 'error' ? 'Peer session hit a problem' : p.status === 'synced' ? 'Synced peer-to-peer' : active ? (p.status === 'waiting' ? `Waiting for a peer${p.peers ? ` · ${p.peers} device in room` : ''}` : p.status === 'peer-found' ? 'Peer found — exchanging changes' : 'Connecting to the relay…') : 'Not in a peer session';
-  const message = p.message || 'Start a session on both devices with the same pairing code.';
-  return `<div class="sync-status-card ${statusClass}">
-      <span class="sync-status-icon">${icon(p.status === 'error' ? 'circle-alert' : p.status === 'synced' ? 'shield-check' : active ? 'wifi' : 'wifi-off')}</span>
-      <div><strong>${esc(title)}</strong><span>${esc(message)}</span></div>
-      ${active ? `<span class="peer-count">${icon('smartphone')} ${p.peers}</span>` : ''}
-    </div>
-    <form class="modal-form" data-form="p2p-start">
-      <div class="field">
-        <label class="field-label" for="p2p-code">Pairing code</label>
-        <div class="input-with-actions">
-          <input class="input mono" id="p2p-code" data-sync-field="p2pCode" type="text" placeholder="XXXX-XXXX-XXXX-XXXX" value="${esc(d.p2pCode)}" autocomplete="off" spellcheck="false" autocapitalize="characters" ${active ? 'readonly' : ''} />
-          <button type="button" class="btn btn-ghost btn-sm" data-action="p2p-generate" ${active ? 'disabled' : ''}>${icon('refresh-cw')} Generate</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-action="p2p-copy">${icon('copy')} Copy</button>
-        </div>
-        <p class="field-help">${icon('lock')} <span>Both devices derive the same encryption key from this code. The server only sees ciphertext.</span></p>
-      </div>
-      <div class="modal-actions">
-        <button type="submit" class="btn btn-primary">${icon(active ? 'refresh-cw' : 'wifi')} ${active ? 'Send my changes again' : 'Start peer session'}</button>
-        ${active ? `<button type="button" class="btn btn-ghost danger-text" data-action="p2p-stop">${icon('square')} Stop session</button>` : ''}
-      </div>
-    </form>
-    <div class="p2p-badges">
-      <span class="security-badge">${icon('lock')} End-to-end encrypted</span>
-      <span class="security-badge">${icon('shield-check')} ChaCha20-Poly1305</span>
-      <span class="security-badge">${icon('database')} Server never stores P2P data</span>
-    </div>
-    <div class="steps-card">
-      <h3>${icon('workflow')} How peer-to-peer sync works</h3>
-      <ol>
-        <li><span>1</span><div><strong>Both devices open this tab and start a session</strong><small>They join a private room derived from your pairing code.</small></div></li>
-        <li><span>2</span><div><strong>They swap sealed snapshots through the relay</strong><small>Each snapshot contains every record and tombstone, encrypted on your device before it leaves.</small></div></li>
-        <li><span>3</span><div><strong>Both merge instantly and keep working offline</strong><small>The relay is only a messenger. Close this tab when you are done — nothing is stored.</small></div></li>
-      </ol>
-    </div>
-    <p class="modal-note">${icon('info')} <span>Peer sync needs both devices online at the same time and this window open. The relay forwards ciphertext but cannot read your notes or cards.</span></p>`;
-}
-
 function offlineTab(app: App): string {
+  const signedIn = Boolean(app.ui.account);
   return `<div class="sync-status-card status-${isOnline() ? 'connected' : 'offline'}">
-      <span class="sync-status-icon">${icon('refresh-cw')}</span>
-      <div><strong>${app.ui.account && app.ui.account.settings.cloud_sync ? 'Back online? Sync starts by itself' : 'Working offline'}</strong><span>${app.ui.account && app.ui.account.settings.cloud_sync ? 'When you sign in to your account, changes made offline are saved to the server automatically as soon as you reconnect. Nothing to press.' : 'Your work is saved on this device. To move it without the internet, make a file below and carry it by USB cable, Bluetooth or AirDrop.'}</span></div>
+      <span class="sync-status-icon">${icon('file-down')}</span>
+      <div><strong>Offline sync — move your work without the internet</strong><span>Create one <code>.keystone</code> file with your whole workspace and open it on your other device by USB cable, Bluetooth, AirDrop or any file transfer you trust. It works online or offline${signedIn ? ', and your backup file covers your profile, cards, notes and settings too' : ''}.</span></div>
     </div>
     <div class="handoff-grid">
       <div class="handoff-card">
@@ -280,12 +190,13 @@ function offlineTab(app: App): string {
       <div class="handoff-card">
         <span class="handoff-icon receive">${icon('file-up')}</span>
         <h3>Receive changes</h3>
-        <p>Open a handoff file from another device. Its records merge with yours using the same rules as server and peer sync — nothing is overwritten wholesale.</p>
+        <p>Open a handoff file from another device. Its records merge with yours using the same rules as account sync — nothing is overwritten wholesale.</p>
         <button type="button" class="btn btn-secondary" data-action="handoff-import">${icon('upload')} Open handoff file</button>
         <input type="file" id="handoff-file-input" accept=".keystone,.json,application/json" hidden />
       </div>
     </div>
     ${app.ui.handoffMessage ? `<div class="handoff-result">${icon('check-check')} <span>${esc(app.ui.handoffMessage)}</span></div>` : ''}
+    ${backupCard(app)}
     <div class="steps-card">
       <h3>${icon('wifi-off')} Truly offline, in three steps</h3>
       <ol>
@@ -294,65 +205,63 @@ function offlineTab(app: App): string {
         <li><span>3</span><div><strong>Optional: send a file back</strong><small>If both devices changed things, make a file on the second device and open it on the first. Both end up identical.</small></div></li>
       </ol>
     </div>
-    <p class="modal-note">${icon('triangle-alert')} <span>Offline handoff files are <strong>not encrypted</strong>. They contain your study data, so share them only with your own devices. For encrypted transfers use Peer-to-peer.</span></p>`;
+    <p class="modal-note">${icon('triangle-alert')} <span>Offline sync files are <strong>not encrypted</strong>. They contain your study data, so share them only with your own devices.</span></p>`;
 }
 
 export function renderSyncModal(app: App): string {
   const tab = app.ui.syncTab;
   const tabs: { id: typeof tab; label: string; icon: string }[] = [
-    { id: 'account', label: 'Account', icon: 'user-round' },
-    { id: 'code', label: 'Sync with a code', icon: 'key-round' },
-    { id: 'offline', label: 'Offline transfer', icon: 'file-down' },
-    { id: 'p2p', label: 'Device to device', icon: 'shield-check' },
+    { id: 'sync', label: 'Sync', icon: 'refresh-cw' },
+    { id: 'offline', label: 'Offline sync', icon: 'file-down' },
   ];
   return `<div class="modal-backdrop" data-action="modal-backdrop">
-    <div class="modal modal-lg" role="dialog" aria-modal="true" aria-label="Account">
-      ${modalHeader('Account', 'Your work, <em>everywhere.</em>')}
-      <div class="modal-tabs" role="tablist" aria-label="Account options">
+    <div class="modal modal-lg" role="dialog" aria-modal="true" aria-label="Sync">
+      ${modalHeader('Sync', 'Your work, <em>everywhere.</em>')}
+      <div class="modal-tabs" role="tablist" aria-label="Sync options">
         ${tabs.map((t) => `<button type="button" class="modal-tab ${tab === t.id ? 'is-active' : ''}" data-action="sync-tab" data-tab="${t.id}" role="tab" aria-selected="${tab === t.id}">${icon(t.icon)} <span>${t.label}</span></button>`).join('')}
       </div>
       <div class="modal-body">
-        ${tab === 'account' ? accountTab(app) : tab === 'code' ? codeTab(app) : tab === 'p2p' ? p2pTab(app) : offlineTab(app)}
+        ${tab === 'offline' ? offlineTab(app) : syncTab(app)}
       </div>
     </div>
   </div>`;
 }
 
-/** First screen: sign in, create an account, or continue without an account. */
+/** First screen: log in, get started (create an account), or try Keystone without an account. */
 export function renderAuthGate(app: App): string {
   const mode = app.ui.authMode;
   const online = isOnline();
+  const register = mode === 'register';
   return `<div class="auth-gate">
     <div class="auth-gate-card">
       <div class="auth-gate-brand">
         <span class="auth-gate-mark">${icon('layers')}</span>
         <span><strong>Keystone</strong><small>GCSE STUDY DESK</small></span>
       </div>
-      <p class="eyebrow">Account</p>
-      <h1 class="auth-gate-title">Sign in to <em>Keystone.</em></h1>
-      <p class="auth-gate-lede">Sign in or create an account to keep your work on every device. You can also continue without an account and keep your work on this device.</p>
-      ${!online ? `<div class="settings-note">${icon('cloud-off')} <span>You are offline. Connect to the internet to sign in, or continue without an account.</span></div>` : ''}
+      <p class="eyebrow">${register ? 'Get started' : 'Log in'}</p>
+      <h1 class="auth-gate-title">${register ? 'Create your <em>Keystone account.</em>' : 'Log in to <em>Keystone.</em>'}</h1>
+      <p class="auth-gate-lede">${register ? 'Enter your name, email and password. Your work is saved to your account and syncs on every device.' : 'Enter your email and password. Your work appears here from your account.'}</p>
+      ${!online ? `<div class="settings-note">${icon('cloud-off')} <span>You are offline. Connect to the internet to log in or create an account, or try Keystone without an account.</span></div>` : ''}
       <div class="account-auth-card">
         <div class="account-auth-tabs" role="tablist" aria-label="Account">
-          <button type="button" class="account-auth-tab ${mode === 'login' ? 'is-active' : ''}" data-action="auth-mode" data-mode="login" role="tab" aria-selected="${mode === 'login'}">${icon('log-in')} Sign in</button>
-          <button type="button" class="account-auth-tab ${mode === 'register' ? 'is-active' : ''}" data-action="auth-mode" data-mode="register" role="tab" aria-selected="${mode === 'register'}">${icon('user-plus')} Create account</button>
+          <button type="button" class="account-auth-tab ${mode === 'login' ? 'is-active' : ''}" data-action="auth-mode" data-mode="login" role="tab" aria-selected="${mode === 'login'}">${icon('log-in')} Log in</button>
+          <button type="button" class="account-auth-tab ${mode === 'register' ? 'is-active' : ''}" data-action="auth-mode" data-mode="register" role="tab" aria-selected="${mode === 'register'}">${icon('user-plus')} Get started</button>
         </div>
         <form class="modal-form" data-form="account-auth">
-          ${mode === 'register' ? `<div class="field"><label class="field-label" for="auth-name">Name</label><input class="input" id="auth-name" name="name" type="text" autocomplete="name" placeholder="Your name" maxlength="60" value="${esc(authDraft?.name || '')}" required /></div>` : ''}
+          ${register ? `<div class="field"><label class="field-label" for="auth-name">Name</label><input class="input" id="auth-name" name="name" type="text" autocomplete="name" placeholder="Your name" maxlength="60" value="${esc(authDraft?.name || '')}" required /></div>` : ''}
           <div class="field"><label class="field-label" for="auth-email">Email</label><input class="input" id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" value="${esc(authDraft?.email || '')}" required /></div>
-          <div class="field"><label class="field-label" for="auth-password">Password</label><input class="input" id="auth-password" name="password" type="password" autocomplete="${mode === 'register' ? 'new-password' : 'current-password'}" placeholder="${mode === 'register' ? 'At least 8 characters' : 'Your password'}" minlength="8" value="${esc(authDraft?.password || '')}" required /></div>
+          <div class="field"><label class="field-label" for="auth-password">Password</label><input class="input" id="auth-password" name="password" type="password" autocomplete="${register ? 'new-password' : 'current-password'}" placeholder="${register ? 'At least 8 characters' : 'Your password'}" minlength="8" value="${esc(authDraft?.password || '')}" required /></div>
           ${app.ui.authError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(app.ui.authError)}</span></div>` : ''}
           <div class="modal-actions">
-            <button type="submit" class="btn btn-primary">${icon(mode === 'register' ? 'user-plus' : 'log-in')} ${mode === 'register' ? 'Create account' : 'Sign in'}</button>
+            <button type="submit" class="btn btn-primary">${icon(register ? 'user-plus' : 'log-in')} ${register ? 'Create account' : 'Log in'}</button>
           </div>
         </form>
       </div>
       <div class="auth-gate-skip-row">
-        <button type="button" class="btn btn-secondary" data-action="auth-gate-sync">${icon('key-round')} Sync without an account</button>
-        <button type="button" class="btn btn-secondary" data-action="ob-restore-backup">${icon('upload')} Restore a backup</button>
+        <button type="button" class="btn btn-secondary" data-action="auth-gate-skip">${icon('play')} Try it without an account</button>
+        <button type="button" class="btn btn-ghost" data-action="ob-restore-backup">${icon('upload')} Restore a backup</button>
         <input type="file" id="ob-restore-input" accept=".json,application/json,.keystone" hidden />
-        <button type="button" class="btn btn-ghost" data-action="auth-gate-skip">Continue without an account</button>
-        <p class="field-help">${icon('info')} <span>Without an account, your work stays on this device, or you can share one sync code across your devices. You can sign in later in Settings → Data &amp; updates → Account.</span></p>
+        <p class="field-help">${icon('info')} <span>“Try it without an account” opens a blank home page straight away. Your work stays on this device, and you can log in later in Sync or Settings.</span></p>
       </div>
     </div>
   </div>`;

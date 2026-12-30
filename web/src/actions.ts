@@ -1,6 +1,6 @@
 import type { App } from './app';
 import {
-  P2PClient, STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, clearDeviceWorkspace, clearNativeStorage,
+  STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, clearDeviceWorkspace, clearNativeStorage,
   command, createLocalBackup, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
   getCloudMeta, installNativeUpdate, isAiConfigured, isAppShell, isNewerVersion, isOnline, nativeInvoke, setGuestMode, startServerUpdate,
   isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards, replaceEngineFromJson, replaceWorkspaceFromRecords,
@@ -12,7 +12,7 @@ import { activeCards, activeDecks, activeNotes, subjectIds, subjectInfo } from '
 import { cardMatchesSubject, cardsForSubject, decodePlacement, displayedCardSubject, isPlacementTag, placementTags, subjectTag } from './cardTopics';
 import { choiceQuestion } from './choiceCards';
 import { handleCustomAction, handleCustomChange, handleCustomForm } from './actions-admin';
-import { handleAvatarFile, handleProfileAction, handleProfileChange, handleProfileForm, handleProfileInput } from './actions-profile';
+import { handleAvatarFile, handleProfileAction, handleProfileChange, handleProfileForm, handleProfileInput, profileBoot } from './actions-profile';
 import { handleCoachAction } from './coach';
 import { saveLocalProfile } from './profileStore';
 import { notifyUpdateAvailable } from './notifications';
@@ -28,7 +28,7 @@ import { setAuthDraft } from './views/sync';
 import type { AiCardsDraft, OnboardingDraft, SyncDraft } from './uistate';
 import { profileToDraft } from './uistate';
 import {
-  clozePreview, copyText, downloadFile, esc, generateSyncCode, hasCloze, icon, parseTags, plural, todayKey, uid,
+  clozePreview, copyText, downloadFile, esc, hasCloze, icon, parseTags, plural, todayKey, uid,
 } from './ui';
 import {
   connectBrowserVault, connectNativeVault, exportVaultZip, forgetVault, importVaultFiles, isMobileShell, isTauri,
@@ -127,6 +127,19 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       case 'open-sync':
         openSync(app);
         break;
+      case 'open-login':
+      case 'open-register':
+        setAuthDraft(null);
+        app.ui.authError = '';
+        app.ui.authMode = target.dataset.action === 'open-register' ? 'register' : 'login';
+        app.ui.modal = null;
+        app.ui.authGate = true;
+        app.render();
+        break;
+      case 'open-streak':
+        app.ui.modal = 'streak';
+        app.render();
+        break;
       case 'open-settings': {
         const tab = ds.tab;
         app.ui.modal = 'settings';
@@ -151,11 +164,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         }
         break;
       case 'sync-tab': {
-        const tab = ds.tab === 'p2p' || ds.tab === 'offline' || ds.tab === 'code' ? ds.tab : 'account';
-        if (tab !== 'p2p' && app.ui.p2p.active) app.stopP2P();
-        app.ui.syncTab = tab;
-        app.ui.authError = '';
-        if (tab === 'code') app.ui.guestSync.error = '';
+        app.ui.syncTab = ds.tab === 'offline' ? 'offline' : 'sync';
         app.render();
         break;
       }
@@ -232,7 +241,12 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         break;
       }
       case 'ob-sync':
-        openSync(app);
+        setAuthDraft(null);
+        app.ui.authError = '';
+        app.ui.authMode = 'login';
+        app.ui.modal = null;
+        app.ui.authGate = true;
+        app.render();
         break;
 
       // ---------- subjects & profile ----------
@@ -575,29 +589,20 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         app.render();
         break;
       case 'auth-gate-skip':
+        // Try it without an account: open a blank desk straight away, with no account and no setup wizard.
         setGuestMode(true);
         app.ui.authGate = false;
         app.ui.authError = '';
+        app.ui.modal = null;
+        app.ui.onboarding = null;
         setAuthDraft(null);
-        if (!app.ws.profile && !app.ui.onboarding) {
-          app.ui.onboarding = profileToDraft(null, false);
-          app.focusAfter = '#ob-name';
-        }
-        app.render();
+        if (!app.ws.profile) app.createBlankGuestProfile();
+        if (app.ws.profile) app.ensureNoteDraft();
+        app.go('home');
+        app.toast('You are trying Keystone without an account. Your work is saved on this device — log in any time in Sync.', 'info');
         break;
       case 'account-backup':
         downloadFullBackup(app);
-        break;
-      case 'p2p-generate':
-        app.ui.syncDraft.p2pCode = generateSyncCode();
-        app.render();
-        break;
-      case 'p2p-copy':
-        await copyWithToast(app, app.ui.syncDraft.p2pCode, 'Share code copied.');
-        break;
-      case 'p2p-stop':
-        app.stopP2P(false);
-        app.render();
         break;
       case 'handoff-export':
         handoffExport(app);
@@ -2032,23 +2037,13 @@ function openSync(app: App): void {
   app.ui.syncDraft = {
     code: app.ui.account?.code || app.ui.syncDraft.code || meta.code,
     autoSync: meta.autoSync,
-    p2pCode: app.ui.syncDraft.p2pCode || app.ui.account?.code || meta.code,
     joinMode: !meta.connected ? (isWorkspaceUntouched() ? 'replace' : 'merge') : app.ui.syncDraft.joinMode,
   };
   setAuthDraft(null);
   app.ui.authError = '';
   app.ui.modal = 'sync';
-  app.ui.syncTab = 'account';
+  app.ui.syncTab = 'sync';
   app.render();
-}
-
-async function copyWithToast(app: App, value: string, okMessage: string): Promise<void> {
-  if (!value.trim()) {
-    app.toast('Generate a code first.', 'info');
-    return;
-  }
-  const ok = await copyText(value);
-  app.toast(ok ? okMessage : 'Could not copy automatically — select the code and copy it.', ok ? 'success' : 'error');
 }
 
 async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void> {
@@ -2112,8 +2107,11 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
       try { history.replaceState(null, '', '#/home'); } catch { /* ignore */ }
       app.ensureNoteDraft(null, true);
     }
-    app.ui.syncTab = 'account';
+    if (app.ui.modal === 'sync') app.ui.modal = null;
+    app.ui.syncTab = 'sync';
     app.render();
+    // After signing in: push local edits, share focus time, load friends, statuses and badges.
+    void profileBoot(app);
   } catch (error) {
     app.ui.authError = errMsg(error);
     app.render();
@@ -2193,66 +2191,6 @@ async function testAiConnection(app: App): Promise<void> {
     app.toast('AI connection test failed.', 'error');
   }
   app.render();
-}
-
-async function submitP2PStart(app: App, form: HTMLFormElement): Promise<void> {
-  const d = app.ui.syncDraft;
-  const code = field(form, '#p2p-code').trim().toUpperCase();
-  if (app.ui.p2p.active) {
-    const client = app.p2pClient;
-    if (!client) {
-      app.stopP2P();
-      app.render();
-      return;
-    }
-    if (client.syncNow()) app.toast('Sending sealed changes to peers…', 'info');
-    else app.render();
-    return;
-  }
-  if (!code) {
-    app.toast('Generate or enter a pairing code first.', 'error');
-    return;
-  }
-  d.p2pCode = code;
-  const client = new P2PClient(
-    code,
-    () => command<{ records: SyncRecord[] }>('sync_records').data.records,
-    {
-      onStatus: (status, message, peers) => {
-        if (app.p2pClient !== client) return;
-        const active = status === 'connecting' || status === 'waiting' || status === 'peer-found' || status === 'synced';
-        app.ui.p2p = { status, message, peers, active };
-        if (status === 'error' || status === 'closed') app.p2pClient = null;
-        if (app.ui.modal === 'sync' && app.ui.syncTab === 'p2p') app.render();
-        else app.refreshSyncPillDom();
-      },
-      onRecords: (records) => {
-        const hadProfile = Boolean(app.ws.profile);
-        const res = command<{ summary: MergeSummary }>('merge_records', { records });
-        app.applyState(res.state);
-        app.refreshAnalytics();
-        if (!hadProfile && app.ws.profile) {
-          // A fresh device received a full workspace from a peer: leave onboarding and open the desk.
-          app.ui.onboarding = null;
-          app.ui.modal = null;
-          app.ensureNoteDraft(null, true);
-          app.ui.route = 'home';
-          try { history.replaceState(null, '', '#/home'); } catch { /* ignore */ }
-          app.persistUi();
-          app.toast('Workspace restored peer-to-peer. Welcome back!', 'success');
-          app.render();
-        } else {
-          if (app.ui.notes.draft && !app.ui.notes.draft.dirty) app.ensureNoteDraft(app.ui.notes.draft.id, true);
-          if (app.ui.modal === 'sync' && app.ui.syncTab === 'p2p') app.render();
-        }
-        return res.data.summary;
-      },
-    },
-  );
-  app.p2pClient = client;
-  app.ui.p2p = { status: 'connecting', message: 'Connecting to the relay…', peers: 0, active: true };
-  app.render();
-  client.start();
 }
 
 function handoffExport(app: App): void {
@@ -2870,7 +2808,6 @@ async function processBackupRestore(app: App, file: File): Promise<void> {
 }
 
 async function performReset(app: App): Promise<void> {
-  if (app.ui.p2p.active) app.stopP2P();
   if (app.ws.profile) createLocalBackup('Before resetting this device');
   try {
     await forgetVault();
@@ -2916,7 +2853,6 @@ export async function handleForm(app: App, form: HTMLFormElement): Promise<void>
         break;
       }
       case 'account-auth': await submitAccountAuth(app, form); break;
-      case 'p2p-start': await submitP2PStart(app, form); break;
       case 'daily-goal': await submitDailyGoal(app, form); break;
       case 'profile-name': await submitProfileName(app, form); break;
       default:
@@ -3422,7 +3358,6 @@ export function handleKeydown(app: App, event: KeyboardEvent): void {
   if (gPressedAt && Date.now() - gPressedAt < 900 && routeMap[lower]) {
     gPressedAt = 0;
     if (app.ui.modal) {
-      if (app.ui.p2p.active) app.stopP2P();
       app.ui.modal = null;
     }
     event.preventDefault();

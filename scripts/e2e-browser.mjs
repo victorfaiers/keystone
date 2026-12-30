@@ -34,18 +34,24 @@ function exactText(text) {
 }
 
 async function onboard(page, name) {
-  // The app opens with the sign-in screen; continue without an account for the local-only checks.
-  // The first screen renders after the WASM engine starts, so wait for the gate or the wizard.
-  await page.waitForSelector('[data-action="auth-gate-skip"], #ob-name');
-  const guest = await page.$('[data-action="auth-gate-skip"]');
-  if (guest) await guest.click();
-  await page.waitForSelector('#ob-name');
-  await page.fill('#ob-name', name);
-  for (let i = 0; i < 2; i += 1) {
-    await page.click('.ob-actions button[type="submit"]');
-    await page.waitForSelector('.ob-actions button[type="submit"]');
-  }
-  await page.click('.ob-actions button[type="submit"]');
+  // The app opens with the log in screen. "Try it without an account" opens a blank home
+  // desk straight away, with no account and no setup wizard. The first screen renders after
+  // the WASM engine starts, so wait for the gate. Then rename the desk in Settings.
+  await page.waitForSelector('[data-action="auth-gate-skip"]');
+  await page.click('[data-action="auth-gate-skip"]');
+  await page.waitForSelector('.home-view');
+  await page.click('.topbar-avatar');
+  await page.waitForSelector('form[data-form="profile-name"] input[name="name"]');
+  await page.fill('form[data-form="profile-name"] input[name="name"]', name);
+  await page.click('form[data-form="profile-name"] button[type="submit"]');
+  await page.waitForFunction((n) => {
+    try {
+      return JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').profile?.name === n;
+    } catch {
+      return false;
+    }
+  }, name);
+  await page.click('[data-action="close-modal"]');
   await page.waitForSelector('.home-view');
 }
 
@@ -92,11 +98,58 @@ async function main() {
   // 1. Onboarding, focus trap + restore, backups, exam sprint.
   {
     const { context, page } = await newPage(browser);
+    // The website leads with "Get started" next to "Already have an account? Log in".
+    await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' });
+    const landing = await page.evaluate(() => ({
+      register: document.querySelector('.hero-cta a[href="/app/?auth=register"]')?.textContent?.trim() || '',
+      login: document.querySelector('.hero-cta a[href="/app/?auth=login"]')?.textContent?.trim() || '',
+      guest: document.querySelector('.hero-cta a[href="/app/?guest=1"]')?.textContent?.trim() || '',
+      oldSync: document.querySelectorAll('a[href*="sync=1"]').length,
+      oldText: /sync without an account/i.test(document.body.innerText),
+    }));
+    check(
+      'landing page has Get started next to Already have an account? Log in',
+      /^Get started/i.test(landing.register) && /Already have an account\? Log in/i.test(landing.login) && landing.oldSync === 0 && !landing.oldText,
+      JSON.stringify(landing).slice(0, 180),
+    );
     await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('[data-action="auth-gate-skip"], #ob-name');
-    check('new visitors see the sign in screen first', Boolean(await page.$('.auth-gate')) && /Sign in/i.test((await page.textContent('.auth-gate-title')) || ''));
+    await page.waitForSelector('[data-action="auth-gate-skip"]');
+    check(
+      'new visitors see the log in screen first',
+      Boolean(await page.$('.auth-gate')) && /Log in/i.test((await page.textContent('.auth-gate-title')) || '') && Boolean(await page.$('[data-action="auth-gate-skip"]')),
+    );
+    // ?auth=register from Get started opens the create-account form directly.
+    await page.goto(`${APP_URL}?auth=register`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#auth-name');
+    check('Get started opens the create-account form', Boolean(await page.$('#auth-name')) && /Create your/i.test((await page.textContent('.auth-gate-title')) || ''));
+    // ?guest=1 from Try it without an account opens a blank home desk.
+    await page.goto(`${APP_URL}?guest=1`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.home-view');
+    const blank = await page.evaluate(() => {
+      const st = JSON.parse(localStorage.getItem('keystone.state.v1') || '{}');
+      return { tasks: (st.tasks || []).filter((t) => !t.deleted && t.listKind !== 'brain' && !t.id?.startsWith('starter')).length, name: st.profile?.name };
+    });
+    check('Try it without an account jumps straight into a blank home page', blank.tasks === 0 && Boolean(blank.name), JSON.stringify(blank));
+    await page.evaluate(() => localStorage.clear());
+    await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-action="auth-gate-skip"]');
     await onboard(page, 'E2E Learner');
-    check('onboarding opens the home desk', await page.$('.home-view') !== null);
+    check('trying without an account opens the home desk', await page.$('.home-view') !== null);
+
+    // The personal streak sits at the top and opens the streak details.
+    check('personal streak shows at the top of the app', Boolean(await page.$('.topbar-streak')));
+    await page.click('.topbar-streak');
+    await page.waitForSelector('.streak-modal');
+    check('clicking the streak opens the streak details', /Your streak/i.test((await page.textContent('.streak-modal .modal-title')) || '') && Boolean(await page.$('.streak-calendar')));
+    await page.click('.streak-modal [data-action="close-modal"]');
+    await page.waitForTimeout(120);
+
+    // Social section: a guest sees the sign-in prompt.
+    await page.click('.nav-item[data-route="social"]');
+    await page.waitForSelector('.social-view');
+    check('Social section opens from the sidebar', /Friends need an account/i.test((await page.textContent('.social-view')) || ''));
+    await page.click('.nav-item[data-route="home"]');
+    await page.waitForSelector('.home-view');
     check('aria-current marks the active nav item', (await page.getAttribute('.nav-item[data-route="home"]', 'aria-current')) === 'page');
 
     await page.click('.topbar-avatar');
@@ -218,8 +271,9 @@ async function main() {
     await onboard(a.page, 'Device Alpha');
     await addTask(a.page, 'Alpha task');
     await a.page.click('.sync-pill');
-    await a.page.waitForSelector('.modal form[data-form="account-auth"]');
-    await a.page.click('[data-action="auth-mode"][data-mode="register"]');
+    await a.page.waitForSelector('.modal [data-action="open-register"]');
+    check('Sync is separate from log in and offers Log in and Create account', Boolean(await a.page.$('.modal [data-action="open-login"]')) && /Sync across your devices/i.test((await a.page.textContent('.modal')) || ''));
+    await a.page.click('.modal [data-action="open-register"]');
     await a.page.waitForSelector('#auth-name');
     await a.page.fill('#auth-name', 'Device Alpha');
     await a.page.fill('#auth-email', email);
@@ -231,7 +285,8 @@ async function main() {
         return Boolean(meta.connected && meta.lastSyncAt);
       } catch { return false; }
     });
-    check('creating an account turns on cloud sync', Boolean(await a.page.$('.account-card')));
+    await a.page.waitForTimeout(300);
+    check('creating an account turns on cloud sync', /Synced|Connected/i.test((await a.page.textContent('.sync-pill')) || ''));
     await a.page.waitForTimeout(500);
     await a.context.close();
 
@@ -240,7 +295,9 @@ async function main() {
     await onboard(b.page, 'Device Beta');
     await addTask(b.page, 'Beta task');
     await b.page.click('.sync-pill');
-    await b.page.waitForSelector('.modal form[data-form="account-auth"]');
+    await b.page.waitForSelector('.modal [data-action="open-login"]');
+    await b.page.click('.modal [data-action="open-login"]');
+    await b.page.waitForSelector('#auth-email');
     await b.page.fill('#auth-email', email);
     await b.page.fill('#auth-password', password);
     await b.page.click('form[data-form="account-auth"] button[type="submit"]');
@@ -257,6 +314,40 @@ async function main() {
     });
     check('signing in on a second device merges both devices\' tasks', merged.titles.includes('Alpha task') && merged.titles.includes('Beta task') && merged.name === 'Device Beta');
     if (await b.page.$('.modal')) await b.page.click('[data-action="close-modal"]');
+    // Signed in: the Social section shows all four tabs and the sync button can be pressed.
+    await b.page.click('.nav-item[data-route="social"]');
+    await b.page.waitForSelector('.social-view .social-tabs');
+    const socialTabs = await b.page.$$eval('.social-tab', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
+    check('Social groups Friends, Messages, Status and Streaks', socialTabs.length === 4 && socialTabs.some((t) => /Friends/.test(t)) && socialTabs.some((t) => /Messages/.test(t)) && socialTabs.some((t) => /Status/.test(t)) && socialTabs.some((t) => /Streaks/.test(t)), JSON.stringify(socialTabs));
+    await b.page.click('.social-tab[data-tab="status"]');
+    await b.page.waitForSelector('form[data-form="social-status"]');
+    await b.page.fill('#social-status-input', 'Revising Biology');
+    await b.page.click('form[data-form="social-status"] button[type="submit"]');
+    await b.page.waitForFunction(() => {
+      try {
+        return JSON.parse(localStorage.getItem('keystone.social.v1') || '{}').payload?.me?.status === 'Revising Biology';
+      } catch { return false; }
+    });
+    check('a status can be set from the Social page', /Revising Biology/.test((await b.page.textContent('.social-view')) || ''));
+    await b.page.click('.nav-item[data-route="home"]');
+    await b.page.waitForSelector('.home-view');
+    // Sync now checks for updates and keeps working.
+    await b.page.click('.sync-pill');
+    await b.page.waitForSelector('[data-action="cloud-sync-now"]');
+    await b.page.click('[data-action="cloud-sync-now"]');
+    await b.page.waitForFunction(() => {
+      const btn = document.querySelector('[data-action="cloud-sync-now"]');
+      const el = document.querySelector('.sync-pill');
+      return Boolean(btn) && /Sync now/.test(btn.textContent || '') && Boolean(el) && /Synced|Connected/i.test(el.textContent || '');
+    }, null, { timeout: 20000 });
+    const syncResult = await b.page.evaluate(() => ({
+      pill: document.querySelector('.sync-pill')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      button: document.querySelector('[data-action="cloud-sync-now"]')?.textContent?.replace(/\s+/g, ' ').trim() || '',
+    }));
+    check('Sync now checks for updates and reports synced', /Synced|Connected/.test(syncResult.pill) && /Sync now/.test(syncResult.button), JSON.stringify(syncResult).slice(0, 180));
+    if (await b.page.$('.modal')) await b.page.click('[data-action="close-modal"]');
+    await b.page.click('.nav-item[data-route="home"]');
+    await b.page.waitForSelector('.home-view');
     await b.context.setOffline(true);
     await b.page.evaluate(() => window.dispatchEvent(new Event('offline')));
     await b.page.waitForTimeout(300);
@@ -278,6 +369,7 @@ async function main() {
 
     // Backup download, then restore after a change.
     await b.page.click('.sync-pill');
+    await b.page.click('.modal [data-action="sync-tab"][data-tab="offline"]');
     await b.page.waitForSelector('[data-action="account-backup"]');
     const [download] = await Promise.all([b.page.waitForEvent('download'), b.page.click('[data-action="account-backup"]')]);
     const backupPath = await download.path();
@@ -289,6 +381,7 @@ async function main() {
     await b.page.click('[data-action="close-modal"]');
     await addTask(b.page, 'Task after backup');
     await b.page.click('.sync-pill');
+    await b.page.click('.modal [data-action="sync-tab"][data-tab="offline"]');
     await b.page.waitForSelector('#import-workspace-input', { state: 'attached' });
     await b.page.setInputFiles('#import-workspace-input', backupPath);
     await b.page.waitForFunction(() => {

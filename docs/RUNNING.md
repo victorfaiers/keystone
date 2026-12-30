@@ -8,7 +8,7 @@ same build works for any school.
 
 | Service | What it does | Default address |
 | --- | --- | --- |
-| Keystone server (`keystone serve`) | Serves the public website (`/`), the web app (`/app/`), download files, accounts, cloud sync, backups, the P2P relay and the AI proxy | `http://localhost:3000` |
+| Keystone server (`keystone serve`) | Serves the public website (`/`), the web app (`/app/`), download files, accounts, cloud sync, social features, backups and the AI proxy | `http://localhost:3000` |
 | AI provider (optional) | Any OpenAI-compatible endpoint set in `ai.config.json` (Omniroute, OpenAI, OpenRouter, Groq, Gemini, DeepSeek, Mistral, xAI, Ollama…) for the AI tutor, card generator and explanations | `http://localhost:20128/v1` when using local Omniroute |
 | Web app (PWA) | Works offline in the browser after the first visit; syncs with the account when online | `/app/` |
 

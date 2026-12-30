@@ -4,7 +4,7 @@ import type { CoachFacts } from '../coach';
 import { isOnline, ownAiKeyActive } from '../core';
 import { roleInfo, normalizeRole } from '../profileStore';
 import { esc, fmtRelative, icon, plural, renderMarkdown } from '../ui';
-import { formatFocusMinutes } from './friends';
+import { formatFocusMinutes } from './social';
 
 function factsList(facts: CoachFacts): string {
   const rows: string[] = [];

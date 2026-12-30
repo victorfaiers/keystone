@@ -3,7 +3,8 @@ import type { App } from './app';
 import { AI_PROVIDER_PRESETS } from './actions-admin';
 import { checkBadges } from './badges';
 import {
-  fetchAiPlan, isOnline, loadOwnAiKey, saveOwnAiKey, saveAccountCache, socialBlock, socialRemove, socialReport, socialRequest, socialRespond, socialUnblock, updateAccountProfile,
+  fetchAiPlan, fetchSocialMessages, isOnline, loadOwnAiKey, saveOwnAiKey, saveAccountCache, sendSocialMessage, socialBlock, socialRemove, socialReport, socialRequest, socialRespond,
+  socialSetStatus, socialUnblock, updateAccountProfile,
 } from './core';
 import { mountIcons } from './icons';
 import {
@@ -110,16 +111,98 @@ function openNotifyTarget(app: App, route: string): void {
     app.render();
     return;
   }
-  if (target === 'friends') {
-    app.ui.modal = 'friends';
+  if (target === 'friends' || target === 'social') {
     app.ui.friends.report = null;
-    app.render();
-    void refreshSocial(app);
+    openSocialTab(app, 'friends');
     return;
   }
-  const routes: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'coach', 'notes', 'tasks', 'focus', 'videos', 'answers'];
+  const routes: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'coach', 'notes', 'tasks', 'focus', 'videos', 'answers', 'social'];
   if (routes.includes(target as Route)) app.go(target as Route);
   else app.render();
+}
+
+// ----------------------------- social page helpers -----------------------------
+
+/** Show one Social tab (and optionally open a chat). Closes any open dialog. */
+function openSocialTab(app: App, tab: 'friends' | 'messages' | 'status' | 'streaks', chatWith = ''): void {
+  const s = app.ui.social;
+  if (tab !== 'messages' || s.tab !== 'messages') {
+    s.chatWith = '';
+    app.socialMessages = [];
+    s.chatDraft = '';
+    s.chatError = '';
+    s.chatNotice = '';
+    s.chatCheckedAt = 0;
+  }
+  s.tab = tab;
+  if (chatWith) {
+    s.chatWith = chatWith;
+    s.chatDraft = '';
+    s.chatError = '';
+    s.chatNotice = '';
+    app.socialMessages = [];
+    s.chatCheckedAt = 0;
+  } else if (tab === 'messages') {
+    s.chatWith = '';
+    app.socialMessages = [];
+    s.chatError = '';
+    s.chatNotice = '';
+    s.chatDraft = '';
+  }
+  const online = app.ui.account && localProfile(app).social_enabled ? refreshSocial(app) : Promise.resolve();
+  void online;
+  if (app.ui.modal || app.ui.route !== 'social') {
+    app.ui.modal = null;
+    if (app.ui.route !== 'social') app.go('social');
+    else app.render();
+  } else {
+    app.render();
+  }
+  if (chatWith) void loadChat(app, chatWith);
+}
+
+/** Load the conversation with one friend and mark their messages as read. */
+async function loadChat(app: App, id: string): Promise<void> {
+  const s = app.ui.social;
+  s.loadingChat = true;
+  s.chatError = '';
+  app.render();
+  try {
+    const messages = await fetchSocialMessages(id);
+    if (s.chatWith !== id) return;
+    app.socialMessages = messages;
+    s.chatCheckedAt = Date.now();
+    s.loadingChat = false;
+    app.render();
+    if (app.ui.route === 'social' && s.tab === 'messages') void refreshSocial(app);
+  } catch (error) {
+    if (s.chatWith !== id) return;
+    s.loadingChat = false;
+    s.chatError = msg(error);
+    app.render();
+  }
+}
+
+/** Save or clear the account status line. */
+async function saveStatus(app: App, text: string): Promise<void> {
+  const s = app.ui.social;
+  s.statusBusy = true;
+  s.statusError = '';
+  app.render();
+  try {
+    const payload = await socialSetStatus(text);
+    saveSocialCache(payload);
+    s.statusBusy = false;
+    s.statusDraft = '';
+    s.statusError = '';
+    app.toast(text ? 'Status set for your friends.' : 'Status cleared.', 'success');
+    app.render();
+    refreshNotifyDots();
+  } catch (error) {
+    s.statusBusy = false;
+    s.statusError = msg(error);
+    app.render();
+  }
 }
 
 // ----------------------------- actions -----------------------------
@@ -142,14 +225,36 @@ export async function handleProfileAction(app: App, action: string, target: HTML
       ui.message = '';
       ui.error = '';
       ui.report = null;
-      app.ui.modal = 'friends';
-      app.render();
-      if (app.ui.account && localProfile(app).social_enabled) {
-        void syncStudyActivity(app);
-        void refreshSocial(app);
-      }
+      openSocialTab(app, 'friends');
+      if (app.ui.account && localProfile(app).social_enabled) void syncStudyActivity(app);
       return true;
     }
+    case 'social-tab': {
+      const tab = ds.tab === 'messages' || ds.tab === 'status' || ds.tab === 'streaks' ? ds.tab : 'friends';
+      ui.message = '';
+      ui.error = '';
+      openSocialTab(app, tab);
+      return true;
+    }
+    case 'social-chat-open':
+      if (id) openSocialTab(app, 'messages', id);
+      return true;
+    case 'social-chat-back':
+      openSocialTab(app, 'messages');
+      return true;
+    case 'social-chat-refresh':
+      if (app.ui.social.chatWith) void loadChat(app, app.ui.social.chatWith);
+      return true;
+    case 'social-status-preset':
+      app.ui.social.statusDraft = ds.text || '';
+      app.render();
+      return true;
+    case 'social-status-clear':
+      void saveStatus(app, '');
+      return true;
+    case 'streak-open-social':
+      openSocialTab(app, 'streaks');
+      return true;
     case 'friend-block': {
       if (!id) return true;
       const name = ds.name || 'this account';
@@ -360,10 +465,7 @@ export async function handleProfileChange(app: App, el: HTMLInputElement | HTMLT
     if (key === 'social_enabled') {
       app.toast(value ? 'Friends and study sharing are on.' : 'Friends and study sharing are off. Nobody can add you or see your study time.', 'info');
       if (value) void refreshSocial(app);
-      else {
-        clearSocialCache();
-        if (app.ui.modal === 'friends') app.ui.modal = 'settings';
-      }
+      else clearSocialCache();
     } else if (key === 'share_study_time') {
       app.toast(value ? 'Friends can see your weekly focus time.' : 'Your weekly focus time is hidden from friends.', 'info');
       if (value) void syncStudyActivity(app);
@@ -404,6 +506,15 @@ export async function handleProfileChange(app: App, el: HTMLInputElement | HTMLT
 
 /** Live handling for the own-key switch and provider picker (selects fire both input and change). */
 export function handleProfileInput(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean {
+  const socialInput = (el as HTMLInputElement).dataset?.socialInput || '';
+  if (socialInput === 'chat') {
+    app.ui.social.chatDraft = el.value;
+    return true;
+  }
+  if (socialInput === 'status') {
+    app.ui.social.statusDraft = el.value;
+    return true;
+  }
   const kind = (el as HTMLInputElement).dataset?.change || '';
   if (kind === 'ai-own-key-enabled' && el instanceof HTMLInputElement) {
     const enabled = el.checked;
@@ -439,6 +550,79 @@ export function handleProfileInput(app: App, el: HTMLInputElement | HTMLTextArea
 export async function handleProfileForm(app: App, form: HTMLFormElement): Promise<boolean> {
   const which = form.dataset.form || '';
   const ui = app.ui.friends;
+  if (which === 'social-status') {
+    if (!app.ui.account) return true;
+    const s = app.ui.social;
+    const input = form.querySelector('#social-status-input') as HTMLInputElement | null;
+    const raw = (input?.value || '').trim();
+    if (!raw) {
+      s.statusError = 'Type a status first, or press Clear to remove your current status.';
+      s.statusDraft = '';
+      app.render();
+      return true;
+    }
+    if (raw.length > 80) {
+      s.statusError = 'Keep your status to 80 characters or fewer.';
+      s.statusDraft = raw.slice(0, 80);
+      app.render();
+      return true;
+    }
+    if (!isOnline()) {
+      s.statusError = 'You are offline. Statuses need a connection — try again when you reconnect.';
+      s.statusDraft = raw;
+      app.render();
+      return true;
+    }
+    s.statusDraft = '';
+    await saveStatus(app, raw);
+    return true;
+  }
+  if (which === 'social-message') {
+    if (!app.ui.account) return true;
+    const s = app.ui.social;
+    const to = field(form, 'input[name="to"]').trim() || s.chatWith;
+    const input = form.querySelector('#social-chat-input') as HTMLInputElement | null;
+    const raw = (input?.value || '').trim();
+    if (!to) return true;
+    if (!raw) {
+      s.chatError = 'Type a message first.';
+      s.chatNotice = '';
+      app.render();
+      return true;
+    }
+    if (raw.length > 500) {
+      s.chatError = 'Messages can be up to 500 characters.';
+      s.chatDraft = raw.slice(0, 500);
+      app.render();
+      return true;
+    }
+    if (!isOnline()) {
+      s.chatError = 'You are offline. Messages need a connection — try again when you reconnect.';
+      s.chatDraft = raw;
+      app.render();
+      return true;
+    }
+    s.sending = true;
+    s.chatDraft = raw;
+    s.chatError = '';
+    s.chatNotice = '';
+    app.render();
+    try {
+      const sent = await sendSocialMessage(to, raw);
+      if (s.chatWith !== to) return true;
+      if (!app.socialMessages.some((m) => m.id === sent.id)) app.socialMessages = [...app.socialMessages, sent];
+      s.sending = false;
+      s.chatDraft = '';
+      s.chatCheckedAt = Date.now();
+      app.render();
+      void refreshSocial(app);
+    } catch (error) {
+      s.sending = false;
+      s.chatError = msg(error);
+      app.render();
+    }
+    return true;
+  }
   if (which === 'friends-add') {
     if (!app.ui.account) {
       app.toast('Sign in or create an account to add friends.', 'info');
@@ -582,7 +766,7 @@ export async function profileBoot(app: App): Promise<void> {
   if (!app.ws.profile || app.ui.onboarding || app.ui.authGate) return;
   checkBadges(app);
   if (!app.ui.account) {
-    if (app.ui.modal === 'friends' || app.ui.modal === 'settings') app.render();
+    if (app.ui.route === 'social' || app.ui.modal === 'settings' || app.ui.modal === 'streak') app.render();
     return;
   }
   await afterAccountLoaded(app);
@@ -607,7 +791,7 @@ export function profileOnReconnect(app: App): void {
 /** Runs when the app returns to the foreground: lightweight task reminder catch-up. */
 export function notificationsOnForeground(app: App): void {
   void checkTaskDigest(app);
-  if (app.ui.modal === 'notifications' || app.ui.modal === 'settings') app.render();
+  if (app.ui.modal === 'notifications' || app.ui.modal === 'settings' || app.ui.modal === 'streak' || app.ui.route === 'social') app.render();
   refreshNotifyDots();
 }
 

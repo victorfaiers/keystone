@@ -1,6 +1,6 @@
 import type {
   AccountState, AdminAccount, AdminAiConfig, AdminBackup, AdminOverview, AdminReport, Card, CardType, ChatMsg, FeedbackItem,
-  GeneratedCard, NoteLinks, OnboardingInput, P2PStatus, Priority, Profile, Route, ScienceRoute, ServerUpdateStatus,
+  GeneratedCard, NoteLinks, OnboardingInput, Priority, Profile, Route, ScienceRoute, ServerUpdateStatus,
   TaskKind, TaskListKind, Tier, VaultPlan,
 } from './types';
 import type { MistakeReason, PaperAttempt } from './examStore';
@@ -47,16 +47,8 @@ export interface NoteDraft {
 export interface SyncDraft {
   code: string;
   autoSync: boolean;
-  p2pCode: string;
   /** First connection on this device: replace the local starter copy, or merge both workspaces. */
   joinMode: 'replace' | 'merge';
-}
-
-export interface P2PUi {
-  status: P2PStatus;
-  message: string;
-  peers: number;
-  active: boolean;
 }
 
 export interface AiCardsDraft {
@@ -307,15 +299,7 @@ export interface AnswersUi {
   openId: string | null;
 }
 
-export type SyncTab = 'account' | 'code' | 'offline' | 'p2p';
-
-/** Sync with a code and no account (unowned workspace). */
-export interface GuestSyncUi {
-  code: string;
-  active: boolean;
-  message: string;
-  error: string;
-}
+export type SyncTab = 'sync' | 'offline';
 
 /** Settings -> Account -> Delete account confirmation. */
 export interface DeleteAccountUi {
@@ -398,6 +382,26 @@ export interface FriendsUi {
   report: { id: string; name: string; username: string } | null;
 }
 
+export type SocialTab = 'friends' | 'messages' | 'status' | 'streaks';
+
+/** Social page: tab, open chat and status form. */
+export interface SocialUi {
+  tab: SocialTab;
+  /** Account id of the friend open in the chat, or empty. */
+  chatWith: string;
+  chatDraft: string;
+  chatError: string;
+  loadingChat: boolean;
+  sending: boolean;
+  /** Message shown after the last chat action. */
+  chatNotice: string;
+  statusDraft: string;
+  statusBusy: boolean;
+  statusError: string;
+  /** Last time the open chat was refreshed (ms). */
+  chatCheckedAt: number;
+}
+
 /** AI study coach page: reads real results and suggests what to review next. */
 export interface CoachUi {
   loading: boolean;
@@ -410,7 +414,7 @@ export interface CoachUi {
 
 export type ModalKind =
   | 'settings'
-  | 'friends'
+  | 'streak'
   | 'notifications'
   | 'sync'
   | 'vault'
@@ -436,7 +440,7 @@ export type ModalKind =
 
 export interface UIState {
   route: Route;
-  /** First-screen sign in: shown until the account signs in or the user continues without an account. */
+  /** First-screen log in / create account: shown until the account signs in or the user tries without an account. */
   authGate: boolean;
   onboarding: OnboardingDraft | null;
   modal: ModalKind | null;
@@ -444,12 +448,13 @@ export interface UIState {
   syncTab: SyncTab;
   subjectModalId: string | null;
   syncDraft: SyncDraft;
-  p2p: P2PUi;
+  /** Social page: friends, messages, status and friend streaks. */
+  social: SocialUi;
   cloudStatus: 'offline' | 'syncing' | 'synced' | 'error';
   /** True when the last sync could not reach the server (normal offline use; retries by itself). */
   cloudUnreachable: boolean;
   cloudMessage: string;
-  /** Sign in / create account form inside Account and on the first-screen sign in. */
+  /** Sign in / create account form on the first-screen log in. */
   authMode: 'login' | 'register';
   authError: string;
   aiTest: { loading: boolean; ok: boolean | null; message: string };
@@ -542,13 +547,11 @@ export interface UIState {
   serverAdmin: ServerAdminUi;
   /** Admin panel (owner and admin accounts). */
   admin: AdminUi;
-  /** Sync with a code and no account. */
-  guestSync: GuestSyncUi;
-  /** Delete-account confirmation inside the Account tab. */
+  /** Delete-account confirmation inside the sync panel. */
   deleteAccount: DeleteAccountUi;
   /** Feedback form. */
   feedback: FeedbackDraft;
-  /** Friends modal: request form, messages and loading state. */
+  /** Social page: friend requests, blocks and loading state. */
   friends: FriendsUi;
   importErrorSettings: string;
   noteLinks: NoteLinks | null;

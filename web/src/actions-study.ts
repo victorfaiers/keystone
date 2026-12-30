@@ -2574,7 +2574,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       void signOut(app);
       return true;
     case 'cloud-sync-now':
-      void app.syncCloud(true);
+      void app.syncNow();
       return true;
     default:
       return false;

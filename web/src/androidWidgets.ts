@@ -61,6 +61,8 @@ export interface WidgetSchoolDay {
   lessons: WidgetLessonItem[];
   /** The next school day with lessons, when today has none; null otherwise. */
   next: { date: string; lessons: WidgetLessonItem[] } | null;
+  /** The next 14 days that have lessons (starting tomorrow), for scrolling the school day widget. */
+  upcoming: { date: string; lessons: WidgetLessonItem[] }[];
 }
 
 export interface WidgetSnapshot {
@@ -82,7 +84,8 @@ const DAY_MS = 86400000;
 const NEUTRAL_COLOR = '#64748b';
 const AGENDA_DAYS = 14;
 const AGENDA_LIMIT = 90;
-const WIDGET_TASK_LIMIT = 12;
+// The Tasks widget scrolls, so it can hold more due tasks than fits on one screen.
+const WIDGET_TASK_LIMIT = 40;
 
 function cleanColor(subjectIdValue: string | null | undefined, catalog: App['catalog']): string {
   if (!subjectIdValue) return NEUTRAL_COLOR;
@@ -133,17 +136,16 @@ export function buildWidgetSnapshot(app: App, now = new Date()): WidgetSnapshot 
   const calendar = loadCalendar();
   const enabled = Boolean(calendar && calendar.enabled);
   const todayLessons = enabled ? lessonsFor(app, calendar, today) : [];
-  let nextSchool: WidgetSchoolDay['next'] = null;
-  if (enabled && todayLessons.length === 0) {
+  // Future school days with lessons, so the school day widget can scroll through them.
+  const upcomingSchool: WidgetSchoolDay['upcoming'] = [];
+  if (enabled) {
     for (let i = 1; i <= AGENDA_DAYS; i += 1) {
       const date = addDaysKey(today, i);
       const lessons = lessonsFor(app, calendar, date);
-      if (lessons.length > 0) {
-        nextSchool = { date, lessons };
-        break;
-      }
+      if (lessons.length > 0) upcomingSchool.push({ date, lessons });
     }
   }
+  const nextSchool: WidgetSchoolDay['next'] = upcomingSchool[0] || null;
 
   // Four weeks from the current Monday cover the week strip and the agenda window.
   const store = loadRevisionStore();
@@ -253,6 +255,7 @@ export function buildWidgetSnapshot(app: App, now = new Date()): WidgetSnapshot 
       date: today,
       lessons: todayLessons,
       next: nextSchool,
+      upcoming: upcomingSchool,
     },
     calendar: {
       days,

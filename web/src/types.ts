@@ -20,7 +20,8 @@ export type Route =
   | 'focus'
   | 'timetable'
   | 'videos'
-  | 'answers';
+  | 'answers'
+  | 'social';
 export type RagLevel = 'red' | 'amber' | 'green' | 'untested';
 export type P2PStatus = 'idle' | 'connecting' | 'waiting' | 'peer-found' | 'synced' | 'error' | 'closed';
 
@@ -233,8 +234,31 @@ export interface SocialPerson {
   private_profile?: boolean;
   /** Current study streak in days (hidden on private profiles until you are friends). */
   streak_days?: number;
+  /** Short status line (shown to friends for 24 hours). */
+  status?: string;
+  status_at?: number | null;
+  /** Days in a row when both friends logged focus time. */
+  friend_streak_days?: number;
+  friend_streak_best?: number;
+  friend_streak_today?: boolean;
+  friend_studied_today?: boolean;
+  my_studied_today?: boolean;
+  /** Direct messages with this friend. */
+  unread?: number;
+  last_message?: string;
+  last_message_at?: number;
+  last_message_from_me?: boolean;
+  message_count?: number;
   friendship_id?: string;
   request_id?: string;
+}
+
+/** One direct message in a conversation with a friend. */
+export interface SocialMessage {
+  id: string;
+  from_me: boolean;
+  body: string;
+  at: number;
 }
 
 export interface BlockedPerson {
@@ -257,6 +281,11 @@ export interface SocialPayload {
     streak_days?: number;
     best_streak?: number;
     today_minutes?: number;
+    /** True when this account logged focus time today (server UTC day). */
+    studied_today?: boolean;
+    status?: string;
+    status_at?: number | null;
+    unread_messages?: number;
   };
   friends: SocialPerson[];
   incoming: SocialPerson[];

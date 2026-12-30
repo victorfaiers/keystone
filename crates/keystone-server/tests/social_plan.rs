@@ -377,3 +377,102 @@ async fn admin_alerts_are_only_for_admins() {
     let (status, _) = call(&app, get("/api/admin/notifications", Some(&student_token))).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+fn unix_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+}
+
+#[tokio::test]
+async fn statuses_messages_and_friend_streaks_work_for_friends_only() {
+    let (base, _calls) = mock_ai().await;
+    let dir = TempDir::new().unwrap();
+    let app = build_router(state_in(&dir, AiConfig::new(&base, "key", "mock-model", 5)));
+    let alice = register(&app, "Alice", "alice-social@example.com").await;
+    let bob = register(&app, "Bob", "bob-social@example.com").await;
+    let carol = register(&app, "Carol", "carol-social@example.com").await;
+    let a = alice["token"].as_str().unwrap().to_string();
+    let b = bob["token"].as_str().unwrap().to_string();
+    let c = carol["token"].as_str().unwrap().to_string();
+    let alice_code = alice["profile"]["friend_code"].as_str().unwrap().to_string();
+    let bob_id = bob["user"]["id"].as_str().unwrap().to_string();
+    let alice_id = alice["user"]["id"].as_str().unwrap().to_string();
+
+    // Statuses: saved for the account, trimmed, and empty for a stranger's own feed.
+    let (status, body) = call(&app, post("/api/social/status", Some(&a), json!({ "text": "  Revising biology  " }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["me"]["status"], "Revising biology");
+    let (_, stranger) = call(&app, get("/api/social", Some(&c))).await;
+    assert_eq!(stranger["me"]["status"], "");
+
+    // Become friends (Bob asks, Alice accepts).
+    let (status, _) = call(&app, post("/api/social/request", Some(&b), json!({ "query": alice_code }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, alice_state) = call(&app, get("/api/social", Some(&a))).await;
+    let request_id = alice_state["incoming"][0]["request_id"].as_str().unwrap().to_string();
+    let (status, _) = call(&app, post("/api/social/respond", Some(&a), json!({ "id": request_id, "accept": true }))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Friends see the status and can message each other. Strangers cannot.
+    let (_, bob_state) = call(&app, get("/api/social", Some(&b))).await;
+    assert_eq!(bob_state["friends"][0]["status"], "Revising biology");
+    let (status, err) = call(&app, get(&format!("/api/social/messages?with={alice_id}"), Some(&c))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
+    assert_eq!(err["error"], "not_friends");
+    let (status, err) = call(&app, post("/api/social/messages/send", Some(&c), json!({ "to": alice_id, "body": "Hi" }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
+
+    let (status, sent) = call(&app, post("/api/social/messages/send", Some(&a), json!({ "to": bob_id, "body": "Ready for the test?" }))).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(sent["message"]["body"], "Ready for the test?");
+    assert_eq!(sent["message"]["from_me"], true);
+    let (_, bob_state) = call(&app, get("/api/social", Some(&b))).await;
+    let row = &bob_state["friends"][0];
+    assert_eq!(row["unread"], 1);
+    assert_eq!(row["last_message"], "Ready for the test?");
+    assert_eq!(row["last_message_from_me"], false);
+    assert_eq!(bob_state["me"]["unread_messages"], 1);
+    // Opening the conversation marks their messages as read.
+    let (status, convo) = call(&app, get(&format!("/api/social/messages?with={alice_id}"), Some(&b))).await;
+    assert_eq!(status, StatusCode::OK, "{convo}");
+    assert_eq!(convo["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(convo["messages"][0]["from_me"], false);
+    let (_, bob_state) = call(&app, get("/api/social", Some(&b))).await;
+    assert_eq!(bob_state["friends"][0]["unread"], 0);
+    let (status, reply) = call(&app, post("/api/social/messages/send", Some(&b), json!({ "to": alice_id, "body": "Yes!" }))).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let (_, convo) = call(&app, get(&format!("/api/social/messages?with={bob_id}"), Some(&a))).await;
+    assert_eq!(convo["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(convo["messages"][1]["from_me"], false);
+    // Empty messages are rejected.
+    let (status, err) = call(&app, post("/api/social/messages/send", Some(&a), json!({ "to": bob_id, "body": "   " }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+
+    // Friend streak: three shared study days in a row (today and the two days before).
+    let now = unix_ms();
+    let day = 86_400_000i64;
+    let mut alice_sessions = Vec::new();
+    let mut bob_sessions = Vec::new();
+    for i in 0..3 {
+        let at = now - 5_000 - i * day;
+        alice_sessions.push(json!({ "id": format!("focus:a{i}:maths"), "at": at, "minutes": 20, "subject_id": "mathematics", "label": "Focus" }));
+        bob_sessions.push(json!({ "id": format!("focus:b{i}:maths"), "at": at, "minutes": 25, "subject_id": "mathematics", "label": "Focus" }));
+    }
+    let (status, _) = call(&app, post("/api/study/sync", Some(&a), json!({ "sessions": alice_sessions }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, post("/api/study/sync", Some(&b), json!({ "sessions": bob_sessions }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, bob_state) = call(&app, get("/api/social", Some(&b))).await;
+    let row = &bob_state["friends"][0];
+    assert_eq!(row["friend_streak_days"], 3);
+    assert_eq!(row["friend_streak_best"], 3);
+    assert_eq!(row["friend_streak_today"], true);
+    assert_eq!(row["my_studied_today"], true);
+    assert_eq!(bob_state["me"]["studied_today"], true);
+
+    // Clearing the status removes it for friends.
+    let (status, cleared) = call(&app, post("/api/social/status", Some(&a), json!({ "text": "" }))).await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["me"]["status"], "");
+    let (_, bob_state) = call(&app, get("/api/social", Some(&b))).await;
+    assert_eq!(bob_state["friends"][0]["status"], "");
+}

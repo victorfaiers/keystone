@@ -25,6 +25,7 @@ function items(app: App): PaletteItem[] {
     { route: 'notes', title: 'Vault', sub: 'Markdown notes and Obsidian sync', icon: 'notebook-pen' },
     { route: 'tutor', title: 'AI Tutor', sub: 'Ask a question from your organisers', icon: 'sparkles' },
     { route: 'coach', title: 'Study coach', sub: 'What to revise next from your real results', icon: 'compass' },
+    { route: 'social', title: 'Social', sub: 'Friends, messages, statuses and friend streaks', icon: 'users' },
     { route: 'rag', title: 'RAG tracker', sub: 'All subjects', icon: 'chart-column' },
     { route: 'knowledge', title: 'Knowledge organisers', sub: 'Full-page revision sheets, edit, flashcards and Obsidian notes', icon: 'book-open' },
     { route: 'recall', title: 'Flashcards', sub: 'All decks and cards', icon: 'layers' },
@@ -38,7 +39,8 @@ function items(app: App): PaletteItem[] {
     { action: 'new-card', title: 'New flashcard', sub: 'Add a basic or cloze card', icon: 'plus' },
     { action: 'open-task-modal', title: 'New task', sub: 'Add a task, homework or study job', icon: 'list-checks' },
     { action: 'open-ai-cards', title: 'Generate flashcards with AI', sub: 'Turn a topic or notes into cards', icon: 'sparkles' },
-    { action: 'open-sync', title: 'Account', sub: 'Sign in, create an account, backup and offline transfer', icon: 'user-round' },
+    { action: 'open-streak', title: 'Study streak', sub: 'See your streak details and 28-day focus activity', icon: 'flame' },
+    { action: 'open-sync', title: 'Sync & account', sub: 'Sync now, offline sync, backup, log in and account', icon: 'user-round' },
     { action: 'open-vault', title: 'Obsidian vault', sub: 'Connect, import or export Markdown', icon: 'folder-sync' },
     { action: 'open-settings', title: 'Settings', sub: 'Profile, AI, timetable, data and updates', icon: 'settings' },
   ];

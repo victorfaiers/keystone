@@ -3,7 +3,7 @@ import { examSprint, subjectIds, subjectInfo, subjectStats, taskBuckets } from '
 import { findTaskSubtopic, subjectRagCounts } from '../taskLinks';
 import { studyStats } from '../studyStats';
 import { dateKey, dueLabel, esc, examCountdown, greeting, icon, plural, tint, todayKey } from '../ui';
-import { formatFocusMinutes } from './friends';
+import { formatFocusMinutes } from './social';
 
 function subjectMeta(profile: { maths_tier: string; science_tier: string; science_route: string }, subject: { id: string; qualification: string }): string {
   if (subject.id === 'mathematics') return `Maths · ${profile.maths_tier === 'higher' ? 'Higher' : 'Foundation'}`;
