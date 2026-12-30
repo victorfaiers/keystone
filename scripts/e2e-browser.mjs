@@ -343,7 +343,7 @@ async function main() {
       text: document.querySelector('.ob-review')?.textContent.replace(/\s+/g, ' ').trim() || '',
       edits: document.querySelectorAll('.ob-review [data-action="ob-goto"]').length,
     }));
-    check('the final review step sums up every choice', review.rows === 5 && review.edits === 5 && /Further Mathematics/.test(review.text) && /timetable/i.test(review.text) && /AI key/i.test(review.text), `${review.rows} rows`);
+    check('the final review step sums up every choice', review.rows === 5 && review.edits === 5 && /Further Maths/.test(review.text) && /timetable/i.test(review.text) && /AI key/i.test(review.text), `${review.rows} rows`);
     await page.click('.ob-actions button[type="submit"]');
     await page.waitForSelector('.home-view', { timeout: 20000 });
     const finished = await page.evaluate(() => {
@@ -950,7 +950,7 @@ async function main() {
     });
     check('Timetable settings has no duplicate help or setup-card setting and imports in a popup', !ttPanel.duplicateHelp && !ttPanel.setupSetting && ttPanel.importBtn && !ttPanel.hiddenInput, JSON.stringify(ttPanel));
     await page.click('[data-action="open-timetable-import"]');
-    await page.waitForSelector('.modal #settings-timetable-input');
+    await page.waitForSelector('.modal #settings-timetable-input', { state: 'attached' });
     const importModal = await page.evaluate(() => (document.querySelector('.modal')?.textContent.replace(/\s+/g, ' ').trim() || '').slice(0, 400));
     check('timetable import popup explains the file in one short note', /Import your school timetable/i.test(importModal) && /Choose .ics file/i.test(importModal), importModal.slice(0, 70));
     await page.setInputFiles('#settings-timetable-input', { name: 'school-calendar.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics, 'utf8') });
