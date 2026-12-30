@@ -203,8 +203,13 @@ function subjectTab(app: App, subjectId: string, tab: string): void {
   if (!sp.id) return;
   sp.tab = next;
   if (next === 'papers') {
-    app.ui.papers.subjectId = paperWorkspaceId(sp.id);
+    const paperSubjectId = paperWorkspaceId(sp.id);
+    app.ui.papers.subjectId = paperSubjectId;
     app.ui.papers.attempt = null;
+    // Start the subject's exam practice on the student's own tier, not the tier left from another subject.
+    const profile = app.ws.profile;
+    const tiered = ['mathematics', 'combined-science', 'biology', 'chemistry', 'physics'].includes(paperSubjectId);
+    app.ui.papers.tier = tiered && profile ? (paperSubjectId === 'mathematics' ? profile.maths_tier : profile.science_tier) : 'all';
   }
   if (next === 'flashcards') app.ui.recallSubject = sp.id;
   if (next === 'notes') {
