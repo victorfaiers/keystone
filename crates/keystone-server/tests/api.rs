@@ -571,7 +571,7 @@ async fn private_profile_blocks_reports_and_request_limits_protect_students() {
     // Alice blocks Bob: the friendship is removed for both, and neither can send requests.
     let (status, blocked) = send(&app, post_auth("/api/social/block", json!({ "id": bob_id }), &alice)).await;
     assert_eq!(status, StatusCode::OK, "{blocked}");
-    assert_eq!(social_state(&app, &alice).await["blocked"][0]["username"], "Bob");
+    assert_eq!(social_state(&app, &alice).await["blocked"][0]["username"], "bob");
     assert_eq!(social_state(&app, &bob).await["friends"].as_array().unwrap().len(), 0);
     let (status, denied) = send(&app, post_auth("/api/social/request", json!({ "query": alice_code }), &bob)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
