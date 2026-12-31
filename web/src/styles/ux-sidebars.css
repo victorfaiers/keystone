@@ -47,113 +47,72 @@
 
 /* ----------------------------- Vault panels ----------------------------- */
 
-.vault-panel-toggles {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px;
+/* Arrow button inside each Vault sidebar. It turns around when the sidebar is tucked away. */
+.vault-collapse-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   border: 1px solid var(--line);
-  border-radius: 11px;
+  border-radius: 9px;
   background: var(--card);
-}
-.vault-panel-toggles .vault-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink-soft);
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 650;
-  cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease, opacity 0.12s ease;
-}
-.vault-panel-toggles .vault-toggle-btn:hover { background: var(--card-2); color: var(--ink); }
-.vault-panel-toggles .vault-toggle-btn[aria-expanded="true"] {
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-}
-.vault-panel-toggles .vault-toggle-btn[aria-expanded="false"] {
-  opacity: 0.62;
-}
-html[data-theme='dark'] .vault-panel-toggles .vault-toggle-btn[aria-expanded="true"],
-html[data-theme='contrast'] .vault-panel-toggles .vault-toggle-btn[aria-expanded="true"] {
-  color: var(--accent);
-}
-.vault-panel-toggles .vault-toggle-btn .lucide { width: 15px; height: 15px; flex: none; }
-.vault-panel-toggles .vault-toggle-btn:focus-visible,
-.vault-restore-bar button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.vault-restore-bar {
-  display: none;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  grid-column: 1 / -1;
-  padding: 6px 8px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 12px;
-  background: var(--card-2);
-}
-.vault-restore-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 4px;
-  font-size: 11.5px;
-  font-weight: 700;
   color: var(--muted);
-}
-.vault-restore-label .lucide { width: 14px; height: 14px; }
-.vault-restore-bar button {
-  display: none;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--card);
-  color: var(--ink-soft);
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 650;
   cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
-.vault-restore-bar button:hover { border-color: var(--line-strong); color: var(--ink); }
-.vault-restore-bar button .lucide { width: 14px; height: 14px; }
+.vault-collapse-btn:hover { background: var(--card-2); border-color: var(--line-strong); color: var(--ink); }
+.vault-collapse-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vault-collapse-btn .lucide { width: 16px; height: 16px; transition: transform 0.15s ease; }
+.vault-collapse-btn.is-collapsed .lucide { transform: rotate(180deg); }
 
-/* Desktop: Subjects rail (216px) + note list (268px) + editor. */
-.vault-layout.is-subjects-collapsed .vault-rail { display: none; }
-.vault-layout.is-list-collapsed .vault-list-col { display: none; }
+.vault-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 28px;
+}
+.vault-rail-head .vault-rail-label { flex: 1; min-width: 0; }
 
-.vault-layout.is-subjects-collapsed:not(.is-embedded) { grid-template-columns: 268px minmax(0, 1fr); }
-.vault-layout.is-list-collapsed:not(.is-embedded) { grid-template-columns: 216px minmax(0, 1fr); }
-.vault-layout.is-subjects-collapsed.is-list-collapsed:not(.is-embedded),
-.vault-layout.is-embedded.is-list-collapsed { grid-template-columns: minmax(0, 1fr); }
+/* Subjects sidebar collapsed: only the subject icons and the arrow stay. */
+.vault-layout.is-subjects-collapsed .vault-rail { padding: 8px 6px; overflow-x: hidden; }
+.vault-layout.is-subjects-collapsed .vault-rail-head { flex-direction: column; justify-content: center; gap: 6px; }
+.vault-layout.is-subjects-collapsed .vault-rail-label { display: none; }
+.vault-layout.is-subjects-collapsed .vault-subject { justify-content: center; padding: 8px 0; gap: 0; }
+.vault-layout.is-subjects-collapsed .vault-subject-name,
+.vault-layout.is-subjects-collapsed .vault-subject small { display: none; }
+.vault-layout.is-subjects-collapsed .vault-subject .lucide { width: 17px; height: 17px; }
 
-.vault-layout.is-subjects-collapsed .vault-restore-bar,
-.vault-layout.is-list-collapsed .vault-restore-bar { display: flex; }
-.vault-layout.is-subjects-collapsed .vault-restore-bar [data-restore-for="subjects"],
-.vault-layout.is-list-collapsed .vault-restore-bar [data-restore-for="list"] { display: inline-flex; }
+/* Notes list collapsed: only the arrow and the new-note button stay. */
+.vault-layout.is-list-collapsed .vault-list-col { padding: 8px 6px; gap: 6px; }
+.vault-layout.is-list-collapsed .note-list-tools { flex-direction: column; align-items: center; gap: 6px; }
+.vault-layout.is-list-collapsed .note-list-tools .search-field,
+.vault-layout.is-list-collapsed .tag-filter-bar,
+.vault-layout.is-list-collapsed .note-count,
+.vault-layout.is-list-collapsed .note-list { display: none; }
+.vault-layout.is-list-collapsed .note-list-tools > .icon-btn { width: 32px; height: 32px; padding: 0; justify-content: center; }
 
-/* Medium widths: the Subjects rail becomes a horizontal strip above the list. */
+/* Desktop: Subjects rail (216px) + note list (268px) + editor. Collapsed columns become icon strips. */
+.vault-layout.is-subjects-collapsed:not(.is-embedded) { grid-template-columns: 56px 268px minmax(0, 1fr); }
+.vault-layout.is-list-collapsed:not(.is-embedded) { grid-template-columns: 216px 56px minmax(0, 1fr); }
+.vault-layout.is-subjects-collapsed.is-list-collapsed:not(.is-embedded) { grid-template-columns: 56px 56px minmax(0, 1fr); }
+
+/* Medium widths: the Subjects rail sits above the list as a row. */
 @media (max-width: 1200px) and (min-width: 901px) {
   .vault-layout.is-subjects-collapsed:not(.is-embedded) { grid-template-columns: 232px minmax(0, 1fr); }
-  .vault-layout.is-subjects-collapsed .vault-rail { display: none; }
-  .vault-layout.is-list-collapsed:not(.is-embedded) { grid-template-columns: minmax(0, 1fr); }
-  .vault-layout:not(.is-embedded).is-list-collapsed .vault-rail { grid-column: 1 / -1; }
-  .vault-layout.is-subjects-collapsed.is-list-collapsed:not(.is-embedded) { grid-template-columns: minmax(0, 1fr); }
+  .vault-layout.is-list-collapsed:not(.is-embedded),
+  .vault-layout.is-subjects-collapsed.is-list-collapsed:not(.is-embedded) { grid-template-columns: 56px minmax(0, 1fr); }
+  .vault-layout:not(.is-embedded).is-subjects-collapsed .vault-rail {
+    grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 4px;
+    padding: 6px 8px; overflow-x: auto;
+  }
+  .vault-layout:not(.is-embedded).is-subjects-collapsed .vault-rail-head { flex-direction: row; }
+  .vault-layout:not(.is-embedded).is-subjects-collapsed .vault-subject { flex: none; padding: 7px 8px; }
 }
 
-/* Small screens: single column; a collapsed panel simply hides until restored. */
+/* Small screens: single column. A collapsed sidebar stays as a compact icon strip with its arrow. */
 @media (max-width: 900px) {
   .vault-layout:not(.is-embedded),
   .vault-layout.is-embedded,
@@ -162,18 +121,19 @@ html[data-theme='contrast'] .vault-panel-toggles .vault-toggle-btn[aria-expanded
   .vault-layout.is-subjects-collapsed.is-list-collapsed:not(.is-embedded) {
     grid-template-columns: minmax(0, 1fr);
   }
-  .vault-layout.is-subjects-collapsed .vault-rail { display: none; }
-  .vault-layout.is-list-collapsed .vault-list-col { display: none; }
-  .vault-panel-toggles .vault-toggle-btn { padding: 0 9px; }
-}
-
-@media (max-width: 520px) {
-  .vault-panel-toggles .vault-toggle-btn span { display: none; }
-  .vault-panel-toggles .vault-toggle-btn { width: 32px; padding: 0; justify-content: center; }
+  .vault-layout.is-subjects-collapsed .vault-rail {
+    flex-direction: row; align-items: center; gap: 4px;
+    padding: 6px 8px; overflow-x: auto; max-height: none;
+  }
+  .vault-layout.is-subjects-collapsed .vault-rail-head { flex-direction: row; }
+  .vault-layout.is-subjects-collapsed .vault-subject { flex: none; padding: 8px; }
+  .vault-layout.is-list-collapsed .vault-list-col { justify-self: start; padding: 8px 10px; max-height: none; }
+  .vault-layout.is-list-collapsed .note-list-tools { flex-direction: row; justify-content: flex-start; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .sidebar-toggle-btn,
   .sidebar-toggle-btn .sidebar-toggle-arrow,
-  .vault-panel-toggles .vault-toggle-btn { transition: none; }
+  .vault-collapse-btn,
+  .vault-collapse-btn .lucide { transition: none; }
 }

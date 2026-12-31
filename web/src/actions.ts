@@ -17,6 +17,7 @@ import { handleAvatarFile, handleProfileAction, handleProfileChange, handleProfi
 import { handleAccountAction, handleAccountChange, handleAccountForm, loadAccountSettingsTab, resetAccountPanels } from './actions-account';
 import { handleCoachAction } from './coach';
 import { saveLocalProfile } from './profileStore';
+import { collapseVaultList } from './sidebar';
 import { notifyUpdateAvailable } from './notifications';
 import { composeNoteFolder, parseNoteFolder, subjectLabelForId, treeForFolder } from './noteTopics';
 import { mountIcons } from './icons';
@@ -1958,6 +1959,8 @@ function selectNote(app: App, id: string): void {
   clearLiveCache();
   app.ui.notes.editingBlock = null;
   if (app.ui.notes.draft?.id !== note.id) app.loadNoteDraft(note);
+  // Opening a note in the Vault tucks the note list away so the writing space is wide.
+  if (app.ui.route === 'notes') collapseVaultList();
   app.render();
 }
 

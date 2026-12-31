@@ -3553,6 +3553,8 @@ pub async fn admin_overview(State(state): State<AppState>, headers: HeaderMap) -
     let (active, deleted, workspaces) = state.db.counts().unwrap_or((0, 0, 0));
     let backups = list_backup_files(&state.data_dir);
     let ai_ok = cfg.configured();
+    let email_cfg = email::load_config(&state.db);
+    let email_ok = email_cfg.ready();
     let db_ok = backup::db_path(&state.data_dir).is_file();
     let web_ok = state.web_dir.join("index.html").is_file();
     let repo_configured = repo.get("configured").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -3598,6 +3600,18 @@ pub async fn admin_overview(State(state): State<AppState>, headers: HeaderMap) -
                 format!("{} · {}", cfg.provider_label(), cfg.model)
             } else {
                 "Not set up yet. Add a provider in the AI config tab.".to_string()
+            },
+        },
+        {
+            "id": "email",
+            "name": "Email service",
+            "status": if email_ok { "ok" } else { "off" },
+            "detail": if email_ok {
+                format!("{} · sending as {}", email_cfg.provider_label(), email_cfg.from_email)
+            } else if !email_cfg.api_key.trim().is_empty() || !email_cfg.from_email.is_empty() {
+                "Email is not finished yet. Open the Email tab and press Set up Resend.".to_string()
+            } else {
+                "Not set up yet. Open the Email tab and press Set up Resend.".to_string()
             },
         },
         {
@@ -4060,6 +4074,7 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/whats-new", get(email_api::whats_new))
         .route("/api/admin/email", get(email_api::admin_email_get).post(email_api::admin_email_set))
         .route("/api/admin/email/test", post(email_api::admin_email_test))
+        .route("/api/admin/email/setup", post(email_api::admin_email_setup))
         .route("/api/admin/email/send-update", post(email_api::admin_email_send_update))
         .route("/api/account/sync-settings", post(account_sync_settings))
         .route("/api/account/restore", post(account_restore))

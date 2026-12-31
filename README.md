@@ -311,14 +311,21 @@ Notes:
 
 ### Email, password reset and two-factor sign-in
 
-Email is optional and set up once by the admin: **Admin panel → Email**, choose Resend or
-Brevo, paste the API key, enter the sender address and the app address, then press
-**Save**. All four fields are needed before emails turn on (links in emails use the app
-address, and a localhost address is refused). The same
+Email is optional and set up once by the admin: **Admin panel → Email**. For Resend, paste
+a full-access API key from resend.com/api-keys, enter the sender address and the app
+address, then press **Set up Resend**. The server runs `scripts/setup-resend.sh` (which
+downloads the official Resend CLI into `.toolchain/resend` on Linux/macOS when Node.js is
+available), checks the key with the Resend API, adds the sender domain when it is missing,
+lists the DNS records to add, verifies the domain and sends a test email to the admin.
+Press **Set up Resend** again after adding the DNS records to finish verification. Brevo
+still uses the form fields and **Save**. All four fields are needed before emails turn on
+(links in emails use the app address, and a localhost address is refused). The same
 values can be given as environment variables (`KEYSTONE_EMAIL_PROVIDER`,
 `KEYSTONE_EMAIL_API_KEY`, `KEYSTONE_EMAIL_FROM`, `KEYSTONE_EMAIL_FROM_NAME`,
 `KEYSTONE_PUBLIC_URL`) when nothing is saved in the admin panel. Add SPF and DKIM records
-for your sending domain at your email provider so messages reach the inbox.
+for your sending domain at your email provider so messages reach the inbox. The server
+health list in **Admin panel → Overview & health** shows whether the email service is
+ready.
 
 - **Student email choices** live in **Settings → Emails** and in the push & email table in
   **Settings → Notifications**. New features, revision reminders, friends & messages,

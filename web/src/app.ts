@@ -140,7 +140,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.48';
+  version = '0.1.49';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -636,6 +636,7 @@ export class App {
         email: null,
         emailDraft: null,
         emailBusy: false,
+        emailSetup: null,
       },
       deleteAccount: { open: false, error: '', busy: false },
       feedback: { kind: 'idea', message: '', busy: false, error: '', sent: false },

@@ -1,7 +1,7 @@
 // Actions for Settings -> Emails, Settings -> Security, "What's new" and the admin email tab.
 import type { App } from './app';
 import { adminRequest, fetchEmailPrefs, fetchSecurity, fetchWhatsNew, revokeTrustedDevice, saveEmailPrefs, setAccountTwoFactor, changeAccountPassword } from './core';
-import type { AdminEmailState, EmailPrefs, EmailPrefsState, SecurityState } from './types';
+import type { AdminEmailSetupResult, AdminEmailState, EmailPrefs, EmailPrefsState, SecurityState } from './types';
 
 function msg(error: unknown): string {
   return error instanceof Error ? error.message : String(error ?? 'Something went wrong.');
@@ -143,6 +143,44 @@ export async function handleAccountAction(app: App, action: string, target: HTML
       }
       return true;
     }
+    case 'admin-email-setup': {
+      const ui = app.ui.admin;
+      if (ui.emailBusy) return true;
+      const form = target.closest('form') as HTMLFormElement | null;
+      const body: Record<string, unknown> = { provider: 'resend' };
+      const key = (form ? fieldValue(form, 'api_key') : ui.emailDraft?.api_key || '').trim();
+      if (key) body.api_key = key;
+      const fromName = form ? fieldValue(form, 'from_name') : ui.emailDraft?.from_name || '';
+      const fromEmail = form ? fieldValue(form, 'from_email') : ui.emailDraft?.from_email || '';
+      const publicUrl = form ? fieldValue(form, 'public_url') : ui.emailDraft?.public_url || '';
+      body.from_name = fromName;
+      body.from_email = fromEmail;
+      body.public_url = publicUrl;
+      // Keep the typed values on screen if the setup stops with a message.
+      ui.emailDraft = { provider: 'resend', api_key: key, from_email: fromEmail, from_name: fromName || 'Keystone', public_url: publicUrl };
+      ui.emailBusy = true;
+      ui.emailSetup = null;
+      ui.error = '';
+      ui.message = 'Setting up Resend: checking the API key, adding the domain and downloading the Resend tool on Linux…';
+      ui.ok = null;
+      app.render();
+      try {
+        const res = await adminRequest<AdminEmailSetupResult>('/api/admin/email/setup', body);
+        if (ui.email && res.config) ui.email.config = res.config;
+        ui.emailSetup = res;
+        ui.emailDraft = null;
+        await loadAdminEmail(app);
+        ui.message = res.message || 'Resend is set up.';
+        ui.ok = res.verified && !res.test_error;
+      } catch (error) {
+        ui.error = msg(error);
+        ui.message = '';
+        ui.ok = false;
+      }
+      ui.emailBusy = false;
+      if (app.ui.modal === 'admin') app.render();
+      return true;
+    }
     case 'admin-email-clear-key': {
       const ui = app.ui.admin;
       if (ui.emailBusy) return true;
@@ -153,6 +191,7 @@ export async function handleAccountAction(app: App, action: string, target: HTML
       try {
         await adminRequest('/api/admin/email', { clear_key: true });
         ui.emailDraft = null;
+        ui.emailSetup = null;
         await loadAdminEmail(app);
         ui.message = 'Saved API key removed.';
         ui.ok = true;
@@ -333,6 +372,7 @@ export async function handleAccountForm(app: App, form: HTMLFormElement): Promis
       const res = await adminRequest<{ config?: AdminEmailState['config'] }>('/api/admin/email', body);
       if (ui.email && res.config) ui.email.config = res.config;
       ui.emailDraft = null;
+      ui.emailSetup = null;
       await loadAdminEmail(app);
       ui.message = 'Email settings saved.';
       ui.ok = true;

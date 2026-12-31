@@ -489,6 +489,31 @@ export interface AdminEmailState {
   github_configured: boolean;
 }
 
+/** One DNS record that Resend needs for the sender domain. */
+export interface AdminEmailSetupRecord {
+  record: string;
+  type: string;
+  host: string;
+  value: string;
+  priority: number | null;
+  status: string;
+}
+
+/** Reply from /api/admin/email/setup (one-click Resend setup). */
+export interface AdminEmailSetupResult {
+  ok: boolean;
+  message: string;
+  config?: AdminEmailConfig;
+  verified: boolean;
+  domain_name: string;
+  domain_status: string;
+  records: AdminEmailSetupRecord[];
+  cli?: { ok: boolean; platform: string; cli_installed: boolean; cli_path: string; cli_version: string; message: string };
+  test_sent: boolean;
+  test_to: string;
+  test_error: string;
+}
+
 // ----------------------------- admin panel + feedback -----------------------------
 
 export interface AdminAccount {

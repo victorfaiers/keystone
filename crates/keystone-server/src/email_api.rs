@@ -922,6 +922,307 @@ pub async fn admin_email_set(State(state): State<AppState>, headers: HeaderMap, 
     Json(json!({ "ok": true, "config": email::public_config(&cfg), "message": "Email settings saved." })).into_response()
 }
 
+// ----------------------------- one-click Resend setup -----------------------------
+
+/// The domain part of a sender email (`hello@mail.example.com` -> `mail.example.com`).
+fn sender_domain(from_email: &str) -> String {
+    from_email.trim().to_lowercase().split_once('@').map(|(_, d)| d.trim().to_string()).unwrap_or_default()
+}
+
+/// True when a domain registered in Resend covers the sender domain (the same domain or a parent).
+fn domain_covers(registered: &str, sender: &str) -> bool {
+    let r = registered.trim().to_lowercase();
+    !r.is_empty() && (sender == r || sender.ends_with(&format!(".{r}")))
+}
+
+/// Run `scripts/setup-resend.sh` to download the Resend CLI on Linux (best effort).
+fn install_resend_cli(app_dir: &std::path::Path) -> Value {
+    #[cfg(windows)]
+    {
+        let _ = app_dir;
+        json!({ "ok": true, "platform": "windows", "cli_installed": false, "cli_path": "", "cli_version": "", "message": "The Resend CLI download is for Linux; Windows uses the Resend web API directly." })
+    }
+    #[cfg(not(windows))]
+    {
+        let script = app_dir.join("scripts").join("setup-resend.sh");
+        if !script.is_file() {
+            return json!({ "ok": false, "platform": "other", "cli_installed": false, "cli_path": "", "cli_version": "", "message": "The Resend setup script was not found in the server folder." });
+        }
+        let mut cmd = std::process::Command::new("bash");
+        cmd.arg(&script).current_dir(app_dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        match cmd.output() {
+            Ok(out) => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let line = text.lines().rev().find(|l| l.trim_start().starts_with('{')).map(str::trim).unwrap_or("");
+                serde_json::from_str::<Value>(line).unwrap_or_else(|_| {
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    json!({ "ok": false, "platform": "linux", "cli_installed": false, "cli_path": "", "cli_version": "", "message": format!("The Resend CLI setup script failed: {}", err.lines().last().unwrap_or("unknown error")) })
+                })
+            }
+            Err(e) => json!({ "ok": false, "platform": "linux", "cli_installed": false, "cli_path": "", "cli_version": "", "message": format!("Could not run the Resend setup script: {e}") }),
+        }
+    }
+}
+
+fn resend_http_error(status: reqwest::StatusCode, detail: &str) -> (StatusCode, &'static str, String) {
+    let lower = detail.to_lowercase();
+    match status.as_u16() {
+        401 => (StatusCode::BAD_REQUEST, "bad_key", "Resend did not accept that API key. Check the key and try again.".to_string()),
+        403 => (
+            StatusCode::BAD_REQUEST,
+            "key_restricted",
+            if lower.contains("restrict") {
+                "That API key can only send email. Create a full-access key at resend.com/api-keys so Keystone can add and verify your domain.".to_string()
+            } else if detail.is_empty() {
+                "Resend refused that request. Create a full-access key at resend.com/api-keys and try again.".to_string()
+            } else {
+                format!("Resend refused that request: {detail}")
+            },
+        ),
+        429 => (StatusCode::TOO_MANY_REQUESTS, "rate_limited", "Resend is busy right now. Wait a minute and press Set up Resend again.".to_string()),
+        _ => {
+            let message = if detail.is_empty() {
+                format!("Resend returned HTTP {}.", status.as_u16())
+            } else {
+                format!("Resend returned HTTP {}: {detail}", status.as_u16())
+            };
+            (if status.is_client_error() { StatusCode::BAD_REQUEST } else { StatusCode::BAD_GATEWAY }, "resend_error", message)
+        }
+    }
+}
+
+async fn resend_request(client: &reqwest::Client, method: reqwest::Method, url: &str, auth: &str, body: Option<Value>) -> Result<Value, (StatusCode, &'static str, String)> {
+    let mut request = client
+        .request(method, url)
+        .header("authorization", auth)
+        .header("accept", "application/json")
+        .timeout(Duration::from_secs(15));
+    if let Some(body) = body {
+        request = request.header("content-type", "application/json").json(&body);
+    }
+    let response = request.send().await.map_err(|e| {
+        let why = if e.is_timeout() {
+            "the request timed out".to_string()
+        } else if e.is_connect() {
+            "the connection failed".to_string()
+        } else {
+            e.to_string()
+        };
+        (StatusCode::BAD_GATEWAY, "resend_unreachable", format!("Could not reach Resend: {why}."))
+    })?;
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    if status.is_success() {
+        return Ok(serde_json::from_str(&text).unwrap_or_else(|_| json!({})));
+    }
+    Err(resend_http_error(status, &email::provider_error(&text)))
+}
+
+/// DNS records from a Resend domain object, with full host names ready for a DNS provider.
+fn domain_records(domain: &Value, domain_name: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let Some(records) = domain.get("records").and_then(|r| r.as_array()) else { return out };
+    let lower_domain = domain_name.to_lowercase();
+    for record in records {
+        let raw_name = record.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let lower_name = raw_name.to_lowercase();
+        let host = if raw_name.is_empty() || raw_name == "@" {
+            domain_name.to_string()
+        } else if lower_name == lower_domain || lower_name.ends_with(&format!(".{lower_domain}")) {
+            raw_name.to_string()
+        } else {
+            format!("{raw_name}.{domain_name}")
+        };
+        out.push(json!({
+            "record": record.get("record").and_then(|v| v.as_str()).unwrap_or(""),
+            "type": record.get("type").and_then(|v| v.as_str()).unwrap_or(""),
+            "host": host,
+            "value": record.get("value").and_then(|v| v.as_str()).unwrap_or(""),
+            "priority": record.get("priority").and_then(|v| v.as_i64()),
+            "status": record.get("status").and_then(|v| v.as_str()).unwrap_or(""),
+        }));
+    }
+    out
+}
+
+/// Check the API key, find or add the sender domain, ask Resend to verify it and return the DNS records.
+async fn setup_resend_domain(http: &reqwest::Client, cfg: &email::EmailConfig) -> Result<Value, (StatusCode, &'static str, String)> {
+    let auth = format!("Bearer {}", cfg.api_key.trim());
+    let wanted_domain = sender_domain(&cfg.from_email);
+    if wanted_domain.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "invalid_email", "Enter a valid sender email address.".to_string()));
+    }
+    let list = resend_request(http, reqwest::Method::GET, "https://api.resend.com/domains", &auth, None).await?;
+    let empty = Vec::new();
+    let domains = list.get("data").and_then(|d| d.as_array()).unwrap_or(&empty);
+    let matched = domains
+        .iter()
+        .filter(|d| d.get("name").and_then(|n| n.as_str()).map(|name| domain_covers(name, &wanted_domain)).unwrap_or(false))
+        .max_by_key(|d| d.get("name").and_then(|n| n.as_str()).unwrap_or("").len());
+    let domain = if let Some(found) = matched {
+        let id = found.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() {
+            found.clone()
+        } else {
+            match resend_request(http, reqwest::Method::GET, &format!("https://api.resend.com/domains/{id}"), &auth, None).await {
+                Ok(fresh) => fresh,
+                Err(_) => found.clone(),
+            }
+        }
+    } else {
+        // The sender domain is not in Resend yet: add it so Resend gives us its DNS records.
+        resend_request(http, reqwest::Method::POST, "https://api.resend.com/domains", &auth, Some(json!({ "name": wanted_domain }))).await?
+    };
+    let id = domain.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let name = domain.get("name").and_then(|v| v.as_str()).unwrap_or(&wanted_domain).to_string();
+    let mut status = domain.get("status").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+    let mut records = domain_records(&domain, &name);
+    if status != "verified" && !id.is_empty() {
+        // Verification runs in the background at Resend; ask for a check and read the newest status.
+        let _ = resend_request(http, reqwest::Method::POST, &format!("https://api.resend.com/domains/{id}/verify"), &auth, Some(json!({}))).await;
+        if let Ok(fresh) = resend_request(http, reqwest::Method::GET, &format!("https://api.resend.com/domains/{id}"), &auth, None).await {
+            if let Some(s) = fresh.get("status").and_then(|v| v.as_str()) {
+                status = s.to_string();
+            }
+            let fresh_records = domain_records(&fresh, &name);
+            if !fresh_records.is_empty() {
+                records = fresh_records;
+            }
+        }
+    }
+    Ok(json!({
+        "verified": status == "verified",
+        "domain_id": id,
+        "domain_name": name,
+        "domain_status": status,
+        "records": records,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct AdminEmailSetupBody {
+    api_key: Option<String>,
+    from_email: Option<String>,
+    from_name: Option<String>,
+    public_url: Option<String>,
+}
+
+/// One-click Resend setup from the admin Email tab: save the fields, download the Resend CLI
+/// on Linux, check the key, add or verify the sender domain, show DNS records and send a test.
+pub async fn admin_email_setup(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AdminEmailSetupBody>) -> Response {
+    let account = match require_panel(&state, &headers, Some("server")) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    // Setup always uses Resend; save every field the admin typed.
+    if let Err(e) = state.db.set_setting(email::K_PROVIDER, "resend") {
+        return auth_error(e);
+    }
+    if let Some(key) = req.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        if key.len() < 8 || key.len() > 300 || key.contains(char::is_whitespace) {
+            return error_json(StatusCode::BAD_REQUEST, "invalid_key", "That API key does not look right. Paste the full-access key from resend.com/api-keys.");
+        }
+        if let Err(e) = state.db.set_setting(email::K_API_KEY, key) {
+            return auth_error(e);
+        }
+    }
+    if let Some(from) = req.from_email.as_deref() {
+        let from = from.trim().to_lowercase();
+        if !from.is_empty() && !plain_email_ok(&from) {
+            return error_json(StatusCode::BAD_REQUEST, "invalid_email", "Enter a valid sender email address.");
+        }
+        if let Err(e) = state.db.set_setting(email::K_FROM, &from) {
+            return auth_error(e);
+        }
+    }
+    if let Some(name) = req.from_name.as_deref() {
+        let name: String = name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+        if let Err(e) = state.db.set_setting(email::K_FROM_NAME, if name.is_empty() { "Keystone" } else { name.as_str() }) {
+            return auth_error(e);
+        }
+    }
+    if let Some(url) = req.public_url.as_deref() {
+        let url = url.trim().trim_end_matches('/').to_string();
+        if !url.is_empty() && !(url.starts_with("https://") || url.starts_with("http://")) {
+            return error_json(StatusCode::BAD_REQUEST, "invalid_url", "The app address must start with https://");
+        }
+        if url.len() > 200 {
+            return error_json(StatusCode::BAD_REQUEST, "invalid_url", "That app address is too long.");
+        }
+        if let Err(e) = state.db.set_setting(email::K_PUBLIC_URL, &url) {
+            return auth_error(e);
+        }
+    }
+    let cfg = email::load_config(&state.db);
+    if cfg.api_key.trim().is_empty() {
+        return error_json(StatusCode::BAD_REQUEST, "key_required", "Paste your Resend API key first. You can create one at resend.com/api-keys.");
+    }
+    if !cfg.from_email.contains('@') {
+        return error_json(StatusCode::BAD_REQUEST, "from_required", "Enter the sender email address, for example hello@yourdomain.com.");
+    }
+    if !cfg.has_link_url() {
+        return error_json(StatusCode::BAD_REQUEST, "url_required", "Enter the app address, for example https://keystone.yourschool.org. Links in emails use it.");
+    }
+    let _ = state.db.set_setting("email_last_error", "");
+
+    // Download the Resend CLI on Linux (best effort: the web API works without it).
+    let app_dir = state.app_dir.clone();
+    let cli = match tokio::time::timeout(Duration::from_secs(120), tokio::task::spawn_blocking(move || install_resend_cli(&app_dir))).await {
+        Ok(Ok(value)) => value,
+        _ => json!({ "ok": false, "platform": "linux", "cli_installed": false, "cli_path": "", "cli_version": "", "message": "The Resend CLI download took too long and was skipped." }),
+    };
+
+    // Check the key, add or verify the sender domain and collect its DNS records.
+    let result = match setup_resend_domain(&state.http, &cfg).await {
+        Ok(value) => value,
+        Err((status, code, message)) => return error_json(status, code, message),
+    };
+    let verified = result["verified"].as_bool().unwrap_or(false);
+    let mut test_sent = false;
+    let mut test_error = String::new();
+    let mut message = if verified {
+        format!("Resend is set up. Sending as {}.", cfg.from_email)
+    } else {
+        format!("Resend is connected for {}. Add the DNS records below at the company that manages your domain, then press Set up Resend again.", cfg.from_email)
+    };
+    if verified {
+        // Send one real message to the admin so they can see it arrive.
+        let when = chrono::Utc::now().format("%d %B %Y at %H:%M UTC").to_string();
+        let (subject, html, text) = email::test_message(&cfg, &when);
+        match email::send(&state, "", &account.email, "test", &subject, &html, &text).await {
+            Ok(()) => {
+                test_sent = true;
+                message = format!("Resend is set up and working. A test email was sent to {}.", account.email);
+            }
+            Err(reason) => {
+                test_error = reason.clone();
+                let _ = state.db.set_setting("email_last_error", &reason);
+                message = format!("Resend is set up, but the test email did not send: {reason}");
+            }
+        }
+    }
+    let cfg = email::load_config(&state.db);
+    Json(json!({
+        "ok": true,
+        "message": message,
+        "config": email::public_config(&cfg),
+        "verified": verified,
+        "domain_name": result["domain_name"].clone(),
+        "domain_status": result["domain_status"].clone(),
+        "records": result["records"].clone(),
+        "cli": cli,
+        "test_sent": test_sent,
+        "test_to": account.email,
+        "test_error": test_error,
+    }))
+    .into_response()
+}
+
 #[derive(Deserialize)]
 pub struct AdminEmailTestBody {
     to: String,
@@ -1022,5 +1323,30 @@ mod tests {
         assert_eq!(human_release_title("v0.1.48", "0.1.48"), "Keystone v0.1.48");
         assert_eq!(human_release_title("Bump version to 0.1.48", "0.1.48"), "Keystone v0.1.48");
         assert_eq!(human_release_title("Smaller timetable, smarter reminders", "0.1.48"), "Smaller timetable, smarter reminders");
+    }
+
+    #[test]
+    fn sender_domain_and_domain_match_ignore_case() {
+        assert_eq!(sender_domain(" Hello@Mail.Example.com "), "mail.example.com");
+        assert!(domain_covers("example.com", "example.com"));
+        assert!(domain_covers("example.com", "mail.example.com"));
+        assert!(!domain_covers("other.com", "example.com"));
+        assert!(!domain_covers("", "example.com"));
+    }
+
+    #[test]
+    fn domain_records_add_the_domain_to_short_names() {
+        let domain = json!({
+            "records": [
+                { "record": "DKIM", "name": "resend._domainkey", "type": "TXT", "value": "p=abc", "status": "pending" },
+                { "record": "SPF", "name": "send", "type": "MX", "value": "feedback-smtp.us-east-1.amazonses.com", "priority": 10 },
+                { "record": "Tracking", "name": "links.example.com", "type": "CNAME", "value": "links1.resend-dns.com" }
+            ]
+        });
+        let records = domain_records(&domain, "example.com");
+        assert_eq!(records[0]["host"], "resend._domainkey.example.com");
+        assert_eq!(records[1]["host"], "send.example.com");
+        assert_eq!(records[1]["priority"], 10);
+        assert_eq!(records[2]["host"], "links.example.com");
     }
 }

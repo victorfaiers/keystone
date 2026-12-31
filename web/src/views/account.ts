@@ -75,7 +75,6 @@ export function renderWhatsNewModal(app: App): string {
     <div class="modal modal-md whatsnew-modal" role="dialog" aria-modal="true" aria-label="What's new">
       ${modalHeader('Updates', "What's new in <em>Keystone.</em>")}
       <div class="modal-body">
-        <p class="security-lede">${icon('sparkles')} <span>New features and improvements, written for students. No technical jargon.</span></p>
         <div class="whatsnew-list">${body}</div>
         <div class="modal-actions">
           <button type="button" class="btn btn-primary btn-sm" data-action="close-modal">${icon('check')} Close</button>
@@ -266,6 +265,23 @@ export function adminEmailPanel(app: App): string {
   const latest = data.latest_release;
   const busy = ui.emailBusy;
   const status = cfg.ready ? `<span class="email-status is-ready">${icon('circle-check')} Connected</span>` : `<span class="email-status is-off">${icon('circle-alert')} Not set up</span>`;
+  const setup = ui.emailSetup;
+  const setupRecords = setup && !setup.verified && (setup.records || []).length
+    ? `<div class="email-dns-wrap"><table class="email-dns-table">
+        <thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead>
+        <tbody>${(setup.records || []).map((r) => `<tr><td>${esc(r.type)}</td><td>${esc(r.host)}</td><td>${esc(r.value)}${r.priority !== null && r.priority !== undefined ? ` <small>priority ${r.priority}</small>` : ''}</td></tr>`).join('')}</tbody>
+      </table></div>
+      <p class="field-help">${icon('info')} <span>Add these records at the company that manages your domain, wait a few minutes, then press <strong>Set up Resend</strong> again.</span></p>`
+    : '';
+  const setupCard = setup
+    ? `<div class="admin-card email-setup-card">
+        <div class="admin-card-head">
+          <div><h4>${icon(setup.verified ? 'circle-check' : 'send')} Resend setup</h4><small>${esc(setup.domain_name || '')}${setup.domain_status ? ` · ${esc(setup.domain_status)}` : ''}${setup.cli?.cli_installed ? ` · Resend CLI ${esc(setup.cli.cli_version || '')} (${esc(setup.cli.platform)})` : ''}</small></div>
+          <span class="email-status ${setup.verified ? 'is-ready' : 'is-off'}">${icon(setup.verified ? 'circle-check' : 'circle-alert')} ${setup.verified ? 'Verified' : 'Waiting for DNS'}</span>
+        </div>
+        ${setupRecords}
+      </div>`
+    : '';
   return `<div class="admin-head">
       <div><h3>${icon('mail')} Email</h3><p>One API key is all Keystone needs. Emails go through the web server; students only get what they switch on.</p></div>
       ${refresh}
@@ -294,11 +310,13 @@ export function adminEmailPanel(app: App): string {
           <input class="input" id="admin-email-key" name="api_key" type="password" value="" placeholder="${cfg.has_key ? 'Leave empty to keep the saved key' : 'Paste the API key from your provider'}" autocomplete="off" spellcheck="false" /></div>
       </div>
       <div class="form-actions">
-        <button type="submit" class="btn btn-primary btn-sm" ${busy ? 'disabled' : ''}>${icon(busy ? 'loader-circle' : 'check', busy ? 'spin' : '')} Save email settings</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="admin-email-setup" ${busy ? 'disabled' : ''}>${icon(busy ? 'loader-circle' : 'cloud-download', busy ? 'spin' : '')} Set up Resend</button>
+        <button type="submit" class="btn btn-secondary btn-sm" ${busy ? 'disabled' : ''}>${icon('check')} Save email settings</button>
         ${cfg.has_key ? `<button type="button" class="btn btn-ghost btn-sm" data-action="admin-email-clear-key" ${busy ? 'disabled' : ''}>${icon('trash-2')} Remove saved key</button>` : ''}
       </div>
-      <p class="field-help">${icon('info')} <span>The key is stored in the server database and never shown again. All four fields are needed: emails stay off until the key, the sender email and the app address (for example <code>https://keystone.yourschool.org</code>) are saved. Resend: create a free account, verify your domain, copy an API key. Brevo: Settings → SMTP &amp; API → API keys. Add SPF and DKIM records at your domain so emails land in the inbox, not spam.</span></p>
+      <p class="field-help">${icon('info')} <span>For Resend: create a free account at resend.com, paste a full-access API key from resend.com/api-keys, enter the sender email on your domain and the app address, then press <strong>Set up Resend</strong>. Keystone downloads the Resend tool on Linux, adds your domain, shows the DNS records to add and sends a test email. For Brevo: Settings → SMTP &amp; API → API keys, then press Save. The key stays in the server database and is never shown again.</span></p>
     </form>
+    ${setupCard}
 
     <form class="admin-card email-test-form" data-form="admin-email-test" autocomplete="off">
       <div class="admin-card-head"><div><h4>${icon('inbox')} Test it</h4><small>Send one real email to check the settings</small></div></div>

@@ -81,10 +81,16 @@ function applyVaultState(): void {
     const label = button.dataset.sidebarLabel || (panel === 'vault-subjects' ? 'Subjects' : 'Notes list');
     const collapsed = panel === 'vault-subjects' ? subjectsCollapsed : panel === 'vault-list' ? listCollapsed : false;
     button.setAttribute('aria-expanded', String(!collapsed));
-    button.setAttribute('aria-label', `${collapsed ? 'Show' : 'Hide'} ${label.toLowerCase()}`);
-    button.title = collapsed ? `Show ${label.toLowerCase()}` : `Hide ${label.toLowerCase()}`;
+    button.setAttribute('aria-label', `${collapsed ? 'Expand' : 'Collapse'} ${label.toLowerCase()}`);
+    button.title = collapsed ? `Expand ${label.toLowerCase()}` : `Collapse ${label.toLowerCase()}`;
     button.classList.toggle('is-collapsed', collapsed);
   });
+}
+
+/** Tuck the notes list away (for example after a student opens a note in the Vault). */
+export function collapseVaultList(): void {
+  writeFlag(VAULT_LIST_KEY, true);
+  applyVaultState();
 }
 
 function onClick(event: MouseEvent): void {

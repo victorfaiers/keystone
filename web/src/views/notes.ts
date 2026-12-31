@@ -298,14 +298,17 @@ function subjectRail(app: App): string {
   const ids = subjectIds(profile);
   const total = notes.length;
   return `<aside class="vault-rail" id="vault-subjects-rail" aria-label="Vault subjects">
-    <p class="vault-rail-label">Subjects</p>
-    <button type="button" class="vault-subject ${filter === 'all' ? 'is-active' : ''}" data-action="vault-subject" data-id="all" aria-pressed="${filter === 'all'}">
+    <div class="vault-rail-head">
+      <p class="vault-rail-label">Subjects</p>
+      <button type="button" class="vault-collapse-btn" data-sidebar-toggle="vault-subjects" data-sidebar-label="Subjects" aria-controls="vault-subjects-rail" aria-expanded="true">${icon('chevron-left')}</button>
+    </div>
+    <button type="button" class="vault-subject ${filter === 'all' ? 'is-active' : ''}" data-action="vault-subject" data-id="all" aria-pressed="${filter === 'all'}" title="All notes">
       ${icon('notebook-tabs')}<span class="vault-subject-name">All notes</span><small>${total}</small>
     </button>
     ${ids.map((id) => {
       const s = subjectInfo(app.catalog, id);
       const count = notes.filter((n) => noteBelongsToSubject(app, n, id)).length;
-      return `<button type="button" class="vault-subject ${filter === id ? 'is-active' : ''}" data-action="vault-subject" data-id="${esc(id)}" aria-pressed="${filter === id}" style="--subj:${s.color}">
+      return `<button type="button" class="vault-subject ${filter === id ? 'is-active' : ''}" data-action="vault-subject" data-id="${esc(id)}" aria-pressed="${filter === id}" title="${esc(s.name)}" style="--subj:${s.color}">
         ${icon(s.icon)}<span class="vault-subject-name">${esc(s.name)}</span><small>${count}</small>
       </button>`;
     }).join('')}
@@ -319,6 +322,7 @@ function vaultList(app: App, embedded: boolean): string {
   const total = app.ui.notes.subjectFilter === 'all' ? notes.length : notes.filter((n) => noteBelongsToSubject(app, n, app.ui.notes.subjectFilter)).length;
   return `<aside class="vault-list-col" id="vault-note-list">
     <div class="note-list-tools">
+      ${embedded ? '' : `<button type="button" class="vault-collapse-btn" data-sidebar-toggle="vault-list" data-sidebar-label="Notes list" aria-controls="vault-note-list" aria-expanded="true">${icon('chevron-left')}</button>`}
       <div class="search-field">
         ${icon('search')}
         <input id="note-search" type="search" data-input="note-search" placeholder="Search notes…" value="${esc(app.ui.notes.search)}" aria-label="Search notes" />
@@ -345,20 +349,11 @@ export function renderNotes(app: App): string {
       </div>
       <div class="head-actions">
         ${vaultBadge}
-        <div class="vault-panel-toggles" role="group" aria-label="Show or hide Vault panels">
-          <button type="button" class="vault-toggle-btn" data-sidebar-toggle="vault-subjects" data-sidebar-label="Subjects" aria-controls="vault-subjects-rail" aria-expanded="true">${icon('notebook-tabs')}<span>Subjects</span></button>
-          <button type="button" class="vault-toggle-btn" data-sidebar-toggle="vault-list" data-sidebar-label="Notes list" aria-controls="vault-note-list" aria-expanded="true">${icon('list')}<span>Notes</span></button>
-        </div>
         <button type="button" class="btn btn-secondary" data-action="open-vault">${icon('folder-sync')} Obsidian sync</button>
         <button type="button" class="btn btn-primary" data-action="new-note">${icon('square-pen')} New note</button>
       </div>
     </header>
     <div class="vault-layout">
-      <div class="vault-restore-bar" role="group" aria-label="Hidden Vault panels">
-        <span class="vault-restore-label">${icon('layout-grid')} Hidden panels:</span>
-        <button type="button" data-sidebar-toggle="vault-subjects" data-sidebar-label="Subjects" data-restore-for="subjects" aria-controls="vault-subjects-rail">${icon('notebook-tabs')} Show subjects</button>
-        <button type="button" data-sidebar-toggle="vault-list" data-sidebar-label="Notes list" data-restore-for="list" aria-controls="vault-note-list">${icon('list')} Show notes list</button>
-      </div>
       ${subjectRail(app)}
       ${vaultList(app, false)}
       <div class="vault-editor-col">${renderNoteEditorPanel(app, Boolean(draft && inFilter))}</div>

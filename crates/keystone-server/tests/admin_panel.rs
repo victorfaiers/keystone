@@ -117,7 +117,7 @@ async fn owner_account_gets_owner_role_tag_and_username_and_can_open_the_panel()
     assert_eq!(overview["ok"], true);
     let checks = overview["checks"].as_array().expect("checks");
     let ids: Vec<&str> = checks.iter().filter_map(|c| c["id"].as_str()).collect();
-    assert!(ids.contains(&"server") && ids.contains(&"database") && ids.contains(&"ai") && ids.contains(&"backups"), "{ids:?}");
+    assert!(ids.contains(&"server") && ids.contains(&"database") && ids.contains(&"ai") && ids.contains(&"email") && ids.contains(&"backups"), "{ids:?}");
     assert!(overview["counts"]["active_accounts"].as_i64().unwrap() >= 1);
 
     let (status, body) = call(&app, request("GET", "/api/admin/accounts", Some(&owner), None)).await;

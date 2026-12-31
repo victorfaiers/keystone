@@ -352,6 +352,13 @@
 .email-outbox-status { flex: none; font-size: 10.5px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
 .email-outbox-row.status-sent .email-outbox-status { color: var(--green); }
 .email-outbox-row.status-failed .email-outbox-status { color: var(--red); }
+.email-setup-card .admin-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.email-dns-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; margin-bottom: 8px; }
+.email-dns-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.email-dns-table th { text-align: left; padding: 7px 10px; background: var(--card-2); color: var(--muted); font-size: 10.5px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; }
+.email-dns-table td { padding: 7px 10px; border-top: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.email-dns-table td:first-child { white-space: nowrap; font-weight: 750; }
+.email-dns-table td small { display: block; color: var(--muted); font-size: 11px; }
 
 /* ----------------------------- small screens ----------------------------- */
 

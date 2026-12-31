@@ -250,7 +250,7 @@ fn friendly_reqwest_error(e: &reqwest::Error) -> String {
 }
 
 /// Pull the useful part out of a provider error body (Resend uses `message`, Brevo `message`).
-fn provider_error(body: &str) -> String {
+pub(crate) fn provider_error(body: &str) -> String {
     let trimmed = body.trim();
     if trimmed.is_empty() {
         return String::new();

@@ -1,5 +1,5 @@
 import type {
-  AccountState, AdminAccount, AdminAiConfig, AdminBackup, AdminEmailState, AdminOverview, AdminReport, Card, CardType, ChatMsg, EmailPrefs, FeedbackItem,
+  AccountState, AdminAccount, AdminAiConfig, AdminBackup, AdminEmailSetupResult, AdminEmailState, AdminOverview, AdminReport, Card, CardType, ChatMsg, EmailPrefs, FeedbackItem,
   GeneratedCard, NoteLinks, OnboardingInput, Priority, Profile, Route, ScienceRoute, ServerUpdateStatus, TrustedDeviceInfo,
   TaskKind, TaskListKind, Tier, VaultPlan, WhatsNewRelease,
 } from './types';
@@ -363,6 +363,8 @@ export interface AdminUi {
   email: AdminEmailState | null;
   emailDraft: { provider: string; api_key: string; from_email: string; from_name: string; public_url: string } | null;
   emailBusy: boolean;
+  /** Result of the last one-click Resend setup (Email tab). */
+  emailSetup: AdminEmailSetupResult | null;
 }
 
 export interface VaultResult {
