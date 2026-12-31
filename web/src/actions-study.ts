@@ -2054,8 +2054,8 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
 
     // ---------------- Theme, help, notices and course preferences ----------------
     case 'theme-set': {
-      const theme = ds.theme as 'light' | 'dark' | 'contrast';
-      if (theme !== 'light' && theme !== 'dark' && theme !== 'contrast') return true;
+      const theme = ds.theme as 'auto' | 'light' | 'dark' | 'contrast';
+      if (theme !== 'auto' && theme !== 'light' && theme !== 'dark' && theme !== 'contrast') return true;
       const prefs = loadPrefs();
       savePrefs({ ...prefs, theme });
       applyTheme({ ...prefs, theme });

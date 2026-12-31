@@ -1774,7 +1774,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-app"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "keystone-core",
  "serde",
@@ -1787,7 +1787,7 @@ dependencies = [
 
 [[package]]
 name = "keystone-core"
-version = "0.1.52"
+version = "0.1.53"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",

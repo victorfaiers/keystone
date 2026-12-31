@@ -9,7 +9,8 @@ import { copyText } from './ui';
 import { loadAdminEmail } from './actions-account';
 import { subjectIds, subjectInfo } from './derive';
 import { applyTheme, loadPrefs, savePrefs } from './examStore';
-import type { AccentName, DensityName, FontName, FontSizeName } from './examStore';
+import type { AccentName, AppIconName, CornersName, DensityName, FontName, FontSizeName, PatternName, StartPageName } from './examStore';
+import { APP_ICONS, applyAppIcon } from './appIcon';
 import type { AdminAccount, AdminAiConfig, AdminBackup, AdminOverview, AdminReport, FeedbackItem, ServerUpdateStatus } from './types';
 import type { AdminTab } from './uistate';
 import {
@@ -189,6 +190,9 @@ function setPref(app: App, pref: string, value: string): void {
   else if (pref === 'fontSize' && ['sm', 'md', 'lg'].includes(value)) prefs.fontSize = value as FontSizeName;
   else if (pref === 'density' && ['comfortable', 'compact'].includes(value)) prefs.density = value as DensityName;
   else if (pref === 'font' && ['default', 'readable', 'rounded'].includes(value)) prefs.font = value as FontName;
+  else if (pref === 'pattern' && ['dots', 'grid', 'plain'].includes(value)) prefs.pattern = value as PatternName;
+  else if (pref === 'corners' && ['round', 'soft', 'sharp'].includes(value)) prefs.corners = value as CornersName;
+  else if (pref === 'startPage' && ['last', 'home', 'recall', 'timetable', 'tasks', 'notes', 'coach', 'study'].includes(value)) prefs.startPage = value as StartPageName;
   else if (pref === 'reduceMotion') prefs.reduceMotion = value === '1';
   else return;
   savePrefs(prefs);
@@ -411,6 +415,19 @@ export async function handleCustomAction(app: App, action: string, target: HTMLE
       case 'pref-set':
         setPref(app, ds.pref || '', ds.value || '');
         return true;
+      case 'app-icon-set': {
+        const choice = APP_ICONS.find((option) => option.key === ds.icon);
+        if (!choice) return true;
+        savePrefs({ ...loadPrefs(), appIcon: choice.key as AppIconName });
+        app.render();
+        try {
+          const changed = await applyAppIcon(choice.key);
+          if (changed) app.toast(`${choice.label} app icon set. Your home screen may take a few seconds to update.`, 'success');
+        } catch (error) {
+          app.toast('Keystone could not change the app icon. Try again.', 'error');
+        }
+        return true;
+      }
 
       // ---------- delete account ----------
       case 'account-delete-open':

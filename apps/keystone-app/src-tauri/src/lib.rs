@@ -326,6 +326,54 @@ async fn widget_pin(app: tauri::AppHandle, name: String) -> Result<serde_json::V
     }
 }
 
+/// Android app icon switcher: talks to `AppIconPlugin.kt` in the generated Android project.
+#[cfg(target_os = "android")]
+mod android_app_icon {
+    use tauri::{
+        plugin::{Builder, PluginHandle, TauriPlugin},
+        Manager, Runtime,
+    };
+
+    pub struct AppIconState<R: Runtime>(pub PluginHandle<R>);
+
+    pub fn init<R: Runtime>() -> TauriPlugin<R> {
+        Builder::new("android-app-icon")
+            .setup(|app, api| {
+                let handle = api.register_android_plugin("uk.keystone.study", "AppIconPlugin")?;
+                app.manage(AppIconState(handle));
+                Ok(())
+            })
+            .build()
+    }
+}
+
+/// Show one of the Keystone colour variants as the Android home screen icon.
+#[tauri::command]
+async fn app_icon_set(app: tauri::AppHandle, icon: String) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        let key = icon.trim().to_ascii_lowercase();
+        let allowed = ["midnight", "paper", "amber", "pine", "cobalt", "plum", "rose"];
+        if !allowed.contains(&key.as_str()) {
+            return Err("Unknown app icon.".to_string());
+        }
+        let state = app
+            .try_state::<android_app_icon::AppIconState<tauri::Wry>>()
+            .ok_or_else(|| "App icons are not ready yet.".to_string())?;
+        let value: serde_json::Value = state
+            .0
+            .run_mobile_plugin("setAppIcon", serde_json::json!({ "icon": key }))
+            .map_err(|e| format!("{e}"))?;
+        Ok(value)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, icon);
+        Err("App icons can be changed only in the Android app.".to_string())
+    }
+}
+
 /// Entry point used by desktop and by the Android/iOS webview shells.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -336,6 +384,7 @@ pub fn run() {
     let builder = builder
         .plugin(android_update::init())
         .plugin(android_widget::init())
+        .plugin(android_app_icon::init())
         .plugin(notifications::android_plugin())
         .plugin(notifications::android_background_plugin());
     builder.invoke_handler(tauri::generate_handler![
@@ -346,6 +395,7 @@ pub fn run() {
         widget_save,
         widget_launch_route,
         widget_pin,
+        app_icon_set,
         notifications::notify_send,
         notifications::notify_permission,
         notifications::notify_schedule,

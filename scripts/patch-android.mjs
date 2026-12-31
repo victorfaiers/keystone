@@ -13,7 +13,9 @@
 //      on low battery) that checks /api/inbox for updates, friend requests and admin alerts
 //      while the app is closed, plus the notification bridge.
 //   9. Add keep rules so R8 shrinking never removes the plugin classes or the job service.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+//  10. Add the app icon switcher: one launcher activity-alias per colour variant, the
+//      matching launcher icons (copied from src-tauri/icons/android) and AppIconPlugin.kt.
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,6 +29,10 @@ const mainActivityPath = join(appDir, 'src/main/java/uk/keystone/study/MainActiv
 const pluginPath = join(appDir, 'src/main/java/uk/keystone/study/UpdatePlugin.kt');
 const kotlinDir = join(appDir, 'src/main/java/uk/keystone/study');
 const filePathsPath = join(resDir, 'xml/file_paths.xml');
+// Colour variants of the app icon. Keep in step with APP_ICONS in web/src/appIcon.ts
+// and the variants list in scripts/android/AppIconPlugin.kt.
+const APP_ICON_VARIANTS = ['midnight', 'paper', 'amber', 'pine', 'cobalt', 'plum', 'rose'];
+const aliasName = (key) => `.MainActivityIcon${key[0].toUpperCase()}${key.slice(1)}`;
 
 function read(path) {
   return readFileSync(path, 'utf8');
@@ -172,7 +178,44 @@ if (existsSync(manifestPath)) {
     ].join('\n');
     manifest = manifest.replace('</application>', `${jobService}\n    </application>`);
   }
+  // App icon switcher: MainActivity stays the real screen, and each colour variant is a
+  // launcher activity-alias. Remove the launcher filter from MainActivity itself so only
+  // the enabled alias shows; the app turns the saved alias back on at startup.
+  manifest = manifest.replace(
+    /(<activity\b[^>]*android:name="\.MainActivity"[^>]*>)([\s\S]*?)(<\/activity>)/,
+    (all, open, body, close) =>
+      open + body.replace(/<intent-filter>[\s\S]*?<\/intent-filter>/g, (filter) =>
+        filter.includes('android.intent.action.MAIN') && filter.includes('android.intent.category.LAUNCHER') ? '' : filter,
+      ) + close,
+  );
+  for (const key of APP_ICON_VARIANTS) {
+    const name = aliasName(key);
+    if (manifest.includes(`android:name="${name}"`)) continue;
+    const enabled = key === APP_ICON_VARIANTS[0] ? 'true' : 'false';
+    const alias = [
+      '        <activity-alias',
+      `            android:name="${name}"`,
+      '            android:targetActivity=".MainActivity"',
+      '            android:exported="true"',
+      `            android:enabled="${enabled}"`,
+      `            android:icon="@mipmap/ic_launcher_${key}"`,
+      `            android:roundIcon="@mipmap/ic_launcher_${key}_round">`,
+      '            <intent-filter>',
+      '                <action android:name="android.intent.action.MAIN" />',
+      '                <category android:name="android.intent.category.LAUNCHER" />',
+      '            </intent-filter>',
+      '        </activity-alias>',
+    ].join('\n');
+    manifest = manifest.replace('</application>', `${alias}\n    </application>`);
+  }
   writeIfChanged(manifestPath, manifest);
+}
+
+// ------------------------------------------------------------- App icon resources
+// Copy the generated launcher icons (default + every colour variant) into the Android res folder.
+const androidIconsSrc = join(scriptDir, '..', 'apps/keystone-app/src-tauri/icons/android');
+if (existsSync(androidIconsSrc) && existsSync(resDir)) {
+  cpSync(androidIconsSrc, resDir, { recursive: true, force: true });
 }
 
 // ------------------------------------------------------------- FileProvider
@@ -1904,6 +1947,10 @@ writeIfChanged(join(kotlinDir, 'NotificationPlugin.kt'), read(join(scriptDir, 'a
 // constraints. It polls GET /api/inbox and posts a notification only when something is new.
 writeIfChanged(join(kotlinDir, 'BackgroundPlugin.kt'), read(join(scriptDir, 'android/BackgroundPlugin.kt')));
 
+// ------------------------------------------------------------- App icon switcher
+// Switches the enabled launcher activity-alias when the student picks a colour variant.
+writeIfChanged(join(kotlinDir, 'AppIconPlugin.kt'), read(join(scriptDir, 'android/AppIconPlugin.kt')));
+
 // ------------------------------------------------------------- Keep rules (R8)
 // Release builds shrink and rename code. Tauri creates the plugin classes by name from Rust,
 // Jackson fills the argument classes by field name, and Android creates the JobService and the
@@ -1918,6 +1965,8 @@ const keepRules = `# Keystone: native plugin classes, argument classes and manif
 -keep class uk.keystone.study.NotificationReceiver { *; }
 -keep class uk.keystone.study.UpdatePlugin { *; }
 -keep class uk.keystone.study.InstallUpdateArgs { *; }
+-keep class uk.keystone.study.AppIconPlugin { *; }
+-keep class uk.keystone.study.SetAppIconArgs { *; }
 -keep class uk.keystone.study.WidgetPlugin { *; }
 -keep class uk.keystone.study.SaveWidgetArgs { *; }
 -keep class uk.keystone.study.PinWidgetArgs { *; }

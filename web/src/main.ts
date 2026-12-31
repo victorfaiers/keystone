@@ -19,6 +19,7 @@ import './styles/social.css';
 import './styles/theme.css';
 import './styles/account.css';
 import './styles/motion.css';
+import './styles/personalisation.css';
 import { App } from './app';
 import { setMusicChangeListener } from './music';
 import { isMobileShell } from './core';

@@ -186,9 +186,45 @@ export function icon(name: string, cls = ''): string {
   return `<i data-lucide="${esc(name)}" class="${cls}"></i>`;
 }
 
+/** Colours for one Keystone logo tile. Keys match the Android app-icon aliases. */
+export interface LogoPalette {
+  tile: string;
+  mark: string;
+  wedge: string;
+  keyhole: string;
+}
+
+export const LOGO_PALETTES: Record<string, LogoPalette> = {
+  midnight: { tile: '#0f1b2d', mark: '#f6f1e4', wedge: '#ffc24a', keyhole: '#0f1b2d' },
+  paper: { tile: '#f6f1e4', mark: '#15304b', wedge: '#c96a0c', keyhole: '#f6f1e4' },
+  amber: { tile: '#e9941f', mark: '#12263f', wedge: '#fff3d6', keyhole: '#e9941f' },
+  pine: { tile: '#123c2f', mark: '#f6f1e4', wedge: '#cfee62', keyhole: '#123c2f' },
+  cobalt: { tile: '#1c3aa0', mark: '#f6f1e4', wedge: '#ffb65c', keyhole: '#1c3aa0' },
+  plum: { tile: '#4b2266', mark: '#f6f1e4', wedge: '#ffb07a', keyhole: '#4b2266' },
+  rose: { tile: '#7c1d43', mark: '#f6f1e4', wedge: '#ffc2d1', keyhole: '#7c1d43' },
+};
+
+/** The Keystone logo art on a 64x64 grid: an open book, an arch rising from it,
+ *  and a golden keystone wedge with a keyhole locking the crown (book + key + stone). */
+function logoArt(p: LogoPalette): string {
+  return `<rect width="64" height="64" rx="15" fill="${p.tile}"/>`
+    + `<path d="M6 46.8Q17.5 43.6 30 48.8V58.4Q17.5 54 6 57Z" fill="${p.mark}" stroke="${p.mark}" stroke-width="1.8" stroke-linejoin="round"/>`
+    + `<path d="M58 46.8Q46.5 43.6 34 48.8V58.4Q46.5 54 58 57Z" fill="${p.mark}" stroke="${p.mark}" stroke-width="1.8" stroke-linejoin="round"/>`
+    + `<path d="M14.5 48.5V33.6a17.5 17.5 0 0 1 35 0V48.5" fill="none" stroke="${p.mark}" stroke-width="6.2" stroke-linecap="round"/>`
+    + `<path d="M24.2 5.6h15.6l-2.6 17.2h-10.4Z" fill="${p.wedge}" stroke="${p.wedge}" stroke-width="3.2" stroke-linejoin="round"/>`
+    + `<circle cx="32" cy="12" r="2.5" fill="${p.keyhole}"/>`
+    + `<path d="M30.5 12.6h3l-.6 5.8h-1.8Z" fill="${p.keyhole}"/>`;
+}
+
 /** The Keystone logo. One mark for the favicon, app icons, website and every app screen. */
 export function brandMark(cls = ''): string {
-  return `<svg class="ks-logo-mark${cls ? ` ${cls}` : ''}" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect width="64" height="64" rx="16" fill="#15304b"/><path d="M16.5 51V33a15.5 15.5 0 0 1 31 0v18" fill="none" stroke="#f6f1e4" stroke-width="6.5" stroke-linecap="round"/><path d="M32 8.5 39.5 16 32 23.5 24.5 16Z" fill="#ffd166" stroke="#15304b" stroke-width="3" stroke-linejoin="round"/></svg>`;
+  return `<svg class="ks-logo-mark${cls ? ` ${cls}` : ''}" viewBox="0 0 64 64" aria-hidden="true" focusable="false">${logoArt(LOGO_PALETTES.midnight)}</svg>`;
+}
+
+/** A colour variant of the Keystone logo tile, for the Android app-icon picker. */
+export function appIconSvg(key: string, cls = ''): string {
+  const palette = LOGO_PALETTES[key] || LOGO_PALETTES.midnight;
+  return `<svg class="ks-app-icon${cls ? ` ${cls}` : ''}" viewBox="0 0 64 64" aria-hidden="true" focusable="false">${logoArt(palette)}</svg>`;
 }
 
 // ----------------------------- markdown -----------------------------

@@ -1,0 +1,221 @@
+/* ==========================================================================
+   Keystone — Personalisation tab (loaded last)
+   Theme, accent, background pattern, corner style, text, layout, start page
+   and the Android app-icon picker, plus the live preview card and the
+   site-wide background / corner preferences they control.
+   ========================================================================== */
+
+/* ----------------------------- global preferences ----------------------------- */
+
+html[data-pattern='dots'] body {
+  background-image: radial-gradient(color-mix(in srgb, var(--ink) 9%, transparent) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+html[data-pattern='grid'] body {
+  background-image:
+    linear-gradient(var(--line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--line) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+html[data-pattern='plain'] body { background-image: none; }
+
+/* Corner style: only surfaces and controls change; circles and pills stay round. */
+html[data-corners='soft'] .panel,
+html[data-corners='soft'] .modal,
+html[data-corners='soft'] .settings-block,
+html[data-corners='soft'] .data-card,
+html[data-corners='soft'] .version-card,
+html[data-corners='soft'] .stat-tile,
+html[data-corners='soft'] .task-row,
+html[data-corners='soft'] .lib-row,
+html[data-corners='soft'] .ko-card,
+html[data-corners='soft'] .pers-preview,
+html[data-corners='soft'] .pers-preview-card { border-radius: 14px; }
+html[data-corners='soft'] .btn,
+html[data-corners='soft'] .input,
+html[data-corners='soft'] .select,
+html[data-corners='soft'] .textarea,
+html[data-corners='soft'] .theme-option,
+html[data-corners='soft'] .settings-nav-item,
+html[data-corners='soft'] .nav-item,
+html[data-corners='soft'] .pers-choice,
+html[data-corners='soft'] .app-icon-option,
+html[data-corners='soft'] .choice-chip.pers-start-chip,
+html[data-corners='soft'] .topbar-actions .icon-btn.bordered,
+html[data-corners='soft'] .android-appbar-actions .icon-btn.bordered,
+html[data-corners='soft'] .topbar-avatar,
+html[data-corners='soft'] .android-avatar { border-radius: 9px; }
+
+html[data-corners='sharp'] .panel,
+html[data-corners='sharp'] .modal,
+html[data-corners='sharp'] .settings-block,
+html[data-corners='sharp'] .data-card,
+html[data-corners='sharp'] .version-card,
+html[data-corners='sharp'] .stat-tile,
+html[data-corners='sharp'] .task-row,
+html[data-corners='sharp'] .lib-row,
+html[data-corners='sharp'] .ko-card,
+html[data-corners='sharp'] .pers-preview,
+html[data-corners='sharp'] .pers-preview-card { border-radius: 4px; }
+html[data-corners='sharp'] .btn,
+html[data-corners='sharp'] .input,
+html[data-corners='sharp'] .select,
+html[data-corners='sharp'] .textarea,
+html[data-corners='sharp'] .theme-option,
+html[data-corners='sharp'] .settings-nav-item,
+html[data-corners='sharp'] .nav-item,
+html[data-corners='sharp'] .pers-choice,
+html[data-corners='sharp'] .app-icon-option,
+html[data-corners='sharp'] .choice-chip.pers-start-chip,
+html[data-corners='sharp'] .topbar-actions .icon-btn.bordered,
+html[data-corners='sharp'] .android-appbar-actions .icon-btn.bordered,
+html[data-corners='sharp'] .topbar-avatar,
+html[data-corners='sharp'] .android-avatar { border-radius: 4px; }
+
+/* ----------------------------- preview card ----------------------------- */
+
+.pers-section { display: flex; flex-direction: column; gap: 16px; }
+.pers-preview {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 14px 15px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background-color: var(--paper);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+.pers-preview[data-pattern='dots'] {
+  background-image: radial-gradient(color-mix(in srgb, var(--ink) 11%, transparent) 1px, transparent 1px);
+  background-size: 14px 14px;
+}
+.pers-preview[data-pattern='grid'] {
+  background-image:
+    linear-gradient(var(--line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--line) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.pers-preview[data-pattern='plain'] { background-image: none; }
+.pers-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pers-preview-brand { display: inline-flex; align-items: center; gap: 9px; min-width: 0; }
+.pers-preview-brand .brand-mark { width: 36px; height: 36px; flex: none; }
+.pers-preview-brand strong { display: block; font-family: var(--font-ui); font-size: 14.5px; font-weight: 800; color: var(--ink); line-height: 1.15; }
+.pers-preview-brand small { display: block; font-size: 11px; font-weight: 600; color: var(--muted); }
+.pers-preview-tag {
+  display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent-strong);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  font-size: 11.5px; font-weight: 750; white-space: nowrap;
+}
+.pers-preview-tag .lucide { width: 13px; height: 13px; }
+.pers-preview-card {
+  display: flex; flex-direction: column; gap: 8px; max-width: 560px;
+  padding: 14px 15px; border: 1px solid var(--line); border-radius: var(--r-md);
+  background: var(--card); box-shadow: var(--shadow-sm);
+}
+.pers-preview-kicker { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.07em; text-transform: uppercase; color: var(--accent-strong); }
+.pers-preview-kicker .lucide { width: 13px; height: 13px; }
+.pers-preview-q { font-family: var(--font-display); font-size: 18px; line-height: 1.3; color: var(--ink); }
+.pers-preview-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.pers-preview-actions .btn { pointer-events: none; }
+.pers-preview-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 999px; background: var(--green-soft); color: var(--green); font-size: 11.5px; font-weight: 750; }
+.pers-preview-chip .lucide { width: 12px; height: 12px; }
+
+/* ----------------------------- option blocks ----------------------------- */
+
+.pers-block .settings-block-head { margin-bottom: 2px; }
+.pers-sub-label {
+  display: block;
+  margin-top: 15px;
+  margin-bottom: 7px;
+  font-size: 11.5px;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pers-block > .field-help { margin-top: 9px; }
+
+.theme-picker.theme-picker-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.theme-picker.accent-picker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 0; }
+
+.prefs-group { margin-top: 12px; }
+.prefs-group:first-of-type { margin-top: 4px; }
+.prefs-group > .field-label { display: block; margin-bottom: 6px; font-size: 11.5px; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+
+.pers-choice-grid { display: grid; gap: 8px; margin-top: 2px; }
+.pers-choice-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pers-choice {
+  display: flex; flex-direction: column; align-items: stretch; gap: 8px;
+  padding: 9px 10px 10px; border: 1px solid var(--line-strong); border-radius: 12px;
+  background: var(--card); color: var(--ink-soft); font: inherit; text-align: left; cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.15s var(--ease-out);
+}
+.pers-choice:hover { border-color: var(--accent); transform: translateY(-1px); }
+.pers-choice:active { transform: scale(0.985); }
+.pers-choice.is-active { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.pers-choice strong { display: block; font-size: 12.5px; font-weight: 750; color: var(--ink); line-height: 1.2; }
+.pers-choice small { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); line-height: 1.35; }
+.pers-choice-art {
+  display: block; width: 100%; height: 46px; flex: none; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 8px; background-color: var(--paper);
+}
+.pers-pattern-art[data-pattern='dots'] { background-image: radial-gradient(color-mix(in srgb, var(--ink) 22%, transparent) 1px, transparent 1px); background-size: 9px 9px; }
+.pers-pattern-art[data-pattern='grid'] { background-image: linear-gradient(var(--line-strong) 1px, transparent 1px), linear-gradient(90deg, var(--line-strong) 1px, transparent 1px); background-size: 12px 12px; }
+.pers-pattern-art[data-pattern='plain'] { background-image: none; }
+.pers-corner-art { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.pers-corner-art i { display: block; width: 15px; height: 22px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent); background: var(--accent-soft); }
+.pers-corner-art i:last-child { border-color: transparent; background: var(--accent); }
+.pers-corner-art[data-corners-sample='round'] i { border-radius: 7px 7px 7px 2px; }
+.pers-corner-art[data-corners-sample='soft'] i { border-radius: 4px; }
+.pers-corner-art[data-corners-sample='sharp'] i { border-radius: 1px; }
+
+.pers-start-grid { gap: 7px; margin-top: 10px; }
+.choice-chip.pers-start-chip { display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border-radius: 10px; font-size: 12.5px; font-weight: 650; }
+.choice-chip.pers-start-chip .lucide { width: 14px; height: 14px; }
+
+/* ----------------------------- Android app icon picker ----------------------------- */
+
+.ks-app-icon { width: 100%; height: 100%; display: block; border-radius: 25%; }
+.app-icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 9px; margin-top: 12px; }
+.app-icon-option {
+  position: relative; display: flex; align-items: center; gap: 10px; padding: 9px 10px;
+  border: 1px solid var(--line-strong); border-radius: 14px; background: var(--card);
+  color: var(--ink-soft); font: inherit; text-align: left; cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.15s var(--ease-out);
+}
+.app-icon-option:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: var(--shadow-sm); }
+.app-icon-option:active { transform: scale(0.985); }
+.app-icon-option.is-active { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.app-icon-art { width: 42px; height: 42px; flex: none; border-radius: 11px; overflow: hidden; box-shadow: 0 4px 10px -6px rgba(7, 19, 32, 0.55); }
+.app-icon-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.app-icon-copy strong { font-size: 13px; font-weight: 750; color: var(--ink); line-height: 1.2; }
+.app-icon-copy small { font-size: 11.5px; color: var(--muted); line-height: 1.3; }
+.app-icon-check {
+  width: 20px; height: 20px; flex: none; display: grid; place-items: center; border-radius: 50%;
+  background: var(--accent); color: var(--accent-contrast); border: 1.5px solid transparent;
+}
+.app-icon-check:empty { background: transparent; border-color: var(--line-strong); }
+.app-icon-check .lucide { width: 12px; height: 12px; stroke-width: 3; }
+
+/* ----------------------------- responsive ----------------------------- */
+
+@media (max-width: 760px) {
+  .theme-picker.theme-picker-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .theme-picker.accent-picker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .pers-choice-3 { grid-template-columns: 1fr; }
+  .pers-choice { flex-direction: row; align-items: center; }
+  .pers-choice-art { width: 76px; height: 42px; }
+  .app-icon-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .app-icon-option { flex-direction: column; align-items: flex-start; }
+  .app-icon-check { position: absolute; top: 8px; right: 8px; }
+  .pers-preview-q { font-size: 16.5px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pers-choice:hover, .app-icon-option:hover { transform: none; }
+}

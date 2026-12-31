@@ -1,7 +1,8 @@
 import type { App } from '../app';
 import { isOnline, listLocalBackups } from '../core';
 import { subjectIds, subjectInfo } from '../derive';
-import { brandMark, esc, examCountdown, fmtDateKeyLong, fmtRelative, icon, initials, plural, tint } from '../ui';
+import { appIconSvg, brandMark, esc, examCountdown, fmtDateKeyLong, fmtRelative, icon, initials, plural, tint } from '../ui';
+import { APP_ICONS, isAndroidApp } from '../appIcon';
 import { REVISION_LOAD_OPTIONS, SESSION_MINUTE_OPTIONS, defaultRevisionSubjects, loadCalendar, loadRevisionStore, normalizeRevisionConfig, revisionLoad, revisionMinutes } from '../revision';
 import { defaultBoardFor } from '../examSchemes';
 import { ACCENTS, loadPrefs } from '../examStore';
@@ -38,7 +39,6 @@ function profilePanel(app: App): string {
   const p = app.ws.profile!;
   const exam = examCountdown(p.exam_date);
   const ids = subjectIds(p);
-  const prefs = loadPrefs();
   return `<div class="settings-section">
     <div class="profile-banner">
       <div class="profile-avatar">${esc(initials(p.name))}</div>
@@ -54,43 +54,6 @@ function profilePanel(app: App): string {
       <button type="button" class="btn btn-secondary btn-sm" data-action="edit-profile">${icon('pencil')} Edit profile</button>
     </div>
     ${profileIdentityPanel(app)}
-    <div class="settings-block">
-      <div class="settings-block-head"><h3>Appearance</h3><span>Synced with your account</span></div>
-      <div class="theme-picker" role="group" aria-label="Theme">
-        ${([['light', 'Light', 'sun'], ['dark', 'Dark', 'moon'], ['contrast', 'High contrast', 'eye']] as const).map(([key, label, ic]) => {
-          const active = loadPrefs().theme === key;
-          return `<button type="button" class="theme-option ${active ? 'is-active' : ''}" data-action="theme-set" data-theme="${key}" aria-pressed="${active}">${icon(ic)}<span>${label}</span></button>`;
-        }).join('')}
-      </div>
-      <div class="theme-picker accent-picker" role="group" aria-label="Accent colour">
-        ${ACCENTS.map((a) => {
-          const active = (prefs.accent || 'pine') === a.key;
-          return `<button type="button" class="theme-option ${active ? 'is-active' : ''}" data-action="accent-set" data-accent="${a.key}" aria-pressed="${active}"><span class="accent-swatch" style="background:${a.swatch}"></span><span>${esc(a.label)}</span></button>`;
-        }).join('')}
-      </div>
-    </div>
-    <div class="settings-block">
-      <div class="settings-block-head"><h3>Personalisation</h3><span>Saved on this device</span></div>
-      <div class="prefs-group">
-        <span class="field-label">Text size</span>
-        <div class="chip-row" role="group" aria-label="Text size">
-          ${([['sm', 'Small'], ['md', 'Standard'], ['lg', 'Large']] as const).map(([v, l]) => `<button type="button" class="choice-chip ${prefs.fontSize === v ? 'is-selected' : ''}" data-action="pref-set" data-pref="fontSize" data-value="${v}" aria-pressed="${prefs.fontSize === v}">${l}</button>`).join('')}
-        </div>
-      </div>
-      <div class="prefs-group">
-        <span class="field-label">Layout density</span>
-        <div class="chip-row" role="group" aria-label="Layout density">
-          ${([['comfortable', 'Comfortable'], ['compact', 'Compact']] as const).map(([v, l]) => `<button type="button" class="choice-chip ${prefs.density === v ? 'is-selected' : ''}" data-action="pref-set" data-pref="density" data-value="${v}" aria-pressed="${prefs.density === v}">${l}</button>`).join('')}
-        </div>
-      </div>
-      <div class="prefs-group">
-        <span class="field-label">Font</span>
-        <div class="chip-row" role="group" aria-label="Font">
-          ${([['default', 'Default'], ['readable', 'Readable'], ['rounded', 'Rounded']] as const).map(([v, l]) => `<button type="button" class="choice-chip ${prefs.font === v ? 'is-selected' : ''}" data-action="pref-set" data-pref="font" data-value="${v}" aria-pressed="${prefs.font === v}">${l}</button>`).join('')}
-        </div>
-      </div>
-      <label class="prefs-toggle"><input type="checkbox" ${prefs.reduceMotion ? 'checked' : ''} data-action="pref-set" data-pref="reduceMotion" data-value="${prefs.reduceMotion ? '0' : '1'}" /><span><strong>Reduce motion</strong> — turn off animations and smooth scrolling</span></label>
-    </div>
     <div class="settings-block">
       <div class="settings-block-head"><h3>Your subjects</h3><span>${plural(ids.length, 'subject')}</span></div>
       <div class="profile-subject-edit">
@@ -149,6 +112,144 @@ function profilePanel(app: App): string {
       ${feedbackButton('Send feedback', 'btn btn-secondary')}
       ${app.ui.account?.is_admin ? `<button type="button" class="btn btn-primary" data-action="open-admin">${icon('shield-check')} Admin panel</button>` : ''}
     </div>
+  </div>`;
+}
+
+/** Theme, colour, background, text, layout, start page and (on Android) the app icon. */
+function personalisationPanel(_app: App): string {
+  const prefs = loadPrefs();
+  const android = isAndroidApp();
+  const themes = [
+    ['auto', 'Auto', 'monitor'],
+    ['light', 'Light', 'sun'],
+    ['dark', 'Dark', 'moon'],
+    ['contrast', 'High contrast', 'eye'],
+  ] as const;
+  const patterns = [
+    ['dots', 'Dots', 'Soft dotted paper'],
+    ['grid', 'Grid', 'Blueprint lines'],
+    ['plain', 'Plain', 'Clean, no pattern'],
+  ] as const;
+  const corners = [
+    ['round', 'Rounded', 'Soft default cards'],
+    ['soft', 'Soft', 'Calmer, tighter curves'],
+    ['sharp', 'Sharp', 'Crisp, squared edges'],
+  ] as const;
+  const starts = [
+    ['last', 'Last opened', 'clock'],
+    ['home', 'Home', 'house'],
+    ['recall', 'Recall', 'layers'],
+    ['timetable', 'Calendar', 'calendar-days'],
+    ['tasks', 'Tasks', 'list-checks'],
+    ['notes', 'Vault', 'notebook-pen'],
+    ['study', 'Study', 'timer'],
+    ['coach', 'Coach', 'compass'],
+  ] as const;
+  const themeLabel = themes.find(([key]) => key === prefs.theme)?.[1] || 'Dark';
+  const accentLabel = ACCENTS.find((a) => a.key === prefs.accent)?.label || 'Pine';
+  const pattern = prefs.pattern || 'dots';
+  const corner = prefs.corners || 'round';
+  const start = prefs.startPage || 'last';
+  const currentIcon = prefs.appIcon || 'midnight';
+  return `<div class="settings-section pers-section">
+    <div class="settings-intro">
+      <h3>${icon('palette')} Personalisation</h3>
+      <p>Make Keystone look and feel like yours. Theme, colour, background, text and layout all live here. Your choices save on this device and travel with your account when sync is on.</p>
+    </div>
+    <div class="pers-preview" data-pattern="${pattern}" aria-label="Live preview">
+      <div class="pers-preview-head">
+        <span class="pers-preview-brand"><span class="brand-mark">${brandMark()}</span><span><strong>Keystone</strong><small>Live preview</small></span></span>
+        <span class="pers-preview-tag">${icon('sparkles')} ${esc(themeLabel)} · ${esc(accentLabel)}</span>
+      </div>
+      <div class="pers-preview-card">
+        <span class="pers-preview-kicker">${icon('layers')} Flashcards</span>
+        <p class="pers-preview-q">Why is the keystone the most important stone in an arch?</p>
+        <div class="pers-preview-actions" aria-hidden="true">
+          <span class="btn btn-primary btn-sm">Reveal answer</span>
+          <span class="btn btn-secondary btn-sm">Skip</span>
+          <span class="pers-preview-chip">${icon('check')} Good</span>
+        </div>
+      </div>
+    </div>
+    <div class="settings-block pers-block">
+      <div class="settings-block-head"><h3>${icon('sun-moon')} Theme &amp; colour</h3><span>${esc(themeLabel)} · ${esc(accentLabel)}</span></div>
+      <div class="theme-picker theme-picker-4" role="group" aria-label="Theme">
+        ${themes.map(([key, label, ic]) => {
+          const active = prefs.theme === key;
+          return `<button type="button" class="theme-option ${active ? 'is-active' : ''}" data-action="theme-set" data-theme="${key}" aria-pressed="${active}">${icon(ic)}<span>${label}</span></button>`;
+        }).join('')}
+      </div>
+      <p class="field-help">${icon('info')} <span><strong>Auto</strong> follows the light or dark setting on this device. Dark is the standard Keystone look.</span></p>
+      <span class="field-label pers-sub-label">Accent colour</span>
+      <div class="theme-picker accent-picker accent-picker-grid" role="group" aria-label="Accent colour">
+        ${ACCENTS.map((a) => {
+          const active = (prefs.accent || 'pine') === a.key;
+          return `<button type="button" class="theme-option ${active ? 'is-active' : ''}" data-action="accent-set" data-accent="${a.key}" aria-pressed="${active}"><span class="accent-swatch" style="background:${a.swatch}"></span><span>${esc(a.label)}</span></button>`;
+        }).join('')}
+      </div>
+    </div>
+    <div class="settings-block pers-block">
+      <div class="settings-block-head"><h3>${icon('type')} Text &amp; layout</h3><span>Readability</span></div>
+      <div class="prefs-group">
+        <span class="field-label">Text size</span>
+        <div class="chip-row" role="group" aria-label="Text size">
+          ${([['sm', 'Small'], ['md', 'Standard'], ['lg', 'Large']] as const).map(([v, l]) => `<button type="button" class="choice-chip ${prefs.fontSize === v ? 'is-selected' : ''}" data-action="pref-set" data-pref="fontSize" data-value="${v}" aria-pressed="${prefs.fontSize === v}">${l}</button>`).join('')}
+        </div>
+      </div>
+      <div class="prefs-group">
+        <span class="field-label">Font</span>
+        <div class="chip-row" role="group" aria-label="Font">
+          ${([['default', 'Default'], ['readable', 'Readable'], ['rounded', 'Rounded']] as const).map(([v, l]) => `<button type="button" class="choice-chip ${prefs.font === v ? 'is-selected' : ''}" data-action="pref-set" data-pref="font" data-value="${v}" aria-pressed="${prefs.font === v}">${l}</button>`).join('')}
+        </div>
+      </div>
+      <div class="prefs-group">
+        <span class="field-label">Layout density</span>
+        <div class="chip-row" role="group" aria-label="Layout density">
+          ${([['comfortable', 'Comfortable'], ['compact', 'Compact']] as const).map(([v, l]) => `<button type="button" class="choice-chip ${prefs.density === v ? 'is-selected' : ''}" data-action="pref-set" data-pref="density" data-value="${v}" aria-pressed="${prefs.density === v}">${l}</button>`).join('')}
+        </div>
+      </div>
+      <label class="prefs-toggle"><input type="checkbox" ${prefs.reduceMotion ? 'checked' : ''} data-action="pref-set" data-pref="reduceMotion" data-value="${prefs.reduceMotion ? '0' : '1'}" /><span><strong>Reduce motion</strong> — turn off animations and smooth scrolling</span></label>
+    </div>
+    <div class="settings-block pers-block">
+      <div class="settings-block-head"><h3>${icon('layout-grid')} Background &amp; corners</h3><span>${esc(patterns.find(([key]) => key === pattern)?.[1] || 'Dots')} · ${esc(corners.find(([key]) => key === corner)?.[1] || 'Rounded')}</span></div>
+      <div class="pers-choice-grid pers-choice-3" role="group" aria-label="Background pattern">
+        ${patterns.map(([key, label, hint]) => {
+          const active = pattern === key;
+          return `<button type="button" class="pers-choice ${active ? 'is-active' : ''}" data-action="pref-set" data-pref="pattern" data-value="${key}" aria-pressed="${active}"><span class="pers-choice-art pers-pattern-art" data-pattern="${key}"></span><span><strong>${label}</strong><small>${hint}</small></span></button>`;
+        }).join('')}
+      </div>
+      <span class="field-label pers-sub-label">Corner style</span>
+      <div class="pers-choice-grid pers-choice-3" role="group" aria-label="Corner style">
+        ${corners.map(([key, label, hint]) => {
+          const active = corner === key;
+          return `<button type="button" class="pers-choice ${active ? 'is-active' : ''}" data-action="pref-set" data-pref="corners" data-value="${key}" aria-pressed="${active}"><span class="pers-choice-art pers-corner-art" data-corners-sample="${key}"><i></i><i></i></span><span><strong>${label}</strong><small>${hint}</small></span></button>`;
+        }).join('')}
+      </div>
+    </div>
+    <div class="settings-block pers-block">
+      <div class="settings-block-head"><h3>${icon('compass')} Start page</h3><span>${esc(starts.find(([key]) => key === start)?.[1] || 'Last opened')}</span></div>
+      <p class="field-help">${icon('info')} <span>Where Keystone opens when you start it from its icon. Links and home screen widgets still open their own page.</span></p>
+      <div class="chip-row pers-start-grid" role="group" aria-label="Start page">
+        ${starts.map(([key, label, ic]) => {
+          const active = start === key;
+          return `<button type="button" class="choice-chip pers-start-chip ${active ? 'is-selected' : ''}" data-action="pref-set" data-pref="startPage" data-value="${key}" aria-pressed="${active}">${icon(ic)} ${label}</button>`;
+        }).join('')}
+      </div>
+    </div>
+    ${android ? `<div class="settings-block pers-block pers-icon-block">
+      <div class="settings-block-head"><h3>${icon('smartphone')} App icon</h3><span>Android home screen</span></div>
+      <p class="field-help">${icon('info')} <span>Pick the Keystone icon on your home screen. It is the same arch-and-book logo in different colours: dark, light and bright variants. Your launcher can take a few seconds to show the new icon.</span></p>
+      <div class="app-icon-grid" role="group" aria-label="App icon">
+        ${APP_ICONS.map((a) => {
+          const active = currentIcon === a.key;
+          return `<button type="button" class="app-icon-option ${active ? 'is-active' : ''}" data-action="app-icon-set" data-icon="${a.key}" aria-pressed="${active}">
+            <span class="app-icon-art">${appIconSvg(a.key)}</span>
+            <span class="app-icon-copy"><strong>${esc(a.label)}</strong><small>${esc(a.hint)}</small></span>
+            <span class="app-icon-check" aria-hidden="true">${active ? icon('check') : ''}</span>
+          </button>`;
+        }).join('')}
+      </div>
+    </div>` : ''}
   </div>`;
 }
 
@@ -412,6 +513,7 @@ export function renderSettingsModal(app: App): string {
   const tab = app.ui.settingsTab;
   const tabs: { id: typeof tab; label: string; icon: string }[] = [
     { id: 'profile', label: 'Profile & subjects', icon: 'user-round' },
+    { id: 'personalisation', label: 'Personalisation', icon: 'palette' },
     { id: 'notifications', label: 'Notifications', icon: 'bell' },
     { id: 'emails', label: 'Emails', icon: 'mail' },
     { id: 'security', label: 'Security', icon: 'shield-check' },
@@ -429,7 +531,7 @@ export function renderSettingsModal(app: App): string {
           <div class="settings-nav-foot">${icon('shield-check')}<span>Your data stays on your device unless you sign in and keep cloud sync on.</span></div>
         </nav>
         <div class="settings-content">
-          ${tab === 'profile' ? profilePanel(app) : tab === 'notifications' ? notificationsPanel(app) : tab === 'emails' ? emailsPanel(app) : tab === 'security' ? securityPanel(app) : tab === 'timetable' ? timetablePanel(app) : tab === 'ai' ? aiPanel(app) : tab === 'data' ? dataPanel(app) : aboutPanel(app)}
+          ${tab === 'profile' ? profilePanel(app) : tab === 'personalisation' ? personalisationPanel(app) : tab === 'notifications' ? notificationsPanel(app) : tab === 'emails' ? emailsPanel(app) : tab === 'security' ? securityPanel(app) : tab === 'timetable' ? timetablePanel(app) : tab === 'ai' ? aiPanel(app) : tab === 'data' ? dataPanel(app) : aboutPanel(app)}
         </div>
       </div>
     </div>

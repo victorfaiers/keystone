@@ -61,7 +61,8 @@ import { renderFeedbackModal } from './views/feedback';
 import { loadRevisionStore, revisionLoad } from './revision';
 import { closeSavedVideo } from './videoTools';
 import { PAPER_SUBJECTS, firstPaperId } from './data/paperSubjects';
-import { applyTheme, loadActiveAttempt, localDateInput } from './examStore';
+import { applyTheme, loadActiveAttempt, loadPrefs, localDateInput } from './examStore';
+import { syncAppIcon } from './appIcon';
 import { pomoTargetText } from './views/pomodoro';
 import { renderCalendarEventModal, renderCalendarPickModal, renderCalendarTipsModal, renderRevisionBlockModal, renderRevisionPlanModal, renderTimetable, renderTimetableGuideModal, renderTimetableImportModal, renderWeeklyPlanModal } from './views/timetable';
 import { bindWeeklyPlanDrag } from './weeklyPlanDrag';
@@ -140,7 +141,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.52';
+  version = '0.1.53';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -189,6 +190,8 @@ export class App {
     // so a big card update never slows down the app opening.
     // Synced preferences may differ from the early mirror read before the engine started.
     applyTheme();
+    // Android: make sure the launcher shows the icon saved in Personalisation (for example after an app update).
+    void syncAppIcon(loadPrefs().appIcon);
     app.ui = app.defaultUi();
     if (app.ws.profile) {
       try {
@@ -471,7 +474,10 @@ export class App {
   defaultUi(): UIState {
     const saved = loadJson<{ route?: Route; focus?: FocusState }>(STORAGE.ui, {});
     const meta = getCloudMeta();
-    const route = this.routeFromHash() || (saved.route && ROUTES.includes(saved.route) ? saved.route : 'home');
+    const prefs = loadPrefs();
+    // A chosen start page wins over the last opened page when the app starts without a page link.
+    const startPage = prefs.startPage && prefs.startPage !== 'last' && (ROUTES as string[]).includes(prefs.startPage) ? (prefs.startPage as Route) : null;
+    const route = this.routeFromHash() || startPage || (saved.route && ROUTES.includes(saved.route) ? saved.route : 'home');
     const pomodoro = clampConfig(loadPomo().config);
     let focus: FocusState = { mode: 'focus', total: pomodoro.focusMin * 60, remaining: pomodoro.focusMin * 60, running: false, round: 0, endsAt: null };
     if (saved.focus && typeof saved.focus.total === 'number' && typeof saved.focus.remaining === 'number') {
@@ -2162,7 +2168,7 @@ export class App {
     const tab = this.pendingSettingsTab;
     this.pendingSettingsTab = '';
     if (!tab) return;
-    const allowed = ['profile', 'notifications', 'emails', 'security', 'ai', 'timetable', 'data', 'about'];
+    const allowed = ['profile', 'personalisation', 'notifications', 'emails', 'security', 'ai', 'timetable', 'data', 'about'];
     this.ui.settingsTab = (allowed.includes(tab) ? tab : 'profile') as typeof this.ui.settingsTab;
     this.ui.modal = 'settings';
     this.render();

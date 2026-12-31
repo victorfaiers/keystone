@@ -149,7 +149,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       case 'open-settings': {
         const tab = ds.tab;
         app.ui.modal = 'settings';
-        app.ui.settingsTab = tab === 'ai' || tab === 'data' || tab === 'timetable' || tab === 'about' || tab === 'notifications' || tab === 'emails' || tab === 'security' ? tab : 'profile';
+        app.ui.settingsTab = tab === 'ai' || tab === 'data' || tab === 'timetable' || tab === 'about' || tab === 'notifications' || tab === 'emails' || tab === 'security' || tab === 'personalisation' ? tab : 'profile';
         app.render();
         void loadAccountSettingsTab(app);
         break;
@@ -176,7 +176,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         break;
       }
       case 'settings-tab':
-        app.ui.settingsTab = (ds.tab as 'profile' | 'notifications' | 'emails' | 'security' | 'ai' | 'timetable' | 'data' | 'about') || 'profile';
+        app.ui.settingsTab = (ds.tab as 'profile' | 'personalisation' | 'notifications' | 'emails' | 'security' | 'ai' | 'timetable' | 'data' | 'about') || 'profile';
         app.ui.importErrorSettings = '';
         app.render();
         void loadAccountSettingsTab(app);

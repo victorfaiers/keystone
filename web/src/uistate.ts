@@ -475,7 +475,7 @@ export interface UIState {
   authGate: boolean;
   onboarding: OnboardingDraft | null;
   modal: ModalKind | null;
-  settingsTab: 'profile' | 'notifications' | 'emails' | 'security' | 'ai' | 'timetable' | 'data' | 'about';
+  settingsTab: 'profile' | 'personalisation' | 'notifications' | 'emails' | 'security' | 'ai' | 'timetable' | 'data' | 'about';
   syncTab: SyncTab;
   subjectModalId: string | null;
   syncDraft: SyncDraft;

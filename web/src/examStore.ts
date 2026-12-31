@@ -568,9 +568,19 @@ export type AccentName = 'pine' | 'cobalt' | 'plum' | 'amber' | 'rose' | 'slate'
 export type FontSizeName = 'sm' | 'md' | 'lg';
 export type DensityName = 'comfortable' | 'compact';
 export type FontName = 'default' | 'readable' | 'rounded';
+export type ThemeName = 'auto' | 'light' | 'dark' | 'contrast';
+export type PatternName = 'dots' | 'grid' | 'plain';
+export type CornersName = 'round' | 'soft' | 'sharp';
+export type StartPageName = 'last' | 'home' | 'recall' | 'timetable' | 'tasks' | 'notes' | 'coach' | 'study';
+export type AppIconName = 'midnight' | 'paper' | 'amber' | 'pine' | 'cobalt' | 'plum' | 'rose';
+
+export const PATTERN_KEYS: PatternName[] = ['dots', 'grid', 'plain'];
+export const CORNERS_KEYS: CornersName[] = ['round', 'soft', 'sharp'];
+export const START_PAGE_KEYS: StartPageName[] = ['last', 'home', 'recall', 'timetable', 'tasks', 'notes', 'coach', 'study'];
+export const APP_ICON_KEYS: AppIconName[] = ['midnight', 'paper', 'amber', 'pine', 'cobalt', 'plum', 'rose'];
 
 export interface LocalPrefs {
-  theme: 'light' | 'dark' | 'contrast';
+  theme: ThemeName;
   accent?: AccentName;
   /** Text size across the app. */
   fontSize?: FontSizeName;
@@ -580,6 +590,14 @@ export interface LocalPrefs {
   reduceMotion?: boolean;
   /** Body font. */
   font?: FontName;
+  /** Pattern behind the cards. */
+  pattern?: PatternName;
+  /** Corner roundness for cards and controls. */
+  corners?: CornersName;
+  /** Page that opens when the app starts without a link to a page. */
+  startPage?: StartPageName;
+  /** Android home screen icon. */
+  appIcon?: AppIconName;
 }
 
 export const ACCENTS: { key: AccentName; label: string; swatch: string }[] = [
@@ -593,14 +611,35 @@ export const ACCENTS: { key: AccentName; label: string; swatch: string }[] = [
 
 export function loadPrefs(): LocalPrefs {
   const raw = readStore<Partial<LocalPrefs>>(STORAGE.prefs, {});
-  // Dark is the default look. A saved light or contrast choice is kept.
-  const theme = raw.theme === 'light' || raw.theme === 'contrast' ? raw.theme : 'dark';
+  // Dark is the default look. A saved light, contrast or auto choice is kept.
+  const theme: ThemeName = raw.theme === 'light' || raw.theme === 'contrast' || raw.theme === 'auto' ? raw.theme : 'dark';
   const accent: AccentName = ACCENTS.some((a) => a.key === raw.accent) ? (raw.accent as AccentName) : 'pine';
   const fontSize: FontSizeName = raw.fontSize === 'sm' || raw.fontSize === 'lg' ? raw.fontSize : 'md';
   const density: DensityName = raw.density === 'compact' ? 'compact' : 'comfortable';
   const font: FontName = raw.font === 'readable' || raw.font === 'rounded' ? raw.font : 'default';
-  return { theme, accent, fontSize, density, reduceMotion: raw.reduceMotion === true, font };
+  const pattern: PatternName = raw.pattern === 'grid' || raw.pattern === 'plain' ? raw.pattern : 'dots';
+  const corners: CornersName = raw.corners === 'soft' || raw.corners === 'sharp' ? raw.corners : 'round';
+  const startPage: StartPageName = START_PAGE_KEYS.includes(raw.startPage as StartPageName) ? (raw.startPage as StartPageName) : 'last';
+  const appIcon: AppIconName = APP_ICON_KEYS.includes(raw.appIcon as AppIconName) ? (raw.appIcon as AppIconName) : 'midnight';
+  return { theme, accent, fontSize, density, reduceMotion: raw.reduceMotion === true, font, pattern, corners, startPage, appIcon };
 }
+
+/** True when the device asks for light colours. */
+function systemPrefersLight(): boolean {
+  try {
+    return typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-color-scheme: light)').matches);
+  } catch {
+    return false;
+  }
+}
+
+/** Turn a saved theme choice into the colours that are shown. Auto follows the device. */
+export function resolveTheme(theme: ThemeName): 'light' | 'dark' | 'contrast' {
+  if (theme === 'auto') return systemPrefersLight() ? 'light' : 'dark';
+  return theme;
+}
+
+let autoThemeBound = false;
 
 export function savePrefs(prefs: LocalPrefs): void {
   writeStore(STORAGE.prefs, prefs);
@@ -610,14 +649,29 @@ export function savePrefs(prefs: LocalPrefs): void {
 export function applyTheme(prefs: LocalPrefs = loadPrefs()): void {
   if (typeof document === 'undefined') return;
   const html = document.documentElement;
-  html.dataset.theme = prefs.theme;
+  const theme = resolveTheme(prefs.theme);
+  html.dataset.theme = theme;
+  html.dataset.themeChoice = prefs.theme;
   html.dataset.accent = prefs.accent || 'pine';
   html.dataset.fontsize = prefs.fontSize || 'md';
   html.dataset.density = prefs.density || 'comfortable';
   html.dataset.motion = prefs.reduceMotion ? 'reduce' : 'full';
   html.dataset.font = prefs.font || 'default';
+  html.dataset.pattern = prefs.pattern || 'dots';
+  html.dataset.corners = prefs.corners || 'round';
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', prefs.theme === 'light' ? '#f3f5f7' : prefs.theme === 'dark' ? '#0f141a' : '#000000');
+  if (meta) meta.setAttribute('content', theme === 'light' ? '#f3f5f7' : theme === 'dark' ? '#0f141a' : '#000000');
+  // When Auto is on, follow a change to the device light/dark setting straight away.
+  if (!autoThemeBound && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    autoThemeBound = true;
+    try {
+      window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+        if (loadPrefs().theme === 'auto') applyTheme();
+      });
+    } catch {
+      /* older browsers without addEventListener on MediaQueryList */
+    }
+  }
 }
 
 export function loadNotices(): Record<string, boolean> {
