@@ -286,3 +286,124 @@ async fn admin_email_settings_are_saved_privately_and_only_for_admins() {
     assert_eq!(body["config"]["key_hint"], "••••-key");
     assert_eq!(body["config"]["provider"], "brevo");
 }
+
+fn last_code(dir: &TempDir, email: &str) -> String {
+    let (subject, _html, status) = state_in(dir).db.latest_email(email, "login_code").unwrap().expect("code email");
+    assert_eq!(status, "sent");
+    let code: String = subject.chars().filter(|c| c.is_ascii_digit()).take(6).collect();
+    assert_eq!(code.len(), 6, "code in subject: {subject}");
+    code
+}
+
+#[tokio::test]
+async fn password_change_and_reset_forget_trusted_devices_and_sessions() {
+    use_capture();
+    let dir = TempDir::new().unwrap();
+    let app = build_router(state_in(&dir));
+    let email = "maya@example.com";
+    let token = register(&app, "Maya", email, "longenough1").await;
+    let (status, _, _) = call(&app, req("POST", "/api/account/security", Some(&token), Some(json!({ "two_factor": true })))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Sign in from a new address, check the code, and keep the trusted-device cookie.
+    let (_, body, _) = call(&app, login_req(email, "longenough1", "1.1.1.1", None)).await;
+    let challenge = body["challenge"].as_str().expect("challenge").to_string();
+    let code = last_code(&dir, email);
+    let (status, _, headers) = call(&app, req("POST", "/api/auth/login/verify", Some(""), Some(json!({ "challenge": challenge, "code": code })))).await;
+    assert_eq!(status, StatusCode::OK);
+    let device = cookie_from(&headers, "ks_device").expect("device cookie");
+    let (_, body, _) = call(&app, login_req(email, "longenough1", "1.1.1.1", Some(&device))).await;
+    assert!(body["challenge"].is_null(), "trusted device skips the code");
+
+    // Changing the password forgets every trusted device and other sessions.
+    let (status, body, _) = call(&app, req("POST", "/api/account/password", Some(&token), Some(json!({ "current": "longenough1", "new": "secondpass99" })))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body, _) = call(&app, login_req(email, "secondpass99", "1.1.1.1", Some(&device))).await;
+    assert_eq!(body["two_factor"], true, "old device cookie no longer skips the code: {body}");
+    assert!(body["token"].is_null());
+    let challenge = body["challenge"].as_str().expect("challenge").to_string();
+    let (status, body, _) = call(&app, req("GET", "/api/account/security", Some(&token), None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["devices"].as_array().map(|a| a.len()), Some(0), "devices: {body}");
+
+    // Check the new code: this device is trusted again.
+    let code = last_code(&dir, email);
+    let (status, _, headers) = call(&app, req("POST", "/api/auth/login/verify", Some(""), Some(json!({ "challenge": challenge, "code": code })))).await;
+    assert_eq!(status, StatusCode::OK);
+    let device2 = cookie_from(&headers, "ks_device").expect("device cookie");
+    let (_, body, _) = call(&app, login_req(email, "secondpass99", "1.1.1.1", Some(&device2))).await;
+    assert!(body["challenge"].is_null(), "new trusted device skips the code");
+
+    // A password reset forgets trusted devices and closes every session too.
+    let (status, body, _) = call(&app, req("POST", "/api/auth/forgot", Some(""), Some(json!({ "email": email })))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, html, _) = state_in(&dir).db.latest_email(email, "password_reset").unwrap().expect("reset email");
+    let marker = "reset=";
+    let start = html.find(marker).expect("reset link") + marker.len();
+    let reset_token: String = html[start..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '%').collect();
+    let (status, body, _) = call(&app, req("POST", "/api/auth/reset", Some(""), Some(json!({ "token": reset_token, "password": "finalpass1234" })))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body, _) = call(&app, login_req(email, "finalpass1234", "1.1.1.1", Some(&device2))).await;
+    assert_eq!(body["two_factor"], true, "device cookie is forgotten after a reset: {body}");
+    let (status, _, _) = call(&app, req("GET", "/api/account/security", Some(&token), None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "the old session is closed");
+}
+
+#[tokio::test]
+async fn two_factor_never_trusts_an_unknown_or_spoofed_network() {
+    use_capture();
+    let dir = TempDir::new().unwrap();
+    let app = build_router(state_in(&dir));
+    let email = "nora@example.com";
+    let token = register(&app, "Nora", email, "longenough1").await;
+    let (status, _, _) = call(&app, req("POST", "/api/account/security", Some(&token), Some(json!({ "two_factor": true })))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A client-sent X-Forwarded-For value is ignored: the proxy's last entry (1.1.1.1) is saved.
+    let (_, body, _) = call(&app, login_req(email, "longenough1", "9.9.9.9, 1.1.1.1", None)).await;
+    let challenge = body["challenge"].as_str().expect("challenge").to_string();
+    let code = last_code(&dir, email);
+    let (status, _, headers) = call(&app, req("POST", "/api/auth/login/verify", Some(""), Some(json!({ "challenge": challenge, "code": code })))).await;
+    assert_eq!(status, StatusCode::OK);
+    let device = cookie_from(&headers, "ks_device").expect("device cookie");
+
+    let (_, body, _) = call(&app, login_req(email, "longenough1", "8.8.8.8, 1.1.1.1", Some(&device))).await;
+    assert!(body["challenge"].is_null(), "same proxy hop skips the code even if the left value changes");
+
+    // A different last hop is a different network.
+    let (_, body, _) = call(&app, login_req(email, "longenough1", "1.1.1.1, 9.9.9.9", Some(&device))).await;
+    assert_eq!(body["two_factor"], true, "spoofed left entry does not help: {body}");
+
+    // No address at all on one side is not the same network: fail closed.
+    let bare = Request::builder()
+        .method("POST")
+        .uri("/api/auth/login")
+        .header("content-type", "application/json")
+        .header("x-keystone-token", "1")
+        .header("cookie", device.clone())
+        .body(Body::from(json!({ "email": email, "password": "longenough1" }).to_string()))
+        .unwrap();
+    let (_, body, _) = call(&app, bare).await;
+    assert_eq!(body["two_factor"], true, "unknown address needs a code: {body}");
+}
+
+#[tokio::test]
+async fn sign_in_code_emails_are_limited_per_account() {
+    use_capture();
+    let dir = TempDir::new().unwrap();
+    let app = build_router(state_in(&dir));
+    let email = "omar@example.com";
+    let token = register(&app, "Omar", email, "longenough1").await;
+    let (status, _, _) = call(&app, req("POST", "/api/account/security", Some(&token), Some(json!({ "two_factor": true })))).await;
+    assert_eq!(status, StatusCode::OK);
+    for i in 0..5 {
+        let ip = format!("10.0.0.{i}");
+        let (status, body, _) = call(&app, login_req(email, "longenough1", &ip, None)).await;
+        assert_eq!(status, StatusCode::OK, "attempt {i}: {body}");
+        assert_eq!(body["two_factor"], true, "attempt {i}");
+    }
+    // The sixth code in ten minutes is refused.
+    let (status, body, _) = call(&app, login_req(email, "longenough1", "10.0.0.99", None)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"], "too_many_codes");
+}

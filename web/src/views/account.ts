@@ -288,7 +288,7 @@ export function adminEmailPanel(app: App): string {
           <input class="input" id="admin-email-fromname" name="from_name" type="text" maxlength="60" value="${esc(draft.from_name || 'Keystone')}" placeholder="Keystone" /></div>
         <div class="field"><label class="field-label" for="admin-email-from">Sender email</label>
           <input class="input" id="admin-email-from" name="from_email" type="email" value="${esc(draft.from_email)}" placeholder="hello@yourdomain.com" spellcheck="false" /></div>
-        <div class="field"><label class="field-label" for="admin-email-url">App address (for links in emails)</label>
+        <div class="field"><label class="field-label" for="admin-email-url">App address (needed: links in emails use it)</label>
           <input class="input" id="admin-email-url" name="public_url" type="url" value="${esc(draft.public_url)}" placeholder="https://your-app-address" spellcheck="false" /></div>
         <div class="field" style="grid-column:1/-1"><label class="field-label" for="admin-email-key">API key ${cfg.has_key ? `<small>Saved ${esc(cfg.key_hint)} — leave empty to keep it</small>` : ''}</label>
           <input class="input" id="admin-email-key" name="api_key" type="password" value="" placeholder="${cfg.has_key ? 'Leave empty to keep the saved key' : 'Paste the API key from your provider'}" autocomplete="off" spellcheck="false" /></div>
@@ -297,7 +297,7 @@ export function adminEmailPanel(app: App): string {
         <button type="submit" class="btn btn-primary btn-sm" ${busy ? 'disabled' : ''}>${icon(busy ? 'loader-circle' : 'check', busy ? 'spin' : '')} Save email settings</button>
         ${cfg.has_key ? `<button type="button" class="btn btn-ghost btn-sm" data-action="admin-email-clear-key" ${busy ? 'disabled' : ''}>${icon('trash-2')} Remove saved key</button>` : ''}
       </div>
-      <p class="field-help">${icon('info')} <span>The key is stored in the server database and never shown again. Resend: create a free account, verify your domain, copy an API key. Brevo: Settings → SMTP &amp; API → API keys. Add SPF and DKIM records at your domain so emails land in the inbox, not spam.</span></p>
+      <p class="field-help">${icon('info')} <span>The key is stored in the server database and never shown again. All four fields are needed: emails stay off until the key, the sender email and the app address (for example <code>https://keystone.yourschool.org</code>) are saved. Resend: create a free account, verify your domain, copy an API key. Brevo: Settings → SMTP &amp; API → API keys. Add SPF and DKIM records at your domain so emails land in the inbox, not spam.</span></p>
     </form>
 
     <form class="admin-card email-test-form" data-form="admin-email-test" autocomplete="off">

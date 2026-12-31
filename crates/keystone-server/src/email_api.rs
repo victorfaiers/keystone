@@ -15,11 +15,13 @@ const RESET_MINUTES: i64 = 30;
 // ----------------------------- request helpers -----------------------------
 
 /// Client address as seen by the proxy in front of the server (empty when unknown).
+/// Uses the last `X-Forwarded-For` entry: the proxy in front of the server adds it, while
+/// anything to the left could have been sent by the client itself.
 pub fn client_ip(headers: &HeaderMap) -> String {
     headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
+        .and_then(|v| v.split(',').last())
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty() && v.len() <= 64)
         .or_else(|| headers.get("x-real-ip").and_then(|v| v.to_str().ok()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v.len() <= 64))
@@ -150,6 +152,16 @@ async fn send_login_code(state: &AppState, account: &Account, ip: &str, device: 
             StatusCode::SERVICE_UNAVAILABLE,
             "email_failed",
             "We could not send your sign-in code right now. Try again in a moment.",
+        ));
+    }
+    // At most five codes per account in ten minutes, counted for both new sign-ins and resends,
+    // so a known password cannot flood the inbox or burn the email quota.
+    let since = chrono::Utc::now().timestamp_millis() - 10 * 60 * 1000;
+    if state.db.emails_since(&account.id, "login_code", since).unwrap_or(0) >= 5 {
+        return Err(error_json(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_codes",
+            "You asked for several codes. Wait a few minutes, then try again.",
         ));
     }
     let code = random_code();
@@ -672,12 +684,14 @@ pub fn spawn_email_worker(state: AppState) {
 
 /// One worker pass. Public so tests can run it without waiting for the timer.
 pub async fn email_worker_tick(state: &AppState, check_releases: bool) {
+    let now = chrono::Utc::now();
+    let now_ms = now.timestamp_millis();
+    // The email log only needs a short memory: drop rows older than 30 days.
+    let _ = state.db.prune_emails(now_ms - 30 * 24 * 60 * 60 * 1000);
     let cfg = email::load_config(&state.db);
     if !cfg.ready() && !check_releases {
         return;
     }
-    let now = chrono::Utc::now();
-    let now_ms = now.timestamp_millis();
     let day_start = now.date_naive().and_hms_opt(0, 0, 0).map(|d| d.and_utc().timestamp_millis()).unwrap_or(now_ms);
     let hour = now.format("%H").to_string().parse::<i64>().unwrap_or(-1);
 
@@ -800,6 +814,11 @@ pub async fn notify_message(state: &AppState, from_name: &str, preview: &str, to
     }
     let Ok(Some(target)) = state.db.account_by_id(to_id) else { return };
     if target.deleted_at.is_some() {
+        return;
+    }
+    // At most one message email per person every ten minutes, however fast friends type.
+    let since = chrono::Utc::now().timestamp_millis() - 10 * 60 * 1000;
+    if state.db.emails_since(to_id, "message", since).unwrap_or(0) > 0 {
         return;
     }
     let unsub = email::unsubscribe_link(state, to_id, "social");
@@ -984,6 +1003,18 @@ mod tests {
         h2.insert(axum::http::header::USER_AGENT, "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1".parse().unwrap());
         assert_eq!(friendly_device(&h2), "Safari on iPhone or iPad");
         assert_eq!(friendly_device(&HeaderMap::new()), "Unknown device");
+    }
+
+    #[test]
+    fn client_ip_uses_the_last_proxy_hop() {
+        // A client can send its own X-Forwarded-For value; only the proxy's last entry counts.
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", "9.9.9.9, 203.0.113.7".parse().unwrap());
+        assert_eq!(client_ip(&h), "203.0.113.7");
+        let mut h2 = HeaderMap::new();
+        h2.insert("x-real-ip", "198.51.100.4".parse().unwrap());
+        assert_eq!(client_ip(&h2), "198.51.100.4");
+        assert_eq!(client_ip(&HeaderMap::new()), "");
     }
 
     #[test]

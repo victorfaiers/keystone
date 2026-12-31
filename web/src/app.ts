@@ -755,7 +755,9 @@ export class App {
   // ----------------------------- rendering -----------------------------
 
   render(): void {
-    if (this.ui.authGate && !this.ui.account) {
+    // The reset screen shows even when this browser still holds a cached session: the link
+    // came from an email and must open the form, not the home screen.
+    if ((this.ui.authGate && !this.ui.account) || this.isResetFlow()) {
       this.root.innerHTML = `${renderAuthGate(this)}${this.renderModal()}<div class="toasts" id="toast-root">${this.toastItemsHtml()}</div>`;
       mountIcons();
       this.applyFocusAfter();
@@ -2117,8 +2119,9 @@ export class App {
       }
       const outcome = await this.applyAccountSession(data as AccountPayload);
       if (this.ui) {
-        // The session was checked in the background after an instant start: open the desk now.
-        if (this.ui.account) this.ui.authGate = false;
+        // The session was checked in the background after an instant start: open the desk now,
+        // unless an emailed reset link is open on screen.
+        if (this.ui.account && !this.isResetFlow()) this.ui.authGate = false;
         if (!this.isTyping()) this.render();
         else this.refreshSyncPillDom();
       }
@@ -2142,6 +2145,11 @@ export class App {
     this.ui.modal = 'settings';
     this.render();
     void import('./actions-account').then((m) => m.loadAccountSettingsTab(this));
+  }
+
+  /** True while an emailed reset link is open. It keeps its screen even when signed in. */
+  isResetFlow(): boolean {
+    return this.ui.authMode === 'reset' && Boolean(this.ui.authFlow.resetToken);
   }
 
   /** Check an emailed reset link and show the form or an expired message. */

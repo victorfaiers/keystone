@@ -1,6 +1,6 @@
 import type { App } from './app';
 import {
-  STORAGE, accountAuth, accountForgot, accountReset, accountRestoreCloud, accountSyncSettings, aiChat, apiFetch, buildMessages, clearDeviceWorkspace, clearNativeStorage, isTwoFactorChallenge, loginResend, loginVerify,
+  STORAGE, accountAuth, accountForgot, accountReset, accountRestoreCloud, accountSyncSettings, aiChat, apiFetch, buildMessages, clearAccountCache, clearDeviceWorkspace, clearNativeStorage, isTwoFactorChallenge, loginResend, loginVerify,
   command, createLocalBackup, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
   getCloudMeta, installNativeUpdate, isAiConfigured, isAppShell, isNewerVersion, isOnline, loadOwnAiKey, nativeInvoke,
   setGuestMode, startServerUpdate, testOwnAiKey,
@@ -14,7 +14,7 @@ import { cardMatchesSubject, cardsForSubject, decodePlacement, displayedCardSubj
 import { choiceQuestion } from './choiceCards';
 import { handleCustomAction, handleCustomChange, handleCustomForm } from './actions-admin';
 import { handleAvatarFile, handleProfileAction, handleProfileChange, handleProfileForm, handleProfileInput, profileBoot } from './actions-profile';
-import { handleAccountAction, handleAccountChange, handleAccountForm, loadAccountSettingsTab } from './actions-account';
+import { handleAccountAction, handleAccountChange, handleAccountForm, loadAccountSettingsTab, resetAccountPanels } from './actions-account';
 import { handleCoachAction } from './coach';
 import { saveLocalProfile } from './profileStore';
 import { notifyUpdateAvailable } from './notifications';
@@ -2386,6 +2386,14 @@ async function submitAuthReset(app: App, form: HTMLFormElement): Promise<void> {
     app.ui.authMode = 'login';
     app.ui.authFlow = { challenge: '', emailHint: '', message: 'Your password is changed. Log in with your new password.', error: '', busy: false, resetToken: '', resetChecked: true };
     app.ui.authError = '';
+    // A reset closes every session, including this browser's. Drop the local copy of the
+    // account so the log-in screen shows at once instead of a stale home page.
+    if (app.ui.account) {
+      clearAccountCache();
+      app.ui.account = null;
+      app.ui.authGate = true;
+      resetAccountPanels(app);
+    }
   } catch (error) {
     app.ui.authError = errMsg(error);
     flow.busy = false;

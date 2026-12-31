@@ -1071,6 +1071,10 @@ impl Db {
             "DELETE FROM workspaces WHERE id IN (SELECT workspace FROM users WHERE deleted_at IS NOT NULL AND deleted_at < ?1)",
             params![cutoff_ms],
         );
+        let _ = conn.execute(
+            "DELETE FROM email_outbox WHERE user_id IN (SELECT id FROM users WHERE deleted_at IS NOT NULL AND deleted_at < ?1)",
+            params![cutoff_ms],
+        );
         let removed = conn
             .execute("DELETE FROM users WHERE deleted_at IS NOT NULL AND deleted_at < ?1", params![cutoff_ms])
             .map_err(|e| AuthError::Internal(format!("Could not purge deleted accounts: {e}")))?;
@@ -2009,15 +2013,31 @@ impl Db {
     }
 
     /// Update status after a send attempt: `status` is `sent`, `failed` or `skipped`.
-    pub fn finish_email(&self, id: &str, status: &str, error: &str) -> Result<(), AuthError> {
+    /// The message body (which can hold a one-time sign-in code or reset link) is dropped
+    /// unless `keep_body` is true, so only the short log stays in the database.
+    pub fn finish_email(&self, id: &str, status: &str, error: &str, keep_body: bool) -> Result<(), AuthError> {
         let conn = self.lock()?;
         let sent_at: Option<i64> = if status == "sent" { Some(now_ms() as i64) } else { None };
-        conn.execute(
-            "UPDATE email_outbox SET status = ?1, error = ?2, sent_at = COALESCE(?3, sent_at) WHERE id = ?4",
-            params![status, error, sent_at, id],
-        )
+        if keep_body {
+            conn.execute(
+                "UPDATE email_outbox SET status = ?1, error = ?2, sent_at = COALESCE(?3, sent_at) WHERE id = ?4",
+                params![status, error, sent_at, id],
+            )
+        } else {
+            conn.execute(
+                "UPDATE email_outbox SET status = ?1, error = ?2, sent_at = COALESCE(?3, sent_at), html = '', text = '' WHERE id = ?4",
+                params![status, error, sent_at, id],
+            )
+        }
         .map_err(|e| AuthError::Internal(format!("Could not update the email log: {e}")))?;
         Ok(())
+    }
+
+    /// Remove email log rows older than `before_ms` (the background worker keeps 30 days).
+    pub fn prune_emails(&self, before_ms: i64) -> Result<usize, AuthError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM email_outbox WHERE created_at < ?1", params![before_ms])
+            .map_err(|e| AuthError::Internal(format!("Could not tidy the email log: {e}")))
     }
 
     /// How many emails of one kind were sent (or queued) to an account since `since_ms`.
@@ -2189,7 +2209,13 @@ impl Db {
             .map_err(|e| AuthError::Internal(format!("Could not read the device: {e}")))?;
         match row {
             Some((owner, saved_ip, expires_at)) if owner == user_id && expires_at > now => {
-                let same_ip = saved_ip.is_empty() || ip.is_empty() || saved_ip == ip;
+                // Fail closed: an unknown address on either side is not the same network. When
+                // the server has no address for both (local use without a proxy), keep trusting it.
+                let same_ip = if saved_ip.is_empty() || ip.is_empty() {
+                    saved_ip.is_empty() && ip.is_empty()
+                } else {
+                    saved_ip == ip
+                };
                 if same_ip {
                     let _ = conn.execute("UPDATE trusted_devices SET last_seen_at = ?1 WHERE token_hash = ?2", params![now, hash]);
                     Ok(true)
@@ -2289,6 +2315,10 @@ impl Db {
             .map_err(|e| AuthError::Internal(format!("Could not close the old sessions: {e}")))?;
         tx.execute("DELETE FROM login_challenges WHERE user_id = ?1", params![user_id])
             .map_err(|e| AuthError::Internal(format!("Could not close the old sign-in checks: {e}")))?;
+        // A password reset must forget trusted devices too, so an old device cookie cannot
+        // skip two-factor sign-in with the new password.
+        tx.execute("DELETE FROM trusted_devices WHERE user_id = ?1", params![user_id])
+            .map_err(|e| AuthError::Internal(format!("Could not forget the old devices: {e}")))?;
         tx.commit().map_err(|e| AuthError::Internal(format!("Could not save the new password: {e}")))?;
         Ok(true)
     }
@@ -2313,6 +2343,9 @@ impl Db {
             _ => tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id]),
         }
         .map_err(|e| AuthError::Internal(format!("Could not close the old sessions: {e}")))?;
+        // Changing the password forgets every trusted device: the next sign-in asks for a code.
+        tx.execute("DELETE FROM trusted_devices WHERE user_id = ?1", params![user_id])
+            .map_err(|e| AuthError::Internal(format!("Could not forget the old devices: {e}")))?;
         tx.commit().map_err(|e| AuthError::Internal(format!("Could not save the new password: {e}")))?;
         Ok(true)
     }

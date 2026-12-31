@@ -312,7 +312,9 @@ Notes:
 ### Email, password reset and two-factor sign-in
 
 Email is optional and set up once by the admin: **Admin panel → Email**, choose Resend or
-Brevo, paste the API key, sender address and app address, then press **Save**. The same
+Brevo, paste the API key, enter the sender address and the app address, then press
+**Save**. All four fields are needed before emails turn on (links in emails use the app
+address, and a localhost address is refused). The same
 values can be given as environment variables (`KEYSTONE_EMAIL_PROVIDER`,
 `KEYSTONE_EMAIL_API_KEY`, `KEYSTONE_EMAIL_FROM`, `KEYSTONE_EMAIL_FROM_NAME`,
 `KEYSTONE_PUBLIC_URL`) when nothing is saved in the admin panel. Add SPF and DKIM records
@@ -330,13 +332,18 @@ for your sending domain at your email provider so messages reach the inbox.
 - **Two-factor sign-in** is optional in **Settings → Security**. When on, a new device or a
   new network gets a 6-digit code by email. The device is remembered with an HttpOnly
   `ks_device` cookie for 12 months and skips the code on the same network. Trusted devices
-  can be forgotten in Settings → Security; changing the password signs out other devices
-  and forgets them.
+  can be forgotten in Settings → Security; changing or resetting the password signs out
+  other devices and forgets them.
 - **What's new** (More → What's new) and the update email list new features from GitHub
   releases, with technical lines removed. A release with no student-friendly notes shows
   a short general line.
+- **Email log**: the server keeps a short log of sent emails (recipient, subject, type,
+  status, time and any error). The content of an email, including any one-time code or
+  reset link, is deleted as soon as a send attempt finishes; log rows are deleted after
+  30 days and when a deleted account is purged.
 - **Testing without sending**: set `KEYSTONE_EMAIL_CAPTURE=1` to record emails in the
-  outbox without a network call.
+  outbox without a network call (the captured body stays in the local log for previews
+  and tests).
 
 ## 4. Obsidian notes
 

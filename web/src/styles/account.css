@@ -22,7 +22,6 @@
 .ks-modal-stable .modal,
 .ks-modal-stable .modal-backdrop .modal,
 .ks-modal-stable .sheet-backdrop .modal { animation: none !important; }
-.ks-modal-stable .modal-backdrop { backdrop-filter: blur(2px); }
 
 /* ----------------------------- login screen ----------------------------- */
 

@@ -36,10 +36,22 @@ pub struct EmailConfig {
 
 impl EmailConfig {
     /// True when the service has everything it needs to send a message.
+    /// The app address is required too: every email carries links to the app, and a
+    /// localhost address would give students links that do not work.
     pub fn ready(&self) -> bool {
         matches!(self.provider.as_str(), "resend" | "brevo")
             && !self.api_key.trim().is_empty()
             && self.from_email.contains('@')
+            && self.has_link_url()
+    }
+
+    /// True when `public_url` is an http(s) address that is not localhost.
+    pub fn has_link_url(&self) -> bool {
+        let raw = self.public_url.trim().to_lowercase();
+        (raw.starts_with("https://") || raw.starts_with("http://"))
+            && !raw.contains("localhost")
+            && !raw.contains("127.0.0.1")
+            && !raw.contains("0.0.0.0")
     }
 
     pub fn provider_label(&self) -> &'static str {
@@ -157,27 +169,30 @@ pub async fn send(
     text: &str,
 ) -> Result<(), String> {
     let id = format!("mail-{}", uuid::Uuid::new_v4().simple());
+    // Test and preview servers can capture mail without calling a provider. The captured
+    // body stays in the local log so the preview and tests can read the code or link; for
+    // real sends the body is dropped as soon as the attempt finishes.
+    let capture = std::env::var("KEYSTONE_EMAIL_CAPTURE").ok().as_deref() == Some("1");
     if let Err(e) = state.db.enqueue_email(&id, user_id, to, kind, subject, html, text) {
         return Err(msg(e));
     }
     let cfg = load_config(&state.db);
     if !cfg.ready() {
         let reason = "The email service is not set up yet.".to_string();
-        let _ = state.db.finish_email(&id, "skipped", &reason);
+        let _ = state.db.finish_email(&id, "skipped", &reason, capture);
         return Err(reason);
     }
-    // Test and preview servers can capture mail without calling a provider.
-    if std::env::var("KEYSTONE_EMAIL_CAPTURE").ok().as_deref() == Some("1") {
-        let _ = state.db.finish_email(&id, "sent", "");
+    if capture {
+        let _ = state.db.finish_email(&id, "sent", "", true);
         return Ok(());
     }
     match deliver(&state.http, &cfg, to, subject, html, text).await {
         Ok(()) => {
-            let _ = state.db.finish_email(&id, "sent", "");
+            let _ = state.db.finish_email(&id, "sent", "", false);
             Ok(())
         }
         Err(reason) => {
-            let _ = state.db.finish_email(&id, "failed", &reason);
+            let _ = state.db.finish_email(&id, "failed", &reason, false);
             Err(reason)
         }
     }
@@ -661,6 +676,23 @@ mod tests {
         let items = clean_release_items("just some text without bullets\n- chore: update deps", &[]);
         assert_eq!(items.len(), 1);
         assert!(items[0].contains("improvements"));
+    }
+
+    fn cfg_with(url: &str) -> EmailConfig {
+        EmailConfig { provider: "resend".into(), api_key: "re_test".into(), from_email: "hello@keystone.test".into(), from_name: "Keystone".into(), public_url: url.into() }
+    }
+
+    #[test]
+    fn ready_needs_a_real_app_address() {
+        assert!(cfg_with("https://app.keystone.test").ready());
+        assert!(cfg_with("https://app.keystone.test/").ready());
+        // Without an app address (or with a localhost one) links in emails would not work.
+        assert!(!cfg_with("").ready());
+        assert!(!cfg_with("http://localhost:3000").ready());
+        assert!(!cfg_with("http://127.0.0.1:3000").ready());
+        let mut no_key = cfg_with("https://app.keystone.test");
+        no_key.api_key = "".into();
+        assert!(!no_key.ready());
     }
 
     #[test]
