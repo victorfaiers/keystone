@@ -1,5 +1,6 @@
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import logoPalettes from './logoPalettes.json';
 
 /** HTML-escape any value for safe insertion into a template string. */
 /** Remove exam specification codes (for example 8463, 1HI0, J836) from a student-facing label. */
@@ -188,32 +189,76 @@ export function icon(name: string, cls = ''): string {
 
 /** Colours for one Keystone logo tile. Keys match the Android app-icon aliases. */
 export interface LogoPalette {
-  tile: string;
-  mark: string;
-  wedge: string;
+  tile: [string, string, string];
+  glow: string;
+  glowOpacity: number;
+  cover: [string, string];
+  spine: [string, string];
+  pages: string;
+  pageLine: string;
+  gold: [string, string, string];
   keyhole: string;
+  ribbon: [string, string];
+  frame: string;
+  edge: string;
+  emboss: string;
+  shadow: string;
+  shadowOpacity: number;
 }
 
-export const LOGO_PALETTES: Record<string, LogoPalette> = {
-  midnight: { tile: '#0f1b2d', mark: '#f6f1e4', wedge: '#ffc24a', keyhole: '#0f1b2d' },
-  paper: { tile: '#f6f1e4', mark: '#15304b', wedge: '#c96a0c', keyhole: '#f6f1e4' },
-  amber: { tile: '#e9941f', mark: '#12263f', wedge: '#fff3d6', keyhole: '#e9941f' },
-  pine: { tile: '#123c2f', mark: '#f6f1e4', wedge: '#cfee62', keyhole: '#123c2f' },
-  cobalt: { tile: '#1c3aa0', mark: '#f6f1e4', wedge: '#ffb65c', keyhole: '#1c3aa0' },
-  plum: { tile: '#4b2266', mark: '#f6f1e4', wedge: '#ffb07a', keyhole: '#4b2266' },
-  rose: { tile: '#7c1d43', mark: '#f6f1e4', wedge: '#ffc2d1', keyhole: '#7c1d43' },
-};
+/** Shared with scripts/generate-icons.mjs, so the web art and every icon file match. */
+export const LOGO_PALETTES = logoPalettes as unknown as Record<string, LogoPalette>;
 
-/** The Keystone logo art on a 64x64 grid: an open book, an arch rising from it,
- *  and a golden keystone wedge with a keyhole locking the crown (book + key + stone). */
+/** Unique gradient ids per logo instance, so several marks can share one page safely. */
+let logoSeq = 0;
+
+/** The Keystone logo art on a 64x64 grid: a closed hardcover book with a spine, page edges
+ *  and a ribbon bookmark. Its cover carries a gold key whose bow is a keystone wedge with
+ *  a keyhole (book + stone + key). Same geometry as scripts/generate-icons.mjs. */
 function logoArt(p: LogoPalette): string {
-  return `<rect width="64" height="64" rx="15" fill="${p.tile}"/>`
-    + `<path d="M6 46.8Q17.5 43.6 30 48.8V58.4Q17.5 54 6 57Z" fill="${p.mark}" stroke="${p.mark}" stroke-width="1.8" stroke-linejoin="round"/>`
-    + `<path d="M58 46.8Q46.5 43.6 34 48.8V58.4Q46.5 54 58 57Z" fill="${p.mark}" stroke="${p.mark}" stroke-width="1.8" stroke-linejoin="round"/>`
-    + `<path d="M14.5 48.5V33.6a17.5 17.5 0 0 1 35 0V48.5" fill="none" stroke="${p.mark}" stroke-width="6.2" stroke-linecap="round"/>`
-    + `<path d="M24.2 5.6h15.6l-2.6 17.2h-10.4Z" fill="${p.wedge}" stroke="${p.wedge}" stroke-width="3.2" stroke-linejoin="round"/>`
-    + `<circle cx="32" cy="12" r="2.5" fill="${p.keyhole}"/>`
-    + `<path d="M30.5 12.6h3l-.6 5.8h-1.8Z" fill="${p.keyhole}"/>`;
+  const prefix = `ks${++logoSeq}`;
+  const id = (n: string) => `${prefix}-${n}`;
+  const key = (fill: string, dy = 0, extra = '') =>
+    `<g transform="translate(0 ${dy})"${extra ? ` ${extra}` : ''}>`
+    + `<path d="M29.2 16.8h12.4l-2.4 9.4h-7.6Z" fill="${fill}" stroke="${fill}" stroke-width="2.6" stroke-linejoin="round"/>`
+    + `<rect x="33.65" y="26.6" width="3.5" height="18.4" rx="1.7" fill="${fill}"/>`
+    + `<rect x="36.9" y="35.4" width="4.3" height="3.3" rx="1" fill="${fill}"/>`
+    + `<rect x="36.9" y="40.2" width="3.3" height="3.3" rx="1" fill="${fill}"/>`
+    + `</g>`;
+  return [
+    `<defs>`,
+    `<linearGradient id="${id('tile')}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${p.tile[0]}"/><stop offset="0.55" stop-color="${p.tile[1]}"/><stop offset="1" stop-color="${p.tile[2]}"/></linearGradient>`,
+    `<linearGradient id="${id('cover')}" x1="0.15" y1="0" x2="0.85" y2="1"><stop offset="0" stop-color="${p.cover[0]}"/><stop offset="1" stop-color="${p.cover[1]}"/></linearGradient>`,
+    `<linearGradient id="${id('spine')}" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="${p.spine[0]}"/><stop offset="1" stop-color="${p.spine[1]}"/></linearGradient>`,
+    `<linearGradient id="${id('gold')}" x1="0.2" y1="0" x2="0.8" y2="1"><stop offset="0" stop-color="${p.gold[0]}"/><stop offset="0.5" stop-color="${p.gold[1]}"/><stop offset="1" stop-color="${p.gold[2]}"/></linearGradient>`,
+    `<linearGradient id="${id('ribbon')}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${p.ribbon[0]}"/><stop offset="1" stop-color="${p.ribbon[1]}"/></linearGradient>`,
+    `<clipPath id="${id('cv')}"><rect x="15.5" y="9.5" width="33" height="43.5" rx="4"/></clipPath>`,
+    `</defs>`,
+    `<rect width="64" height="64" rx="15" fill="url(#${id('tile')})"/>`,
+    `<ellipse cx="32" cy="32" rx="25" ry="25.5" fill="${p.glow}" opacity="${p.glowOpacity}"/>`,
+    `<rect x="17" y="53.6" width="33.5" height="6" rx="3" fill="${p.shadow}" opacity="${p.shadowOpacity}"/>`,
+    `<rect x="21" y="11.6" width="30" height="45" rx="3.2" fill="${p.pages}"/>`,
+    `<rect x="48.4" y="14.5" width="1.5" height="37" rx="0.75" fill="${p.pageLine}" opacity="0.85"/>`,
+    `<path d="M37.4 49h5v10.4l-2.5-2.5-2.5 2.5Z" fill="url(#${id('ribbon')})"/>`,
+    `<path d="M37.4 49h1.3v9.3l-1.3 1.1Z" fill="#ffffff" opacity="0.22"/>`,
+    `<g clip-path="url(#${id('cv')})">`,
+    `<rect x="15.5" y="9.5" width="33" height="43.5" fill="url(#${id('cover')})"/>`,
+    `<rect x="15.5" y="9.5" width="7.2" height="43.5" fill="url(#${id('spine')})"/>`,
+    `<rect x="21.1" y="9.5" width="1.6" height="43.5" fill="${p.edge}" opacity="0.5"/>`,
+    `<rect x="17.4" y="12.2" width="1.4" height="38" rx="0.7" fill="#ffffff" opacity="0.42"/>`,
+    `<rect x="15.5" y="9.5" width="33" height="2" fill="#ffffff" opacity="0.28"/>`,
+    `<rect x="26.6" y="12.8" width="19.3" height="37" rx="2.6" fill="none" stroke="${p.frame}" stroke-opacity="0.55" stroke-width="0.9"/>`,
+    `</g>`,
+    `<rect x="15.5" y="9.5" width="33" height="43.5" rx="4" fill="none" stroke="${p.edge}" stroke-opacity="0.45" stroke-width="0.7"/>`,
+    `<g transform="translate(35.4 30.5) scale(1.03) translate(-35.4 -30.5)">`,
+    key(p.emboss, 0.85, 'opacity="0.32"'),
+    key(`url(#${id('gold')})`),
+    `<circle cx="35.4" cy="20.7" r="2.15" fill="${p.keyhole}"/>`,
+    `<path d="M33.9 21.25h3l-.55 4.1h-1.9Z" fill="${p.keyhole}"/>`,
+    `<path d="M30.7 16.5l2.1-.85" stroke="#fff8e2" stroke-width="0.9" stroke-linecap="round" opacity="0.8"/>`,
+    `<rect x="34.35" y="28" width="1" height="14" rx="0.5" fill="#fff3cf" opacity="0.5"/>`,
+    `</g>`,
+  ].join('');
 }
 
 /** The Keystone logo. One mark for the favicon, app icons, website and every app screen. */

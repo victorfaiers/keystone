@@ -1,0 +1,86 @@
+{
+  "midnight": {
+    "tile": ["#28527f", "#153253", "#0b1b30"],
+    "glow": "#5b93d6", "glowOpacity": 0.2,
+    "cover": ["#fffbf1", "#eedfc2"],
+    "spine": ["#e8d8b8", "#ceb890"],
+    "pages": "#f4ecda", "pageLine": "#d5c5a5",
+    "gold": ["#ffe7a6", "#ffc24a", "#ec9620"],
+    "keyhole": "#16304f",
+    "ribbon": ["#ff9d55", "#de6427"],
+    "frame": "#c99533", "edge": "#a98e5e", "emboss": "#7d4a0a",
+    "shadow": "#030812", "shadowOpacity": 0.45
+  },
+  "paper": {
+    "tile": ["#fdf8ec", "#f0e6d0", "#ddccab"],
+    "glow": "#ffffff", "glowOpacity": 0.35,
+    "cover": ["#27496f", "#122842"],
+    "spine": ["#17304d", "#0b1c30"],
+    "pages": "#fbf5e8", "pageLine": "#c9b592",
+    "gold": ["#ffe7a6", "#ffc24a", "#ec9620"],
+    "keyhole": "#f6efdf",
+    "ribbon": ["#ff9d55", "#de6427"],
+    "frame": "#d9a94a", "edge": "#06111f", "emboss": "#050d18",
+    "shadow": "#4a3a1f", "shadowOpacity": 0.24
+  },
+  "amber": {
+    "tile": ["#ffc766", "#f2a02c", "#d97e12"],
+    "glow": "#fff0c9", "glowOpacity": 0.28,
+    "cover": ["#224168", "#0f2239"],
+    "spine": ["#16304f", "#0a1a2d"],
+    "pages": "#fff4dc", "pageLine": "#d9c29a",
+    "gold": ["#ffe9ad", "#ffc24a", "#eb9520"],
+    "keyhole": "#f2a02c",
+    "ribbon": ["#fff8ea", "#ffe0ab"],
+    "frame": "#e6b34a", "edge": "#07121e", "emboss": "#050d18",
+    "shadow": "#6b3c05", "shadowOpacity": 0.32
+  },
+  "pine": {
+    "tile": ["#21594a", "#12392e", "#0a271f"],
+    "glow": "#66c9a2", "glowOpacity": 0.2,
+    "cover": ["#fffbf1", "#eedfc2"],
+    "spine": ["#e8d8b8", "#ceb890"],
+    "pages": "#f4ecda", "pageLine": "#d5c5a5",
+    "gold": ["#f2ffb8", "#d4f06a", "#a3c43a"],
+    "keyhole": "#0f2f26",
+    "ribbon": ["#ffc24a", "#e08a1f"],
+    "frame": "#a9c957", "edge": "#8f7c55", "emboss": "#3d5a14",
+    "shadow": "#02110c", "shadowOpacity": 0.42
+  },
+  "cobalt": {
+    "tile": ["#3a66e0", "#1d3fa8", "#142a75"],
+    "glow": "#8fb0ff", "glowOpacity": 0.24,
+    "cover": ["#fffbf1", "#eedfc2"],
+    "spine": ["#e8d8b8", "#ceb890"],
+    "pages": "#f4ecda", "pageLine": "#d5c5a5",
+    "gold": ["#ffe7a6", "#ffc24a", "#ec9620"],
+    "keyhole": "#17307f",
+    "ribbon": ["#ffb15e", "#f07f2c"],
+    "frame": "#c99533", "edge": "#a98e5e", "emboss": "#7d4a0a",
+    "shadow": "#040c28", "shadowOpacity": 0.45
+  },
+  "plum": {
+    "tile": ["#6d3895", "#46226a", "#2d1247"],
+    "glow": "#b58be0", "glowOpacity": 0.24,
+    "cover": ["#fffbf1", "#eedfc2"],
+    "spine": ["#e8d8b8", "#ceb890"],
+    "pages": "#f4ecda", "pageLine": "#d5c5a5",
+    "gold": ["#ffe3bf", "#ffb07a", "#f08a4d"],
+    "keyhole": "#3a1a58",
+    "ribbon": ["#ff9ec0", "#e8608f"],
+    "frame": "#d39a6a", "edge": "#a98e5e", "emboss": "#7a3a12",
+    "shadow": "#100420", "shadowOpacity": 0.45
+  },
+  "rose": {
+    "tile": ["#a02b57", "#6c163e", "#460d29"],
+    "glow": "#e88ab0", "glowOpacity": 0.24,
+    "cover": ["#fffbf1", "#eedfc2"],
+    "spine": ["#e8d8b8", "#ceb890"],
+    "pages": "#f4ecda", "pageLine": "#d5c5a5",
+    "gold": ["#ffe1e8", "#ffc2d1", "#f18fa8"],
+    "keyhole": "#5a1334",
+    "ribbon": ["#ffd166", "#e89a2c"],
+    "frame": "#d98aa0", "edge": "#a98e5e", "emboss": "#7a1c34",
+    "shadow": "#1a030d", "shadowOpacity": 0.45
+  }
+}

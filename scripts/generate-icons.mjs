@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // Generate every Keystone icon from one geometry definition:
 //   - web favicon, PWA icons and colour variants (web/public)
+//   - the inline logo in the static HTML pages (landing, privacy, terms)
 //   - the 1024px desktop icon source (apps/keystone-app/src-tauri/icons/icon.png)
 //   - Android launcher icons for each colour variant (apps/keystone-app/src-tauri/icons/android)
 //
-// The mark: an open book, an arch rising from it, and a golden keystone wedge
-// with a keyhole locking the crown. It reads as book + arch + stone + key.
+// The mark: a closed hardcover book on a rounded tile. Its cover carries a gold key
+// whose bow is a keystone wedge with a keyhole. It reads as book + stone + key.
+// The palette colours live in web/src/logoPalettes.json and are shared with the web app.
 //
 // Run: node scripts/generate-icons.mjs
 // Needs: @resvg/resvg-js (npm i --no-save @resvg/resvg-js).
@@ -29,27 +31,60 @@ try {
 }
 
 /** The seven icon palettes. Keys match the Android activity-alias names and LocalPrefs.appIcon. */
-export const ICON_PALETTES = {
-  midnight: { label: 'Midnight', tile: '#0f1b2d', mark: '#f6f1e4', wedge: '#ffc24a', keyhole: '#0f1b2d' },
-  paper: { label: 'Paper', tile: '#f6f1e4', mark: '#15304b', wedge: '#c96a0c', keyhole: '#f6f1e4' },
-  amber: { label: 'Amber', tile: '#e9941f', mark: '#12263f', wedge: '#fff3d6', keyhole: '#e9941f' },
-  pine: { label: 'Pine', tile: '#123c2f', mark: '#f6f1e4', wedge: '#cfee62', keyhole: '#123c2f' },
-  cobalt: { label: 'Cobalt', tile: '#1c3aa0', mark: '#f6f1e4', wedge: '#ffb65c', keyhole: '#1c3aa0' },
-  plum: { label: 'Plum', tile: '#4b2266', mark: '#f6f1e4', wedge: '#ffb07a', keyhole: '#4b2266' },
-  rose: { label: 'Rose', tile: '#7c1d43', mark: '#f6f1e4', wedge: '#ffc2d1', keyhole: '#7c1d43' },
-};
+export const ICON_PALETTES = JSON.parse(readFileSync(join(root, 'web/src/logoPalettes.json'), 'utf8'));
 
-/** The mark on a 64x64 grid: open book pages, arch, keystone wedge, keyhole. */
-function markArt(p, { tile = true, rx = 15 } = {}) {
-  return (
-    (tile ? `<rect width="64" height="64" rx="${rx}" fill="${p.tile}"/>` : '') +
-    `<path d="M6 46.8Q17.5 43.6 30 48.8V58.4Q17.5 54 6 57Z" fill="${p.mark}" stroke="${p.mark}" stroke-width="1.8" stroke-linejoin="round"/>` +
-    `<path d="M58 46.8Q46.5 43.6 34 48.8V58.4Q46.5 54 58 57Z" fill="${p.mark}" stroke="${p.mark}" stroke-width="1.8" stroke-linejoin="round"/>` +
-    `<path d="M14.5 48.5V33.6a17.5 17.5 0 0 1 35 0V48.5" fill="none" stroke="${p.mark}" stroke-width="6.2" stroke-linecap="round"/>` +
-    `<path d="M24.2 5.6h15.6l-2.6 17.2h-10.4Z" fill="${p.wedge}" stroke="${p.wedge}" stroke-width="3.2" stroke-linejoin="round"/>` +
-    `<circle cx="32" cy="12" r="2.5" fill="${p.keyhole}"/>` +
-    `<path d="M30.5 12.6h3l-.6 5.8h-1.8Z" fill="${p.keyhole}"/>`
-  );
+/** Visual centre of the book art on the 64x64 grid (used to place the mark on round and adaptive icons). */
+const ART_CX = 33.5;
+const ART_CY = 34.45;
+
+/**
+ * The logo on a 64x64 grid: a closed hardcover book with a spine, page edges and a ribbon
+ * bookmark. The gold key on the cover has a keystone-wedge bow with a keyhole, a blade and teeth.
+ * `prefix` keeps gradient and clip ids unique when several logos share one HTML page.
+ */
+export function logoArt(p, prefix = 'ks', { tile = true } = {}) {
+  const id = (n) => `${prefix}-${n}`;
+  const key = (fill, dy = 0, extra = '') =>
+    `<g transform="translate(0 ${dy})"${extra ? ` ${extra}` : ''}>` +
+      `<path d="M29.2 16.8h12.4l-2.4 9.4h-7.6Z" fill="${fill}" stroke="${fill}" stroke-width="2.6" stroke-linejoin="round"/>` +
+      `<rect x="33.65" y="26.6" width="3.5" height="18.4" rx="1.7" fill="${fill}"/>` +
+      `<rect x="36.9" y="35.4" width="4.3" height="3.3" rx="1" fill="${fill}"/>` +
+      `<rect x="36.9" y="40.2" width="3.3" height="3.3" rx="1" fill="${fill}"/>` +
+    `</g>`;
+  return [
+    `<defs>`,
+    `<linearGradient id="${id('tile')}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${p.tile[0]}"/><stop offset="0.55" stop-color="${p.tile[1]}"/><stop offset="1" stop-color="${p.tile[2]}"/></linearGradient>`,
+    `<linearGradient id="${id('cover')}" x1="0.15" y1="0" x2="0.85" y2="1"><stop offset="0" stop-color="${p.cover[0]}"/><stop offset="1" stop-color="${p.cover[1]}"/></linearGradient>`,
+    `<linearGradient id="${id('spine')}" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="${p.spine[0]}"/><stop offset="1" stop-color="${p.spine[1]}"/></linearGradient>`,
+    `<linearGradient id="${id('gold')}" x1="0.2" y1="0" x2="0.8" y2="1"><stop offset="0" stop-color="${p.gold[0]}"/><stop offset="0.5" stop-color="${p.gold[1]}"/><stop offset="1" stop-color="${p.gold[2]}"/></linearGradient>`,
+    `<linearGradient id="${id('ribbon')}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${p.ribbon[0]}"/><stop offset="1" stop-color="${p.ribbon[1]}"/></linearGradient>`,
+    `<clipPath id="${id('cv')}"><rect x="15.5" y="9.5" width="33" height="43.5" rx="4"/></clipPath>`,
+    `</defs>`,
+    tile ? `<rect width="64" height="64" rx="15" fill="url(#${id('tile')})"/>` : '',
+    `<ellipse cx="32" cy="32" rx="25" ry="25.5" fill="${p.glow}" opacity="${p.glowOpacity}"/>`,
+    `<rect x="17" y="53.6" width="33.5" height="6" rx="3" fill="${p.shadow}" opacity="${p.shadowOpacity}"/>`,
+    `<rect x="21" y="11.6" width="30" height="45" rx="3.2" fill="${p.pages}"/>`,
+    `<rect x="48.4" y="14.5" width="1.5" height="37" rx="0.75" fill="${p.pageLine}" opacity="0.85"/>`,
+    `<path d="M37.4 49h5v10.4l-2.5-2.5-2.5 2.5Z" fill="url(#${id('ribbon')})"/>`,
+    `<path d="M37.4 49h1.3v9.3l-1.3 1.1Z" fill="#ffffff" opacity="0.22"/>`,
+    `<g clip-path="url(#${id('cv')})">`,
+    `<rect x="15.5" y="9.5" width="33" height="43.5" fill="url(#${id('cover')})"/>`,
+    `<rect x="15.5" y="9.5" width="7.2" height="43.5" fill="url(#${id('spine')})"/>`,
+    `<rect x="21.1" y="9.5" width="1.6" height="43.5" fill="${p.edge}" opacity="0.5"/>`,
+    `<rect x="17.4" y="12.2" width="1.4" height="38" rx="0.7" fill="#ffffff" opacity="0.42"/>`,
+    `<rect x="15.5" y="9.5" width="33" height="2" fill="#ffffff" opacity="0.28"/>`,
+    `<rect x="26.6" y="12.8" width="19.3" height="37" rx="2.6" fill="none" stroke="${p.frame}" stroke-opacity="0.55" stroke-width="0.9"/>`,
+    `</g>`,
+    `<rect x="15.5" y="9.5" width="33" height="43.5" rx="4" fill="none" stroke="${p.edge}" stroke-opacity="0.45" stroke-width="0.7"/>`,
+    `<g transform="translate(35.4 30.5) scale(1.03) translate(-35.4 -30.5)">`,
+    key(p.emboss, 0.85, 'opacity="0.32"'),
+    key(`url(#${id('gold')})`),
+    `<circle cx="35.4" cy="20.7" r="2.15" fill="${p.keyhole}"/>`,
+    `<path d="M33.9 21.25h3l-.55 4.1h-1.9Z" fill="${p.keyhole}"/>`,
+    `<path d="M30.7 16.5l2.1-.85" stroke="#fff8e2" stroke-width="0.9" stroke-linecap="round" opacity="0.8"/>`,
+    `<rect x="34.35" y="28" width="1" height="14" rx="0.5" fill="#fff3cf" opacity="0.5"/>`,
+    `</g>`,
+  ].join('');
 }
 
 function svgDoc(viewBox, inner, size) {
@@ -58,25 +93,35 @@ function svgDoc(viewBox, inner, size) {
 
 /** Rounded tile icon (the mark used on the web and in the app screens). */
 function tileSvg(key) {
-  return svgDoc('0 0 64 64', markArt(ICON_PALETTES[key]), 64);
+  return svgDoc('0 0 64 64', logoArt(ICON_PALETTES[key], `ks-${key}`), 64);
 }
 
-/** Full-bleed square with the mark kept inside the maskable safe zone. */
-function maskableSvg(key, scale = 0.66) {
+/** Full-bleed square with the mark kept inside the safe zone. */
+function maskableSvg(key, scale = 0.7) {
   const p = ICON_PALETTES[key];
-  const offset = 32 * (1 - scale);
-  return svgDoc('0 0 64 64', `<rect width="64" height="64" fill="${p.tile}"/><g transform="translate(${offset.toFixed(2)} ${offset.toFixed(2)}) scale(${scale})">${markArt(p, { tile: false })}</g>`, 64);
+  const prefix = `ks-${key}`;
+  const tx = 32 - ART_CX * scale;
+  const ty = 32 - ART_CY * scale;
+  return svgDoc('0 0 64 64', `<rect width="64" height="64" fill="url(#${prefix}-tile)"/><g transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${scale})">${logoArt(p, prefix, { tile: false })}</g>`, 64);
 }
 
 /** Legacy circular launcher icon. */
 function roundSvg(key) {
   const p = ICON_PALETTES[key];
-  return svgDoc('0 0 64 64', `<circle cx="32" cy="32" r="32" fill="${p.tile}"/><g transform="translate(5.76 5.76) scale(0.82)">${markArt(p, { tile: false })}</g>`, 64);
+  const prefix = `ks-${key}`;
+  const scale = 0.86;
+  const tx = 32 - ART_CX * scale;
+  const ty = 32 - ART_CY * scale;
+  return svgDoc('0 0 64 64', `<circle cx="32" cy="32" r="32" fill="url(#${prefix}-tile)"/><g transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${scale})">${logoArt(p, prefix, { tile: false })}</g>`, 64);
 }
 
 /** Adaptive icon foreground (108dp canvas, mark inside the 66dp safe zone). */
 function foregroundSvg(key) {
-  return svgDoc('0 0 108 108', `<g transform="translate(23.3 23.7) scale(0.947)">${markArt(ICON_PALETTES[key], { tile: false })}</g>`, 108);
+  const p = ICON_PALETTES[key];
+  const prefix = `ks-${key}`;
+  const tx = 54 - ART_CX;
+  const ty = 54 - ART_CY;
+  return svgDoc('0 0 108 108', `<g transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)})">${logoArt(p, prefix, { tile: false })}</g>`, 108);
 }
 
 function render(svg, width) {
@@ -112,6 +157,18 @@ write(join(iconsDir, 'icon-maskable.svg'), `${maskableSvg('midnight')}\n`);
 write(join(iconsDir, 'icon-maskable-512.png'), render(maskableSvg('midnight'), 512));
 // iPhone/iPad home screen icon: full-bleed square; iOS adds its own rounded mask.
 write(join(iconsDir, 'apple-touch-icon.png'), render(maskableSvg('midnight', 0.72), 180));
+
+// ----------------------------- static HTML pages -----------------------------
+// Replace every inline logo in the public pages so they always show the same art as the app.
+for (const name of ['landing.html', 'privacy.html', 'terms.html']) {
+  const file = join(root, 'web', name);
+  if (!existsSync(file)) continue;
+  const html = readFileSync(file, 'utf8');
+  let n = 0;
+  const next = html.replace(/<svg viewBox="0 0 64 64" role="img" aria-label="Keystone">[\s\S]*?<\/svg>/g, () => `<svg viewBox="0 0 64 64" role="img" aria-label="Keystone">${logoArt(ICON_PALETTES.midnight, `ksh${n++}`)}</svg>`);
+  if (next !== html) write(file, next);
+  if (n === 0) console.warn(`No inline logo found in web/${name}`);
+}
 
 // ----------------------------- Tauri desktop source -----------------------------
 const tauriIcons = join(root, 'apps/keystone-app/src-tauri/icons');
@@ -151,9 +208,9 @@ write(
 );
 write(
   join(androidDir, 'values/ic_launcher_background.xml'),
-  `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">${ICON_PALETTES.midnight.tile}</color>\n</resources>\n`,
+  `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">${ICON_PALETTES.midnight.tile[1]}</color>\n</resources>\n`,
 );
-const colorLines = keys.map((key) => `    <color name="ic_launcher_${key}_background">${ICON_PALETTES[key].tile}</color>`).join('\n');
+const colorLines = keys.map((key) => `    <color name="ic_launcher_${key}_background">${ICON_PALETTES[key].tile[1]}</color>`).join('\n');
 write(
   join(androidDir, 'values/keystone_icon_colors.xml'),
   `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${colorLines}\n</resources>\n`,

@@ -321,7 +321,7 @@ export function notificationsPanel(app: App): string {
       ${history.length ? `<div class="notify-mini-list">${history.map((n) => `<div class="notify-mini ${n.read ? '' : 'is-unread'}"><strong>${esc(n.title)}</strong><span>${esc(n.body)}</span><small><span>${esc(fmtRelative(n.at))}</span><button type="button" class="icon-btn subtle notify-mini-x" data-action="notify-dismiss" data-id="${esc(n.id)}" aria-label="Remove notification: ${esc(n.title)}" title="Remove">${icon('x')}</button></small></div>`).join('')}</div>` : `<p class="field-help">No notifications yet. Press <strong>Send test</strong> to see how they look.</p>`}
       <div class="head-actions" style="width:auto;margin-top:10px">
         <button type="button" class="btn btn-secondary btn-sm" data-action="notifications-open">${icon('bell')} Open notification inbox</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="notify-clear" ${history.length ? '' : 'disabled'}>${icon('trash-2')} Clear history</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="notify-clear" ${history.length ? '' : 'disabled'}>${icon('trash-2')} Clear all</button>
       </div>
     </div>
   </div>`;

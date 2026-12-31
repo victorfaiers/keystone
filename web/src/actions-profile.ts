@@ -421,7 +421,7 @@ export async function handleProfileAction(app: App, action: string, target: HTML
     }
     case 'notify-clear': {
       clearNotifyHistory();
-      app.toast('Notification history cleared.', 'info');
+      app.toast('All notifications cleared.', 'info');
       app.render();
       refreshNotifyDots();
       return true;

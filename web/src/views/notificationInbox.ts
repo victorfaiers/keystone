@@ -15,7 +15,7 @@ function categoryLabel(category: NotifyCategory): string {
 /**
  * In-app notification inbox: the latest 20 updates, reminders, friend requests and messages.
  * Every item has a cross that removes it. Read items leave the list too: opening an item,
- * reading the chat or pressing "Mark all read" removes them.
+ * reading the chat or pressing "Mark all read" removes them. "Clear all" removes every item.
  */
 export function renderNotificationsModal(_app: App): string {
   const items = loadNotifyHistory();
@@ -47,6 +47,7 @@ export function renderNotificationsModal(_app: App): string {
           <span class="notify-summary">${unread > 0 ? `${plural(unread, 'unread notification')}` : 'No unread notifications'} · ${settings.enabled ? 'Alerts on' : 'Alerts paused'}</span>
           <div class="head-actions" style="width:auto">
             <button type="button" class="btn btn-ghost btn-sm" data-action="notify-mark-read" ${unread === 0 ? 'disabled' : ''}>${icon('check-check')} Mark all read</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-action="notify-clear" ${items.length === 0 ? 'disabled' : ''}>${icon('trash-2')} Clear all</button>
             <button type="button" class="btn btn-secondary btn-sm" data-action="open-notify-settings">${icon('settings')} Notification settings</button>
           </div>
         </div>
