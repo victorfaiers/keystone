@@ -4,10 +4,10 @@
 //! boundary. All study logic stays in Rust.
 
 use keystone_core::ai::{build_messages, parse_generated_cards};
-use keystone_core::sync::{open_p2p, records_from_workspace, workspace_id};
+use keystone_core::sync::{records_from_workspace, workspace_id};
 use keystone_core::{
     export_bundle_json, import_bundle_json, merge_records as merge_sync_records,
-    plan_vault_sync, seal_p2p_with_hex_nonce, CardInput, DeckInput, NoteInput, OnboardingInput,
+    plan_vault_sync, CardInput, DeckInput, NoteInput, OnboardingInput,
     RagInput, SyncRecord, TaskInput, VaultFile, Workspace,
 };
 use serde_json::{json, Value};
@@ -281,16 +281,6 @@ pub fn app_version() -> String {
 #[wasm_bindgen(js_name = workspaceId)]
 pub fn workspace_id_js(code: &str) -> String {
     workspace_id(code)
-}
-
-#[wasm_bindgen(js_name = sealP2p)]
-pub fn seal_p2p_js(payload: &str, code: &str, nonce_hex: &str) -> Result<String, JsValue> {
-    seal_p2p_with_hex_nonce(payload, code, nonce_hex).map_err(|e| JsValue::from_str(&e))
-}
-
-#[wasm_bindgen(js_name = openP2p)]
-pub fn open_p2p_js(sealed: &str, code: &str) -> Result<String, JsValue> {
-    open_p2p(sealed, code).map_err(|e| JsValue::from_str(&e))
 }
 
 #[wasm_bindgen(js_name = buildAiMessages)]

@@ -5,7 +5,7 @@ use axum::{Json, Router};
 use http_body_util::BodyExt;
 use keystone_core::sync::{records_from_workspace, workspace_id};
 use keystone_core::{merge_records, NoteInput, Workspace};
-use keystone_server::{build_router, normalize_cors_origin, AiConfig, AppState};
+use keystone_server::{build_router, AiConfig, AppState};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -32,6 +32,29 @@ fn post_json(path: &str, body: Value) -> axum::http::Request<axum::body::Body> {
         .method("POST")
         .uri(path)
         .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap()
+}
+
+async fn auth_token(app: &Router, email: &str) -> String {
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/auth/register")
+        .header("content-type", "application/json")
+        .header("x-keystone-token", "1")
+        .body(axum::body::Body::from(json!({ "name": "AI Tester", "email": email, "password": "longenough1" }).to_string()))
+        .unwrap();
+    let (status, body) = send(app, req).await;
+    assert_eq!(status, StatusCode::OK, "register failed: {body}");
+    body["token"].as_str().expect("token").to_string()
+}
+
+fn post_auth(path: &str, body: Value, token: &str) -> axum::http::Request<axum::body::Body> {
+    axum::http::Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
         .body(axum::body::Body::from(body.to_string()))
         .unwrap()
 }
@@ -194,9 +217,20 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
     let state = app_state(&dir, AiConfig::new(&base, "good-key", "auto", 5));
     let app = build_router(state);
 
+    // The server AI is for signed-in accounts: without a session it asks the caller to sign in.
     let (status, body) = send(
         &app,
-        post_json("/api/ai/chat", json!({ "messages": [{ "role": "system", "content": "Be a tutor." }, { "role": "user", "content": "What is 2+2?" }] })),
+        post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], "sign_in_required");
+    assert!(calls.lock().await.is_empty());
+
+    let token = auth_token(&app, "ai-tester@example.com").await;
+    let (status, body) = send(
+        &app,
+        post_auth("/api/ai/chat", json!({ "messages": [{ "role": "system", "content": "Be a tutor." }, { "role": "user", "content": "What is 2+2?" }] }), &token),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -212,16 +246,17 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
     }
 
     // Invalid requests are rejected before reaching the upstream.
-    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [] }))).await;
+    let (status, body) = send(&app, post_auth("/api/ai/chat", json!({ "messages": [] }), &token)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "invalid_messages");
-    let (status, _) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "hacker", "content": "x" }] }))).await;
+    let (status, _) = send(&app, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "hacker", "content": "x" }] }), &token)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // Unconfigured server: helpful 503 and no upstream call.
     let dir2 = TempDir::new().unwrap();
     let app_no_key = build_router(app_state(&dir2, AiConfig::new(&base, "", "auto", 5)));
-    let (status, body) = send(&app_no_key, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let no_key_token = auth_token(&app_no_key, "ai-tester@example.com").await;
+    let (status, body) = send(&app_no_key, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &no_key_token)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "omniroute_not_configured");
     assert!(body["message"].as_str().unwrap().contains("Omniroute"));
@@ -231,6 +266,7 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
         .method("POST")
         .uri("/api/ai/chat")
         .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {no_key_token}"))
         .header("x-omniroute-key", "good-key")
         .header("x-omniroute-model", "cc/test-model")
         .body(axum::body::Body::from(json!({ "messages": [{ "role": "user", "content": "Hi" }] }).to_string()))
@@ -242,7 +278,8 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
 
     // Bad key upstream -> friendly 502 without leaking the key.
     let app_bad_key = build_router(app_state_state_key(&base, "secret-wrong-key"));
-    let (status, body) = send(&app_bad_key, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let bad_key_token = auth_token(&app_bad_key, "ai-tester@example.com").await;
+    let (status, body) = send(&app_bad_key, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &bad_key_token)).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body["error"], "omniroute_error");
     let message = body["message"].as_str().unwrap();
@@ -251,7 +288,8 @@ async fn ai_proxy_uses_omniroute_contract_and_handles_errors() {
 
     // A non-HTTP base URL in the server config is rejected before any request leaves.
     let bad_base = build_router(app_state(&TempDir::new().unwrap(), AiConfig::new("file:///etc/passwd", "good-key", "auto", 5)));
-    let (status, body) = send(&bad_base, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let bad_base_token = auth_token(&bad_base, "ai-tester@example.com").await;
+    let (status, body) = send(&bad_base, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &bad_base_token)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "invalid_base_url");
 }
@@ -270,12 +308,14 @@ async fn ai_proxy_never_sends_server_key_to_caller_chosen_url() {
     let dir = TempDir::new().unwrap();
     // The server has a key and points at an unreachable base of its own (port 9).
     let app = build_router(app_state(&dir, AiConfig::new("http://127.0.0.1:9/v1", "good-key", "server-model", 5)));
+    let token = auth_token(&app, "attacker@example.com").await;
 
     // A caller without a key tries to redirect the server key to its own URL via headers.
     let request = axum::http::Request::builder()
         .method("POST")
         .uri("/api/ai/chat")
         .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
         .header("x-omniroute-base-url", &attacker_base)
         .header("x-omniroute-model", "attacker/model")
         .body(axum::body::Body::from(json!({ "messages": [{ "role": "user", "content": "Hi" }] }).to_string()))
@@ -293,6 +333,7 @@ async fn ai_proxy_never_sends_server_key_to_caller_chosen_url() {
         .method("POST")
         .uri("/api/ai/chat")
         .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
         .header("x-omniroute-key", "caller-key")
         .header("x-omniroute-base-url", &attacker_base)
         .header("x-omniroute-model", "cc/test-model")
@@ -339,6 +380,7 @@ async fn ai_config_file_is_used_and_reloads_on_change() {
     .unwrap();
     let state = AppState::new(dir.path().join("data"), dir.path().join("web"), no_ai()).with_ai_config_file(&config_path);
     let app = build_router(state);
+    let token = auth_token(&app, "ai-tester@example.com").await;
 
     let (status, body) = send(&app, get("/api/health")).await;
     assert_eq!(status, StatusCode::OK);
@@ -346,7 +388,7 @@ async fn ai_config_file_is_used_and_reloads_on_change() {
     assert_eq!(body["ai_provider"], "custom");
     assert_eq!(body["ai_model"], "first-model");
 
-    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let (status, body) = send(&app, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &token)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(calls.lock().await[0]["model"], "first-model");
 
@@ -357,7 +399,7 @@ async fn ai_config_file_is_used_and_reloads_on_change() {
         json!({ "provider": "custom", "base_url": base, "api_key": "good-key", "model": "second-model" }).to_string(),
     )
     .unwrap();
-    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let (status, body) = send(&app, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &token)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["model"], "second-model");
     assert_eq!(calls.lock().await[1]["model"], "second-model");
@@ -365,7 +407,7 @@ async fn ai_config_file_is_used_and_reloads_on_change() {
     // A broken edit keeps the last good settings working.
     std::thread::sleep(std::time::Duration::from_millis(40));
     std::fs::write(&config_path, "{ broken").unwrap();
-    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let (status, body) = send(&app, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &token)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["model"], "second-model");
 }
@@ -375,20 +417,243 @@ async fn ai_proxy_reports_unreachable_omniroute() {
     let dir = TempDir::new().unwrap();
     let state = app_state(&dir, AiConfig::new("http://127.0.0.1:9/v1", "some-key", "auto", 5));
     let app = build_router(state);
-    let (status, body) = send(&app, post_json("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }))).await;
+    let token = auth_token(&app, "ai-tester@example.com").await;
+    let (status, body) = send(&app, post_auth("/api/ai/chat", json!({ "messages": [{ "role": "user", "content": "Hi" }] }), &token)).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body["error"], "omniroute_unreachable");
     assert!(!body["message"].as_str().unwrap().contains("some-key"));
 }
 
-#[test]
-fn cors_origin_normalisation_accepts_only_clean_http_origins() {
-    assert_eq!(normalize_cors_origin("https://app.example.com").as_deref(), Some("https://app.example.com"));
-    assert_eq!(normalize_cors_origin("  http://192.168.1.29:3000/ ").as_deref(), Some("http://192.168.1.29:3000"));
-    assert_eq!(normalize_cors_origin("https://app.example.com/path?x=1").as_deref(), Some("https://app.example.com"));
-    assert_eq!(normalize_cors_origin("ftp://app.example.com"), None);
-    assert_eq!(normalize_cors_origin("https://user@app.example.com"), None);
-    assert_eq!(normalize_cors_origin("https://"), None);
-    assert_eq!(normalize_cors_origin("null"), None);
-    assert_eq!(normalize_cors_origin("*.example.com"), None);
+// ----------------------------- study sync, safety, inbox -----------------------------
+
+fn get_auth(path: &str, token: &str) -> axum::http::Request<axum::body::Body> {
+    axum::http::Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("authorization", format!("Bearer {token}"))
+        .body(axum::body::Body::empty())
+        .unwrap()
+}
+
+async fn register_user(app: &Router, name: &str, email: &str) -> String {
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/auth/register")
+        .header("content-type", "application/json")
+        .header("x-keystone-token", "1")
+        .body(axum::body::Body::from(json!({ "name": name, "email": email, "password": "longenough1" }).to_string()))
+        .unwrap();
+    let (status, body) = send(app, req).await;
+    assert_eq!(status, StatusCode::OK, "register failed: {body}");
+    body["token"].as_str().expect("token").to_string()
+}
+
+async fn social_state(app: &Router, token: &str) -> Value {
+    let (status, body) = send(app, get_auth("/api/social", token)).await;
+    assert_eq!(status, StatusCode::OK, "social state failed: {body}");
+    body
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+}
+
+#[tokio::test]
+async fn study_sessions_merge_on_server_and_drive_streaks_and_ranking() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(app_state(&dir, no_ai()));
+    let alice = register_user(&app, "Alice", "alice-study@example.com").await;
+    let bob = register_user(&app, "Bob", "bob-study@example.com").await;
+    let now = now_ms();
+    // 30 minutes today + 45 minutes yesterday. The first session is sent twice: it must count once.
+    let sessions = json!([
+        { "id": format!("focus:{now}:maths"), "at": now, "minutes": 30, "subject_id": "mathematics", "label": "Algebra" },
+        { "id": format!("focus:{now}:maths"), "at": now, "minutes": 30, "subject_id": "mathematics", "label": "Algebra" },
+        { "id": format!("focus:{}:biology", now - 86_400_000), "at": now - 86_400_000, "minutes": 45, "subject_id": "biology", "label": "Cells" }
+    ]);
+    let (status, first) = send(&app, post_auth("/api/study/sync", json!({ "sessions": sessions }), &alice)).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["received"], 3);
+    assert_eq!(first["merged"], 2, "the duplicate device id counts once");
+    assert_eq!(first["total_sessions"], 2);
+    assert_eq!(first["total_minutes"], 75);
+    assert_eq!(first["streak_days"], 2);
+    assert!(first["week_minutes"].as_i64().unwrap() >= 30);
+
+    // A second device uploads the same block and one new session: only the new one is merged.
+    let (status, second) = send(&app, post_auth("/api/study/sync", json!({ "sessions": [
+        { "id": format!("focus:{now}:maths"), "at": now, "minutes": 30, "subject_id": "mathematics", "label": "Algebra" },
+        { "id": format!("focus:{}:maths", now - 60_000), "at": now - 60_000, "minutes": 15, "subject_id": "mathematics", "label": "Quick timer" }
+    ] }), &alice)).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["merged"], 1);
+    assert_eq!(second["total_sessions"], 3);
+    assert_eq!(second["total_minutes"], 90);
+
+    // Future-dated sessions are dropped so nobody can forge a streak or next week's total.
+    let (status, future) = send(&app, post_auth("/api/study/sync", json!({ "sessions": [
+        { "id": "focus:future:maths", "at": now + 2 * 86_400_000, "minutes": 60, "subject_id": "mathematics", "label": "Future" }
+    ] }), &alice)).await;
+    assert_eq!(status, StatusCode::OK, "{future}");
+    assert_eq!(future["merged"], 0);
+    assert_eq!(future["total_sessions"], 3);
+
+    // The social payload and the weekly friend row use the same merged totals and streak.
+    let mine = social_state(&app, &alice).await;
+    assert_eq!(mine["me"]["study_minutes"], second["week_minutes"]);
+    assert_eq!(mine["me"]["streak_days"], 2);
+    let friend_code = mine["me"]["friend_code"].as_str().unwrap().to_string();
+    let (status, _) = send(&app, post_auth("/api/social/request", json!({ "query": friend_code }), &bob)).await;
+    assert_eq!(status, StatusCode::OK);
+    let bob_state = social_state(&app, &bob).await;
+    let request_id = bob_state["outgoing"][0]["request_id"].as_str().unwrap().to_string();
+    let (status, accepted) = send(&app, post_auth("/api/social/respond", json!({ "id": request_id, "accept": true }), &alice)).await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    let bob_state = social_state(&app, &bob).await;
+    let row = &bob_state["friends"][0];
+    assert_eq!(row["name"], "Alice");
+    assert_eq!(row["week_minutes"], second["week_minutes"]);
+    assert_eq!(row["streak_days"], 2);
+}
+
+#[tokio::test]
+async fn private_profile_blocks_reports_and_request_limits_protect_students() {
+    let dir = TempDir::new().unwrap();
+    let state = app_state(&dir, no_ai());
+    let app = build_router(state.clone());
+    let alice = register_user(&app, "Alice", "alice-safe@example.com").await;
+    let bob = register_user(&app, "Bob", "bob-safe@example.com").await;
+    let carol = register_user(&app, "Carol", "carol-safe@example.com").await;
+
+    // Alice fills her profile and makes it private.
+    let (status, saved) = send(&app, post_auth("/api/account/profile", json!({
+        "bio": "Year 11",
+        "avatar": "data:image/png;base64,AAAA",
+        "badges": ["first-steps"],
+        "show_badges": true,
+        "share_study_time": true,
+        "private_profile": true
+    }), &alice)).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let alice_state = social_state(&app, &alice).await;
+    let alice_code = alice_state["me"]["friend_code"].as_str().unwrap().to_string();
+    let alice_id = state.db.find_account_by_handle(&alice_code).unwrap().unwrap();
+    let alice_username = state.db.account_by_id(&alice_id).unwrap().unwrap().username;
+    assert_eq!(alice_state["me"]["private_profile"], true);
+
+    // Bob becomes Alice's friend: friends still see her picture, badges and private flag.
+    let (status, _) = send(&app, post_auth("/api/social/request", json!({ "query": alice_code }), &bob)).await;
+    assert_eq!(status, StatusCode::OK);
+    let bob_state = social_state(&app, &bob).await;
+    let bob_code = bob_state["me"]["friend_code"].as_str().unwrap().to_string();
+    let bob_id = state.db.find_account_by_handle(&bob_code).unwrap().unwrap();
+    let request_id = bob_state["outgoing"][0]["request_id"].as_str().unwrap().to_string();
+    let request_id = request_id;
+    let (status, _) = send(&app, post_auth("/api/social/respond", json!({ "id": request_id, "accept": true }), &alice)).await;
+    assert_eq!(status, StatusCode::OK);
+    let bob_state = social_state(&app, &bob).await;
+    assert_eq!(bob_state["friends"][0]["avatar"], "data:image/png;base64,AAAA");
+    assert_eq!(bob_state["friends"][0]["private_profile"], true);
+
+    // Carol is a stranger: her outgoing row shows only name, username and plan. Everything else is hidden.
+    let (status, _) = send(&app, post_auth("/api/social/request", json!({ "query": alice_username }), &carol)).await;
+    assert_eq!(status, StatusCode::OK);
+    let carol_state = social_state(&app, &carol).await;
+    let row = &carol_state["outgoing"][0];
+    assert_eq!(row["name"], "Alice");
+    assert_eq!(row["avatar"], "");
+    assert_eq!(row["badges"].as_array().unwrap().len(), 0);
+    assert!(row["week_minutes"].is_null());
+    assert_eq!(row["streak_days"], 0);
+    assert_eq!(row["private_profile"], true);
+    let carol_code = carol_state["me"]["friend_code"].as_str().unwrap().to_string();
+
+    // Alice blocks Bob: the friendship is removed for both, and neither can send requests.
+    let (status, blocked) = send(&app, post_auth("/api/social/block", json!({ "id": bob_id }), &alice)).await;
+    assert_eq!(status, StatusCode::OK, "{blocked}");
+    assert_eq!(social_state(&app, &alice).await["blocked"][0]["username"], "bob");
+    assert_eq!(social_state(&app, &bob).await["friends"].as_array().unwrap().len(), 0);
+    let (status, denied) = send(&app, post_auth("/api/social/request", json!({ "query": alice_code }), &bob)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(denied["error"], "request_blocked");
+    let (status, denied) = send(&app, post_auth("/api/social/request", json!({ "query": bob_code }), &alice)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(denied["error"], "request_blocked");
+
+    // Reports: one open report per account pair; self reports are refused; normal accounts cannot read the report list.
+    let (status, reported) = send(&app, post_auth("/api/social/report", json!({ "id": bob_id, "reason": "spam", "note": "Sent spam" }), &alice)).await;
+    assert_eq!(status, StatusCode::OK, "{reported}");
+    let (status, again) = send(&app, post_auth("/api/social/report", json!({ "id": bob_id, "reason": "spam" }), &alice)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(again["error"], "already_reported");
+    let (status, own) = send(&app, post_auth("/api/social/report", json!({ "id": alice_id, "reason": "other" }), &alice)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(own["error"], "self_report");
+    let (status, _) = send(&app, get_auth("/api/admin/reports", &alice)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Unblocking lets Bob send a request again.
+    let (status, _) = send(&app, post_auth("/api/social/unblock", json!({ "id": bob_id }), &alice)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&app, post_auth("/api/social/request", json!({ "query": alice_code }), &bob)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Outgoing pending requests are capped at 15: after 15 waiting requests, the next one is refused.
+    let dave = register_user(&app, "Dave", "dave-safe@example.com").await;
+    for i in 0..15 {
+        let peer = register_user(&app, &format!("Peer {i}"), &format!("peer{i}-safe@example.com")).await;
+        let peer_code = social_state(&app, &peer).await["me"]["friend_code"].as_str().unwrap().to_string();
+        let (status, sent) = send(&app, post_auth("/api/social/request", json!({ "query": peer_code }), &dave)).await;
+        assert_eq!(status, StatusCode::OK, "request {i}: {sent}");
+    }
+    let (status, limit) = send(&app, post_auth("/api/social/request", json!({ "query": carol_code }), &dave)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{limit}");
+    assert_eq!(limit["error"], "request_limit");
+    let _ = carol;
+
+    // Turning requests off stops new people from adding Alice.
+    let (status, _) = send(&app, post_auth("/api/account/profile", json!({ "allow_friends": false }), &alice)).await;
+    assert_eq!(status, StatusCode::OK);
+    let erin = register_user(&app, "Erin", "erin-safe@example.com").await;
+    let (status, off) = send(&app, post_auth("/api/social/request", json!({ "query": alice_code }), &erin)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(off["error"], "friends_off");
+}
+
+#[tokio::test]
+async fn inbox_lists_friend_requests_accepts_and_requires_sign_in() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(app_state(&dir, no_ai()));
+    let alice = register_user(&app, "Alice", "alice-inbox@example.com").await;
+    let bob = register_user(&app, "Bob", "bob-inbox@example.com").await;
+
+    let (status, _) = send(&app, get("/api/inbox?platform=android&version=0.0.1")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let alice_code = social_state(&app, &alice).await["me"]["friend_code"].as_str().unwrap().to_string();
+    send(&app, post_auth("/api/social/request", json!({ "query": alice_code }), &bob)).await;
+
+    // Alice's closed-app check sees Bob's waiting request and no admin section (she is not an admin).
+    let (status, inbox) = send(&app, get_auth("/api/inbox?platform=android&version=0.0.1", &alice)).await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    assert_eq!(inbox["friend_requests"].as_array().unwrap().len(), 1);
+    assert_eq!(inbox["friend_requests"][0]["name"], "Bob");
+    assert_eq!(inbox["friend_accepts"].as_array().unwrap().len(), 0);
+    assert_eq!(inbox["update"]["available"], false);
+    assert!(inbox["admin"].is_null());
+    let server_time = inbox["server_time"].as_i64().unwrap();
+
+    // Alice accepts. Bob's check reports the accept once; a later cursor does not repeat it.
+    let bob_state = social_state(&app, &bob).await;
+    let request_id = bob_state["outgoing"][0]["request_id"].as_str().unwrap().to_string();
+    let (status, _) = send(&app, post_auth("/api/social/respond", json!({ "id": request_id, "accept": true }), &alice)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, fresh) = send(&app, get_auth("/api/inbox?platform=android&version=0.0.1", &bob)).await;
+    assert_eq!(status, StatusCode::OK, "{fresh}");
+    assert_eq!(fresh["friend_accepts"].as_array().unwrap().len(), 1);
+    assert_eq!(fresh["friend_accepts"][0]["name"], "Alice");
+    let future = server_time + 60_000;
+    let (status, stale) = send(&app, get_auth(&format!("/api/inbox?platform=android&version=0.0.1&since={future}"), &bob)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(stale["friend_accepts"].as_array().unwrap().len(), 0);
 }

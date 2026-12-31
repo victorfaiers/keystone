@@ -1,28 +1,38 @@
 import type { App } from './app';
 import {
-  P2PClient, STORAGE, accountAuth, accountRestoreCloud, accountSyncSettings, aiChat, buildMessages, clearDeviceWorkspace, clearNativeStorage,
-  command, createLocalBackup, defaultMobileServer, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
-  getCloudMeta, installAndroidUpdate, isAiConfigured, isNewerVersion, isOnline, nativeInvoke, setGuestMode, startServerUpdate,
+  STORAGE, accountAuth, accountForgot, accountReset, accountRestoreCloud, accountSyncSettings, aiChat, apiFetch, buildMessages, clearDeviceWorkspace, clearNativeStorage, isTwoFactorChallenge, loginResend, loginVerify,
+  command, createLocalBackup, fetchAppUpdate, fetchServerInfo, fetchServerUpdateStatus,
+  getCloudMeta, installNativeUpdate, isAiConfigured, isAppShell, isNewerVersion, isOnline, loadOwnAiKey, nativeInvoke,
+  setGuestMode, startServerUpdate, testOwnAiKey,
   isWorkspaceUntouched, markWorkspaceFresh, markWorkspaceTouched, parseCards, replaceEngineFromJson, replaceWorkspaceFromRecords,
   restoreLocalBackup, saveAccountCache, saveCloudMeta, stateJson, syncTransport, workspaceIdFor,
 } from './core';
 import { buildFullBackup, clearPendingRestore, parseBackup, restoreDeviceExtras, savePendingRestore } from './backup';
 import { cardsToCsv, csvToTsv, hasUnquotedTab } from './csv';
 import { activeCards, activeDecks, activeNotes, subjectIds, subjectInfo } from './derive';
+import { cardMatchesSubject, cardsForSubject, decodePlacement, displayedCardSubject, isPlacementTag, placementTags, subjectTag } from './cardTopics';
+import { choiceQuestion } from './choiceCards';
 import { handleCustomAction, handleCustomChange, handleCustomForm } from './actions-admin';
+import { handleAvatarFile, handleProfileAction, handleProfileChange, handleProfileForm, handleProfileInput, profileBoot } from './actions-profile';
+import { handleAccountAction, handleAccountChange, handleAccountForm, loadAccountSettingsTab } from './actions-account';
+import { handleCoachAction } from './coach';
+import { saveLocalProfile } from './profileStore';
+import { notifyUpdateAvailable } from './notifications';
 import { composeNoteFolder, parseNoteFolder, subjectLabelForId, treeForFolder } from './noteTopics';
 import { mountIcons } from './icons';
 import type {
-  Analytics, Card, ChatMsg, Deck, GeneratedCard, MergeSummary, Note, OnboardingInput, Priority, Route,
+  Analytics, Card, ChatMsg, Deck, GeneratedCard, MergeSummary, Note, OnboardingInput, OwnAiKey, Priority, Route,
   SyncRecord, Task, TaskList, Workspace,
 } from './types';
+import { importIcsText, saveCalendar } from './revision';
+import { pickCalendarChoice, readCalendarFile } from './calendarFiles';
 import { applyTheme } from './examStore';
 import { invalidateDocs } from './syncDocs';
 import { setAuthDraft } from './views/sync';
-import type { AiCardsDraft, OnboardingDraft, SyncDraft } from './uistate';
+import type { AiCardsDraft, OnboardingDraft, OnboardingStep, SyncDraft } from './uistate';
 import { profileToDraft } from './uistate';
 import {
-  clozePreview, copyText, downloadFile, esc, generateSyncCode, hasCloze, icon, parseTags, plural, todayKey, uid,
+  clozePreview, copyText, downloadFile, esc, hasCloze, icon, parseTags, plural, todayKey, uid,
 } from './ui';
 import {
   connectBrowserVault, connectNativeVault, exportVaultZip, forgetVault, importVaultFiles, isMobileShell, isTauri,
@@ -95,6 +105,9 @@ export async function handleAction(app: App, action: string, target: HTMLElement
   const ds = target.dataset;
   const id = ds.id || '';
   try {
+    if (await handleProfileAction(app, action, target)) return;
+    if (await handleAccountAction(app, action, target)) return;
+    if (handleCoachAction(app, action)) return;
     if (await handleCustomAction(app, action, target)) return;
     switch (action) {
       // ---------- shell & modals ----------
@@ -119,11 +132,27 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       case 'open-sync':
         openSync(app);
         break;
-      case 'open-settings':
-        app.ui.modal = 'settings';
-        app.ui.settingsTab = 'profile';
+      case 'open-login':
+      case 'open-register':
+        setAuthDraft(null);
+        app.ui.authError = '';
+        app.ui.authMode = target.dataset.action === 'open-register' ? 'register' : 'login';
+        app.ui.modal = null;
+        app.ui.authGate = true;
         app.render();
         break;
+      case 'open-streak':
+        app.ui.modal = 'streak';
+        app.render();
+        break;
+      case 'open-settings': {
+        const tab = ds.tab;
+        app.ui.modal = 'settings';
+        app.ui.settingsTab = tab === 'ai' || tab === 'data' || tab === 'timetable' || tab === 'about' || tab === 'notifications' || tab === 'emails' || tab === 'security' ? tab : 'profile';
+        app.render();
+        void loadAccountSettingsTab(app);
+        break;
+      }
       case 'open-ai-settings':
         app.ui.modal = 'settings';
         app.ui.settingsTab = 'ai';
@@ -141,18 +170,15 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         }
         break;
       case 'sync-tab': {
-        const tab = ds.tab === 'p2p' || ds.tab === 'offline' || ds.tab === 'code' ? ds.tab : 'account';
-        if (tab !== 'p2p' && app.ui.p2p.active) app.stopP2P();
-        app.ui.syncTab = tab;
-        app.ui.authError = '';
-        if (tab === 'code') app.ui.guestSync.error = '';
+        app.ui.syncTab = ds.tab === 'offline' ? 'offline' : 'sync';
         app.render();
         break;
       }
       case 'settings-tab':
-        app.ui.settingsTab = (ds.tab as 'profile' | 'ai' | 'timetable' | 'data' | 'about') || 'profile';
+        app.ui.settingsTab = (ds.tab as 'profile' | 'notifications' | 'emails' | 'security' | 'ai' | 'timetable' | 'data' | 'about') || 'profile';
         app.ui.importErrorSettings = '';
         app.render();
+        void loadAccountSettingsTab(app);
         break;
 
       // ---------- onboarding ----------
@@ -186,29 +212,70 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       case 'ob-back': {
         const d = app.ui.onboarding;
         if (!d) break;
-        d.step = Math.max(1, d.step - 1) as 1 | 2 | 3;
+        d.step = Math.max(1, d.step - 1) as OnboardingStep;
         d.error = '';
         if (d.step === 1) app.focusAfter = null;
         app.render();
         break;
       }
-      case 'ob-skip':
-      case 'ob-next': {
+      case 'ob-goto': {
         const d = app.ui.onboarding;
         if (!d) break;
+        const step = Math.max(1, Math.min(d.editing ? 3 : 5, Number(ds.step) || 1)) as OnboardingStep;
+        d.step = step;
         d.error = '';
-        if (action === 'ob-skip') {
-          d.step = 2;
-        } else if (d.step === 1) {
-          if (!d.name.trim()) {
-            d.error = 'Tell us what to call you, or press “Skip for now”.';
-            app.render();
-            break;
-          }
-          d.step = 2;
-        } else {
-          d.step = 3;
+        app.focusAfter = null;
+        app.render();
+        break;
+      }
+      case 'ob-timetable-later': {
+        // From the timetable guide popup: keep going without a timetable. It can be added later in Settings → Timetable.
+        const d = app.ui.onboarding;
+        if (d && !d.editing) {
+          d.error = '';
+          d.timetableError = '';
+          d.step = 5;
         }
+        app.ui.modal = null;
+        app.focusAfter = null;
+        app.render();
+        break;
+      }
+      case 'open-timetable-guide':
+        app.ui.modal = 'timetable-guide';
+        app.render();
+        break;
+      case 'ob-pick-timetable': {
+        if (app.ui.modal === 'timetable-guide') {
+          app.ui.modal = null;
+          app.render();
+        }
+        const input = document.getElementById('ob-timetable-input') as HTMLInputElement | null;
+        input?.click();
+        break;
+      }
+      case 'calendar-pick':
+        pickCalendarChoice(app, Number(ds.index) || 0);
+        break;
+      case 'calendar-pick-cancel': {
+        const source = app.ui.calendarPick?.source;
+        app.ui.calendarPick = null;
+        if (source === 'calendar') {
+          app.ui.modal = 'settings';
+          app.ui.settingsTab = 'timetable';
+        } else {
+          app.ui.modal = app.ui.onboarding ? 'timetable-guide' : null;
+        }
+        app.render();
+        break;
+      }
+      case 'ob-clear-timetable': {
+        const d = app.ui.onboarding;
+        if (!d) break;
+        d.timetableName = '';
+        d.timetableText = '';
+        d.timetableInfo = '';
+        d.timetableError = '';
         app.render();
         break;
       }
@@ -216,11 +283,28 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         app.ui.onboarding = null;
         app.render();
         break;
-      case 'ob-sync':
-        openSync(app);
+      case 'ob-restore-backup': {
+        const input = document.getElementById('ob-restore-input') as HTMLInputElement | null;
+        input?.click();
         break;
+      }
 
       // ---------- subjects & profile ----------
+      case 'android-back':
+        app.androidBack();
+        break;
+      case 'edit-profile': {
+        // Edit the account profile itself (name, username, bio, picture) in Settings → Profile.
+        app.ui.modal = 'settings';
+        app.ui.settingsTab = 'profile';
+        app.render();
+        const input = document.getElementById('profile-name-input') as HTMLInputElement | null;
+        if (input) {
+          input.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          input.focus({ preventScroll: true });
+        }
+        break;
+      }
       case 'edit-subjects':
         app.ui.onboarding = profileToDraft(app.ws.profile, true);
         app.ui.modal = null;
@@ -341,7 +425,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         if (!card) break;
         app.ui.cardDraft = {
           id: card.id, deck_id: card.deck_id, card_type: card.card_type, front: card.front, back: card.back,
-          explanation: card.explanation, tags: card.tags.join(', '),
+          explanation: card.explanation, tags: card.tags.filter((t) => !isPlacementTag(t) && !t.startsWith('subject-')).join(', '),
         };
         app.ui.modal = 'card';
         app.render();
@@ -355,8 +439,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         app.render();
         break;
       case 'recall-source': {
-        const next = (target.dataset.source || 'all') as 'all' | 'builtin' | 'mine';
-        app.ui.recallSource = next === 'builtin' || next === 'mine' ? next : 'all';
+        app.ui.recallSource = target.dataset.source === 'mine' ? 'mine' : 'builtin';
         app.ui.recallLimit = 20;
         app.render();
         break;
@@ -403,6 +486,9 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       // ---------- study overlay ----------
       case 'study-reveal':
         revealStudy(app);
+        break;
+      case 'study-choice':
+        chooseStudy(app, Number(ds.index));
         break;
       case 'study-rate':
         rateStudy(app, Number(ds.rating));
@@ -549,35 +635,53 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         break;
 
       // ---------- sync center ----------
-      case 'auth-mode':
-        app.ui.authMode = target.dataset.mode === 'register' ? 'register' : 'login';
+      case 'auth-mode': {
+        const wanted = target.dataset.mode || 'login';
+        app.ui.authMode = wanted === 'register' || wanted === 'forgot' || wanted === 'verify' || wanted === 'reset' ? wanted : 'login';
         app.ui.authError = '';
-        app.render();
-        break;
-      case 'auth-gate-skip':
-        setGuestMode(true);
-        app.ui.authGate = false;
-        app.ui.authError = '';
-        setAuthDraft(null);
-        if (!app.ws.profile && !app.ui.onboarding) {
-          app.ui.onboarding = profileToDraft(null, false);
-          app.focusAfter = '#ob-name';
+        app.ui.authFlow.error = '';
+        app.ui.authFlow.message = '';
+        app.ui.authFlow.busy = false;
+        if (wanted === 'login' || wanted === 'register') {
+          app.ui.authFlow.challenge = '';
+          app.ui.authFlow.emailHint = '';
         }
         app.render();
         break;
+      }
+      case 'auth-resend': {
+        const flow = app.ui.authFlow;
+        if (!flow.challenge || flow.busy) break;
+        flow.busy = true;
+        flow.error = '';
+        flow.message = '';
+        app.render();
+        try {
+          const res = await loginResend(flow.challenge);
+          if (res.challenge) flow.challenge = res.challenge;
+          flow.message = res.message || 'A new code is on its way.';
+        } catch (error) {
+          flow.error = errMsg(error);
+        }
+        flow.busy = false;
+        app.render();
+        break;
+      }
+      case 'auth-gate-skip':
+        // Try it without an account: open a blank desk straight away, with no account and no setup wizard.
+        setGuestMode(true);
+        app.ui.authGate = false;
+        app.ui.authError = '';
+        app.ui.modal = null;
+        app.ui.onboarding = null;
+        setAuthDraft(null);
+        if (!app.ws.profile) app.createBlankGuestProfile();
+        if (app.ws.profile) app.ensureNoteDraft();
+        app.go('home');
+        app.toast('You are trying Keystone without an account. Your work is saved on this device — log in any time in Sync.', 'info');
+        break;
       case 'account-backup':
         downloadFullBackup(app);
-        break;
-      case 'p2p-generate':
-        app.ui.syncDraft.p2pCode = generateSyncCode();
-        app.render();
-        break;
-      case 'p2p-copy':
-        await copyWithToast(app, app.ui.syncDraft.p2pCode, 'Share code copied.');
-        break;
-      case 'p2p-stop':
-        app.stopP2P(false);
-        app.render();
         break;
       case 'handoff-export':
         handoffExport(app);
@@ -621,6 +725,9 @@ export async function handleAction(app: App, action: string, target: HTMLElement
       // ---------- settings / data ----------
       case 'ai-test':
         await testAiConnection(app);
+        break;
+      case 'ai-server-test':
+        await testServerAiConnection(app);
         break;
       case 'check-updates':
         await checkUpdates(app);
@@ -781,6 +888,48 @@ async function runNamedAction(app: App, name: string): Promise<void> {
 // Onboarding / profile
 // ============================================================================
 
+/** Parse and store a school calendar. Shared by the setup wizard and the timetable import popup. */
+export function importSchoolCalendar(app: App, fileName: string, text: string): { ok: boolean; message: string } {
+  const res = importIcsText(text, app.catalog, Date.now(), fileName);
+  if (!res.ok) return { ok: false, message: res.error };
+  saveCalendar(res.calendar);
+  app.ui.timetable.weekOffset = 0;
+  const mapped = res.calendar.events.filter((e) => e.k).length;
+  const message = `Imported ${plural(res.calendar.events.length, 'event')} from ${fileName} (${mapped} matched to subjects). School timetable is on.`;
+  app.ui.timetableNotice = { message, ok: true };
+  return { ok: true, message };
+}
+
+/** Read and check an .ics or Google Calendar .zip file chosen in step 4 of the setup wizard. */
+async function handleOnboardingTimetableFile(app: App, file: File): Promise<void> {
+  const d = app.ui.onboarding;
+  if (!d) return;
+  const res = await readCalendarFile(file, app.catalog);
+  if (res.status === 'pick') {
+    app.ui.calendarPick = { choices: res.choices, source: 'onboarding' };
+    app.ui.modal = 'calendar-pick';
+    app.render();
+    return;
+  }
+  if (res.status === 'error') {
+    d.timetableName = '';
+    d.timetableText = '';
+    d.timetableInfo = '';
+    d.timetableError = res.message;
+    d.error = '';
+    app.render();
+    return;
+  }
+  const mapped = res.choice.calendar.events.filter((e) => e.k).length;
+  d.timetableName = res.choice.name;
+  d.timetableText = res.choice.text;
+  d.timetableError = '';
+  d.error = '';
+  d.timetableInfo = `${plural(res.choice.events, 'timed event')} ready${mapped ? ` · ${mapped} linked to your subjects` : ''}`;
+  app.ui.modal = null;
+  app.render();
+}
+
 async function submitOnboarding(app: App, form: HTMLFormElement): Promise<void> {
   const d = app.ui.onboarding;
   if (!d) return;
@@ -789,25 +938,66 @@ async function submitOnboarding(app: App, form: HTMLFormElement): Promise<void> 
   const examEl = form.querySelector('[data-ob="exam_date"]') as HTMLInputElement | null;
   if (nameEl) d.name = nameEl.value;
   if (examEl) d.exam_date = examEl.value;
+  const advance = (step: OnboardingStep) => {
+    d.error = '';
+    d.step = step;
+    app.focusAfter = null;
+    app.render();
+  };
   if (d.step === 1) {
     if (!d.name.trim()) {
-      d.error = 'Tell us what to call you, or press “Skip for now”.';
+      d.error = 'Tell us what to call you to continue.';
       app.render();
       return;
     }
-    d.error = '';
-    d.step = 2;
-    app.focusAfter = null;
-    app.render();
+    advance(2);
     return;
   }
   if (d.step === 2) {
-    d.error = '';
-    d.step = 3;
-    app.focusAfter = null;
-    app.render();
+    advance(3);
     return;
   }
+  if (d.step === 3 && !d.editing) {
+    advance(4);
+    return;
+  }
+  if (d.step === 4) {
+    if (d.timetableError) {
+      d.error = d.timetableError;
+      app.render();
+      return;
+    }
+    if (!d.timetableText) {
+      // No timetable chosen: show the illustrated guide and the place to add it later.
+      app.ui.modal = 'timetable-guide';
+      app.render();
+      return;
+    }
+    advance(5);
+    return;
+  }
+  const wasEditing = d.editing;
+  let timetableImported = false;
+  d.saving = true;
+  d.error = '';
+  app.render();
+  try {
+    // Store the optional timetable first, so it is kept even if profile saving fails.
+    if (!wasEditing && d.timetableText) {
+      const imported = importSchoolCalendar(app, d.timetableName || 'school-calendar.ics', d.timetableText);
+      if (!imported.ok) {
+        d.saving = false;
+        d.step = 4;
+        d.timetableError = imported.message;
+        d.timetableName = '';
+        d.timetableText = '';
+        d.timetableInfo = '';
+        d.error = imported.message;
+        app.render();
+        return;
+      }
+      timetableImported = true;
+    }
   const input: OnboardingInput = {
     name: d.name.trim() || 'Student',
     year_group: d.year_group.trim() || 'Year 11',
@@ -819,11 +1009,6 @@ async function submitOnboarding(app: App, form: HTMLFormElement): Promise<void> 
     options: d.options,
     daily_goal: d.daily_goal,
   };
-  const wasEditing = d.editing;
-  d.saving = true;
-  d.error = '';
-  app.render();
-  try {
     const res = command<{ profile: unknown }>('complete_onboarding', { input });
     app.applyState(res.state);
     // A brand-new setup only holds starter content, so another device can offer a clean join.
@@ -842,7 +1027,10 @@ async function submitOnboarding(app: App, form: HTMLFormElement): Promise<void> 
     } else {
       app.ui.route = 'home';
       setHash('home');
-      app.toast('Your study desk is ready. Starter decks and unit maps are waiting.', 'success');
+      const ready = timetableImported
+        ? 'Your study desk is ready. Timetable imported. Starter decks and unit maps are waiting.'
+        : 'Your study desk is ready. Starter decks and unit maps are waiting.';
+      app.toast(ready, 'success');
       app.persistUi();
       app.render();
     }
@@ -1163,11 +1351,29 @@ function openNewCard(app: App, deckId: string | null): void {
     app.render();
     return;
   }
-  const chosen = (deckId && decks.find((d) => d.id === deckId))
-    || (app.ui.recallSubject !== 'all' && decks.find((d) => d.subject_id === app.ui.recallSubject))
-    || decks[0];
+  const wantedSubject = app.ui.recallSubject !== 'all' ? app.ui.recallSubject : '';
+  const isScience = ['biology', 'chemistry', 'physics'].includes(wantedSubject);
+  let chosen: Deck | undefined = (deckId && decks.find((d) => d.id === deckId))
+    || (wantedSubject ? decks.find((d) => d.subject_id === wantedSubject) : undefined)
+    || (isScience && app.ws.profile?.science_route === 'combined' ? decks.find((d) => d.subject_id === 'combined-science') : undefined);
+  if (!chosen && wantedSubject) {
+    // Option subjects without a deck yet get their own deck instead of falling into an unrelated one.
+    try {
+      const subject = subjectInfo(app.catalog, wantedSubject);
+      const res = command<{ deck: Deck }>('upsert_deck', {
+        input: { title: `${subject.name} · Cards`, subject_id: wantedSubject, description: '' },
+      });
+      app.applyState(res.state);
+      chosen = res.data.deck;
+      app.scheduleCloudSync();
+    } catch {
+      // Fall back to the first deck below if the deck could not be created.
+    }
+  }
+  chosen = chosen || activeDecks(app.ws)[0];
+  if (!chosen) return;
   app.ui.cardDraft = {
-    deck_id: chosen.id, card_type: 'basic', front: '', back: '', explanation: '', tags: '',
+    deck_id: chosen.id, card_type: 'basic', front: '', back: '', explanation: '', tags: '', placement: '',
   };
   app.ui.modal = 'card';
   app.focusAfter = '#card-front';
@@ -1205,23 +1411,31 @@ async function deleteCard(app: App, id: string): Promise<void> {
   app.render();
 }
 
-function exportTsv(app: App): void {
+function cardsInExportView(app: App): { subjectId: string | null; cards: Card[] } {
   const subjectId = app.ui.recallSubject !== 'all' ? app.ui.recallSubject : null;
-  const cards = activeCards(app.ws).filter((c) => !subjectId || c.subject_id === subjectId);
+  const profile = app.ws.profile;
+  if (subjectId) return { subjectId, cards: cardsForSubject(app.ws, subjectId) };
+  const ids = subjectIds(profile);
+  const cards = activeCards(app.ws).filter((c) => ids.some((id) => cardMatchesSubject(c, id, profile)));
+  return { subjectId: null, cards };
+}
+
+function exportTsv(app: App): void {
+  const { subjectId, cards } = cardsInExportView(app);
   if (cards.length === 0) {
     app.toast('There are no cards to export in this view.', 'info');
     return;
   }
-  const res = command<{ tsv: string }>('export_anki_tsv', { deck_id: null, subject_id: subjectId });
-  downloadFile(`keystone-cards-${subjectId || 'all'}-${todayKey()}.tsv`, res.data.tsv, 'text/tab-separated-values');
+  const clean = (value: string) => String(value || '').replace(/\t/g, ' ').replace(/\r?\n/g, '<br>');
+  const rows = cards.map((c) => [clean(c.front), clean(c.back || c.explanation), clean(c.tags.join(' '))].join('\t'));
+  const tsv = ['#separator:tab', '#html:false', 'Front\tBack\tTags', ...rows].join('\n');
+  downloadFile(`keystone-cards-${subjectId || 'all'}-${todayKey()}.tsv`, tsv, 'text/tab-separated-values');
   app.toast(`Exported ${plural(cards.length, 'card')} as Anki-friendly TSV.`, 'success');
 }
 
 function exportCsv(app: App): void {
-  const subjectId = app.ui.recallSubject !== 'all' ? app.ui.recallSubject : null;
-  const cards = activeCards(app.ws)
-    .filter((c) => !subjectId || c.subject_id === subjectId)
-    .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
+  const { subjectId, cards } = cardsInExportView(app);
+  cards.sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
   if (cards.length === 0) {
     app.toast('There are no cards to export in this view.', 'info');
     return;
@@ -1238,7 +1452,24 @@ async function submitCardEditor(app: App, form: HTMLFormElement): Promise<void> 
   const front = field(form, '[name="front"]').trim();
   const back = field(form, '[name="back"]').trim();
   const explanation = field(form, '[name="explanation"]').trim();
-  const tags = parseTags(field(form, '[name="tags"]'));
+  const rawTags = parseTags(field(form, '[name="tags"]'));
+  const placementRaw = field(form, '[name="placement"]');
+  const existingCard = d.id ? activeCards(app.ws).find((c) => c.id === d.id) : null;
+  const tags = rawTags.filter((t) => !isPlacementTag(t) && !t.startsWith('subject-'));
+  if (placementRaw) {
+    tags.push(...placementTags(decodePlacement(placementRaw)));
+  } else if (existingCard && d.placement === undefined) {
+    // Editing without changing placement keeps the card where it was.
+    tags.push(...existingCard.tags.filter((t) => isPlacementTag(t) || t.startsWith('subject-')));
+  }
+  const selectedDeck = activeDecks(app.ws).find((deck) => deck.id === deckId);
+  if (!placementRaw && selectedDeck?.subject_id === 'combined-science' && app.ws.profile?.science_route === 'combined' && !tags.some((t) => t.startsWith('subject-'))) {
+    // A card added to the shared Combined Science deck still belongs to the science the student is viewing.
+    const recallScience = ['biology', 'chemistry', 'physics'].includes(app.ui.recallSubject) ? app.ui.recallSubject : '';
+    const existingScience = existingCard ? displayedCardSubject(existingCard, app.ws.profile) : '';
+    const science = recallScience || (['biology', 'chemistry', 'physics'].includes(existingScience) ? existingScience : '');
+    if (science) tags.push(subjectTag(science));
+  }
   if (!deckId) {
     showFormError('card-form-error', 'Choose a deck for this card.');
     return;
@@ -1262,6 +1493,7 @@ async function submitCardEditor(app: App, form: HTMLFormElement): Promise<void> 
     app.applyState(res.state);
     app.ui.modal = null;
     app.ui.cardDraft = null;
+    app.ui.recallSource = 'mine';
     if (app.ui.route === 'subject') app.ui.subjectPage.tab = 'flashcards';
     app.refreshAnalytics();
     app.scheduleCloudSync();
@@ -1287,6 +1519,7 @@ async function submitDeckEditor(app: App, form: HTMLFormElement): Promise<void> 
     app.applyState(res.state);
     app.ui.modal = null;
     app.ui.deckDraft = null;
+    app.ui.recallSource = 'mine';
     app.scheduleCloudSync();
     app.toast(d.id ? 'Deck saved.' : 'Deck created.', 'success');
     app.render();
@@ -1319,6 +1552,7 @@ async function submitImportTsv(app: App, form: HTMLFormElement): Promise<void> {
     const res = command<{ count: number }>('import_anki_tsv', { deck_id: deckId, text: importText });
     app.applyState(res.state);
     app.ui.modal = null;
+    app.ui.recallSource = 'mine';
     app.ui.importText = '';
     app.ui.importError = '';
     app.refreshAnalytics();
@@ -1342,10 +1576,16 @@ export function openAiCards(app: App, seed?: Partial<AiCardsDraft>): void {
     ? app.ui.recallSubject
     : tutorSubject || ids[0];
   const subjectId = seed?.subjectId || preferred;
-  const deck = decks.find((d) => d.id === seed?.deckId) || decks.find((d) => d.subject_id === subjectId) || decks[0];
+  const isScience = ['biology', 'chemistry', 'physics'].includes(subjectId);
+  const deck = decks.find((d) => d.id === seed?.deckId)
+    || decks.find((d) => d.subject_id === subjectId)
+    || (isScience && profile.science_route === 'combined' ? decks.find((d) => d.subject_id === 'combined-science') : undefined);
   app.ui.aiCards = {
     subjectId,
     deckId: deck?.id || '',
+    paperId: '',
+    topicId: '',
+    subtopicId: '',
     topic: '',
     notes: '',
     count: 8,
@@ -1383,6 +1623,13 @@ async function submitAiCards(app: App, form: HTMLFormElement): Promise<void> {
   if (!d) return;
   d.subjectId = field(form, '[name="subject_id"]');
   d.deckId = field(form, '[name="deck_id"]');
+  const placementSelect = form.querySelector('[name="placement"]') as HTMLSelectElement | null;
+  if (placementSelect) {
+    const placement = decodePlacement(placementSelect.value);
+    d.paperId = placement.paperId || '';
+    d.topicId = placement.topicId || '';
+    d.subtopicId = placement.subtopicId || '';
+  }
   d.topic = field(form, '[name="topic"]').trim();
   d.notes = field(form, '[name="notes"]').trim();
   d.count = Math.max(1, Math.min(12, Number(field(form, '[name="count"]')) || 8));
@@ -1393,8 +1640,8 @@ async function submitAiCards(app: App, form: HTMLFormElement): Promise<void> {
     app.render();
     return;
   }
-  if (!isAiConfigured(app.serverInfo)) {
-    d.error = 'AI is not ready yet. Try again in a moment, or use the mark scheme to self-mark.';
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    d.error = 'Add your own AI API key in Settings → AI to use AI features.';
     app.render();
     return;
   }
@@ -1431,23 +1678,59 @@ async function submitAiCards(app: App, form: HTMLFormElement): Promise<void> {
 async function addAiCards(app: App): Promise<void> {
   const d = app.ui.aiCards;
   if (!d || d.cards.length === 0) return;
-  if (!d.deckId || !activeDecks(app.ws).some((deck) => deck.id === d.deckId)) {
+  if (!activeDecks(app.ws).some((deck) => deck.id === d.deckId) && !d.subjectId) {
     d.error = 'Choose the deck that should receive these cards.';
     app.render();
     return;
   }
   const count = d.cards.length;
   const batch = [...d.cards];
+  const placement = placementTags({ paperId: d.paperId, topicId: d.topicId, subtopicId: d.subtopicId });
+  const tagBase = ['ai-generated', subjectTag(d.subjectId), ...placement];
   try {
+    // Keep the deck's subject aligned with the chosen subject, so cards do not show up under the wrong one.
+    const decks = activeDecks(app.ws);
+    let targetDeck: Deck | undefined = decks.find((deck) => deck.id === d.deckId);
+    const isScience = ['biology', 'chemistry', 'physics'].includes(d.subjectId);
+    const combinedDeck = isScience && app.ws.profile?.science_route === 'combined'
+      ? decks.find((deck) => deck.subject_id === 'combined-science')
+      : undefined;
+    if (!targetDeck) {
+      // No matching deck yet (for example an option subject): create one for the chosen subject.
+      const subject = subjectInfo(app.catalog, d.subjectId);
+      const created = command<{ deck: { id: string } }>('upsert_deck', {
+        input: { title: `${subject.name} · Cards`, subject_id: d.subjectId, description: '' },
+      });
+      app.applyState(created.state);
+      targetDeck = created.data.deck as Deck;
+      d.deckId = targetDeck.id || d.deckId;
+    } else if (targetDeck.subject_id && targetDeck.subject_id !== d.subjectId) {
+      if (combinedDeck && targetDeck.subject_id === 'combined-science') {
+        // Combined Science deck is valid for all three science subjects.
+      } else {
+        const matching = decks.find((deck) => deck.subject_id === d.subjectId) || combinedDeck;
+        if (matching) {
+          targetDeck = matching;
+        } else {
+          const subject = subjectInfo(app.catalog, d.subjectId);
+          const created = command<{ deck: { id: string } }>('upsert_deck', {
+            input: { title: `${subject.name} · Cards`, subject_id: d.subjectId, description: '' },
+          });
+          app.applyState(created.state);
+          targetDeck = created.data.deck as Deck;
+        }
+        d.deckId = targetDeck?.id || d.deckId;
+      }
+    }
     for (const c of batch) {
       const res = command('upsert_card', {
         input: {
-          deck_id: d.deckId,
+          deck_id: targetDeck ? targetDeck.id : d.deckId,
           card_type: c.card_type === 'cloze' ? 'cloze' : 'basic',
           front: c.front,
           back: c.back || '',
           explanation: c.explanation || '',
-          tags: ['ai-generated'],
+          tags: tagBase,
         },
       });
       app.applyState(res.state);
@@ -1475,10 +1758,35 @@ async function addAiCards(app: App): Promise<void> {
 function revealStudy(app: App): void {
   const s = app.ui.study;
   if (!s || s.revealed || s.done) return;
+  const card = s.queue[s.index];
+  // Multiple-choice cards are answered by picking an option, not by revealing.
+  if (card && choiceQuestion(card)) return;
   s.revealed = true;
   s.ai = null;
   app.focusAfter = '.study-card';
   app.render();
+}
+
+/** Pick an option on a multiple-choice card. Reveals the answer and the rating buttons. */
+function chooseStudy(app: App, index: number): void {
+  const s = app.ui.study;
+  if (!s || s.revealed || s.done) return;
+  const card = s.queue[s.index];
+  if (!card) return;
+  const choice = choiceQuestion(card);
+  if (!choice || !Number.isInteger(index) || index < 0 || index >= choice.options.length) return;
+  s.choicePick = index;
+  s.revealed = true;
+  s.ai = null;
+  app.focusAfter = '[data-action="study-rate"]';
+  app.render();
+}
+
+/** Where keyboard focus should land on the next card of a study session. */
+function studyFocusTarget(s: NonNullable<App['ui']['study']>): string {
+  if (s.done || s.index >= s.queue.length) return '';
+  const next = s.queue[s.index];
+  return next && choiceQuestion(next) ? '[data-action="study-choice"]' : '[data-action="study-reveal"]';
 }
 
 async function rateStudy(app: App, rating: number): Promise<void> {
@@ -1493,13 +1801,14 @@ async function rateStudy(app: App, rating: number): Promise<void> {
     s.ratings.push(rating);
     s.index += 1;
     s.revealed = false;
+    s.choicePick = null;
     s.ai = null;
     s.previews = [];
     if (s.index >= s.queue.length) s.done = true;
     else app.loadStudyPreviews();
     app.refreshAnalytics();
     app.scheduleCloudSync();
-    if (!s.done) app.focusAfter = '[data-action="study-reveal"]';
+    if (!s.done) app.focusAfter = studyFocusTarget(s);
     app.render();
   } catch (error) {
     app.toast(errMsg(error), 'error');
@@ -1518,13 +1827,14 @@ async function undoStudy(app: App): Promise<void> {
     s.index = Math.max(0, s.index - 1);
     s.done = false;
     s.revealed = false;
+    s.choicePick = null;
     s.ai = null;
     s.previews = [];
     app.loadStudyPreviews();
     app.refreshAnalytics();
     app.scheduleCloudSync();
     app.toast('Previous review undone. The card is back.', 'info');
-    app.focusAfter = '[data-action="study-reveal"]';
+    app.focusAfter = studyFocusTarget(s);
     app.render();
   } catch (error) {
     app.toast(errMsg(error), 'error');
@@ -1536,15 +1846,15 @@ async function explainStudy(app: App): Promise<void> {
   if (!s || s.done) return;
   const card = s.queue[s.index];
   if (!card) return;
-  if (!isAiConfigured(app.serverInfo)) {
-    s.ai = { loading: false, text: '', error: 'AI is not ready yet. Try again in a moment, or use the mark scheme to self-mark.' };
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    s.ai = { loading: false, text: '', error: 'Add your own AI API key in Settings → AI to use AI features.' };
     app.render();
     return;
   }
   s.ai = { loading: true, text: '', error: '' };
   app.render();
   try {
-    const subject = subjectInfo(app.catalog, card.subject_id);
+    const subject = subjectInfo(app.catalog, displayedCardSubject(card, app.ws.profile));
     const front = card.card_type === 'cloze' ? clozePreview(card.front) : card.front;
     const messages = buildMessages('explain', {
       profile_summary: app.profileSummary(),
@@ -1577,8 +1887,8 @@ export async function sendTutorMessage(app: App, text: string): Promise<void> {
     app.toast('You are offline. The AI tutor needs a connection — notes, cards, Smart Mix and tasks still work.', 'info');
     return;
   }
-  if (!isAiConfigured(app.serverInfo)) {
-    app.toast('AI is not set up on this server yet.', 'info');
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    app.toast('Add your own AI API key in Settings → AI to use the tutor.', 'info');
     app.ui.modal = 'settings';
     app.ui.settingsTab = 'ai';
     app.render();
@@ -1888,42 +2198,27 @@ function onNoteFieldInput(app: App, fieldName: string, value: string): void {
 function openSync(app: App): void {
   const meta = getCloudMeta();
   app.ui.syncDraft = {
-    serverUrl: meta.serverUrl || defaultMobileServer(),
     code: app.ui.account?.code || app.ui.syncDraft.code || meta.code,
     autoSync: meta.autoSync,
-    p2pServerUrl: app.ui.syncDraft.p2pServerUrl || '',
-    p2pCode: app.ui.syncDraft.p2pCode || app.ui.account?.code || meta.code,
     joinMode: !meta.connected ? (isWorkspaceUntouched() ? 'replace' : 'merge') : app.ui.syncDraft.joinMode,
   };
   setAuthDraft(null);
   app.ui.authError = '';
   app.ui.modal = 'sync';
-  app.ui.syncTab = 'account';
+  app.ui.syncTab = 'sync';
   app.render();
 }
 
-async function copyWithToast(app: App, value: string, okMessage: string): Promise<void> {
-  if (!value.trim()) {
-    app.toast('Generate a code first.', 'info');
-    return;
-  }
-  const ok = await copyText(value);
-  app.toast(ok ? okMessage : 'Could not copy automatically — select the code and copy it.', ok ? 'success' : 'error');
-}
-
 async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void> {
-  const mode = app.ui.authMode;
+  const mode: 'login' | 'register' = app.ui.authMode === 'register' ? 'register' : 'login';
   const email = field(form, '[name="email"]').trim();
   const password = field(form, '[name="password"]');
   const name = mode === 'register' ? field(form, '[name="name"]').trim() : '';
-  const serverField = form.querySelector<HTMLInputElement>('[name="serverUrl"]');
-  const raw = serverField ? serverField.value.trim().replace(/\/+$/, '') : '';
   // Keep everything typed so an error lets the student fix one field and retry.
   setAuthDraft({
     name: mode === 'register' ? field(form, '[name="name"]') : '',
     email: field(form, '[name="email"]'),
     password,
-    serverUrl: serverField ? serverField.value : '',
   });
   app.ui.authError = '';
   if (mode === 'register' && name.length < 2) {
@@ -1946,19 +2241,7 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
     app.render();
     return;
   }
-  // Apps (Android, Windows) can sign in to a Keystone server the student enters here.
-  if (serverField) {
-    if (raw && !/^https?:\/\/[^\s/]+/i.test(raw)) {
-      app.ui.authError = 'Enter the full server address, starting with http:// or https://.';
-      app.render();
-      return;
-    }
-    // Plain http:// is allowed on phones so the Android app can reach a Keystone server on the
-    // home network. The Android build enables cleartext traffic and the LAN permission.
-    app.ui.syncDraft.serverUrl = raw;
-    const current = getCloudMeta();
-    if (raw !== (current.serverUrl || '')) saveCloudMeta({ ...current, serverUrl: raw });
-  }
+  // Apps (Android, Windows) and the website always sign in to the fixed Keystone server.
   const submit = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
   if (submit) {
     submit.disabled = true;
@@ -1966,33 +2249,148 @@ async function submitAccountAuth(app: App, form: HTMLFormElement): Promise<void>
   }
   try {
     const data = await accountAuth(mode, mode === 'register' ? { name, email, password } : { email, password });
+    if (isTwoFactorChallenge(data)) {
+      // New device or network: ask for the 6-digit code sent to the account email.
+      setAuthDraft({ name: '', email, password: '' });
+      app.ui.authMode = 'verify';
+      app.ui.authError = '';
+      app.ui.authFlow = { challenge: data.challenge, emailHint: data.email_hint || email, message: data.message || '', error: '', busy: false, resetToken: '', resetChecked: true };
+      app.render();
+      const input = document.getElementById('auth-code') as HTMLInputElement | null;
+      input?.focus();
+      return;
+    }
     setAuthDraft(null);
-    app.ui.authError = '';
-    setGuestMode(false);
-    app.ui.authGate = false;
-    const outcome = await app.applyAccountSession(data);
-    if (outcome === 'needs-sync') {
-      await app.syncCloud(false);
-      app.toast(mode === 'register' ? 'Account created — your work is saved to it.' : `Signed in as ${data.user.email}.`, 'success');
-    } else if (outcome === 'opted-out') {
-      app.toast('Signed in. Cloud sync is off for this account, so your work stays on this device.', 'info');
-    } else if (outcome === 'adopted') {
-      app.toast(`Signed in as ${data.user.email}.`, 'success');
-    }
-    // Signing in from onboarding with an account that already has a profile opens the desk.
-    if (app.ws.profile && app.ui.onboarding && !app.ui.onboarding.editing) {
-      app.ui.onboarding = null;
-      app.ui.modal = null;
-      app.ui.route = 'home';
-      try { history.replaceState(null, '', '#/home'); } catch { /* ignore */ }
-      app.ensureNoteDraft(null, true);
-    }
-    app.ui.syncTab = 'account';
-    app.render();
+    await finishSignIn(app, data, mode);
   } catch (error) {
     app.ui.authError = errMsg(error);
     app.render();
   }
+}
+
+/** Shared tail of every successful sign-in: open the desk, sync and load social data. */
+async function finishSignIn(app: App, data: import('./types').AccountPayload, mode: 'login' | 'register'): Promise<void> {
+  app.ui.authError = '';
+  setGuestMode(false);
+  app.ui.authGate = false;
+  const outcome = await app.applyAccountSession(data);
+  if (outcome === 'needs-sync') {
+    await app.syncCloud(false);
+    app.toast(mode === 'register' ? 'Account created — your work is saved to it.' : `Signed in as ${data.user.email}.`, 'success');
+  } else if (outcome === 'opted-out') {
+    app.toast('Signed in. Cloud sync is off for this account, so your work stays on this device.', 'info');
+  } else if (outcome === 'adopted') {
+    app.toast(`Signed in as ${data.user.email}.`, 'success');
+  }
+  // Signing in from onboarding with an account that already has a profile opens the desk.
+  if (app.ws.profile && app.ui.onboarding && !app.ui.onboarding.editing) {
+    app.ui.onboarding = null;
+    app.ui.modal = null;
+    app.ui.route = 'home';
+    try { history.replaceState(null, '', '#/home'); } catch { /* ignore */ }
+    app.ensureNoteDraft(null, true);
+  }
+  if (app.ui.modal === 'sync') app.ui.modal = null;
+  app.ui.syncTab = 'sync';
+  app.render();
+  // After signing in: push local edits, share focus time, load friends, statuses and badges.
+  void profileBoot(app);
+}
+
+/** Step 2 of log in: check the 6-digit email code for a new device or network. */
+async function submitLoginVerify(app: App, form: HTMLFormElement): Promise<void> {
+  const flow = app.ui.authFlow;
+  const code = field(form, '#auth-code').replace(/\s+/g, '');
+  flow.error = '';
+  flow.message = '';
+  if (!/^\d{6}$/.test(code)) {
+    flow.error = 'Enter the 6 digits from your email.';
+    app.render();
+    return;
+  }
+  if (!isOnline()) {
+    flow.error = 'You are offline. Connect to the internet to finish signing in.';
+    app.render();
+    return;
+  }
+  flow.busy = true;
+  app.render();
+  try {
+    const data = await loginVerify(flow.challenge, code);
+    app.ui.authFlow = { challenge: '', emailHint: '', message: '', error: '', busy: false, resetToken: '', resetChecked: true };
+    setAuthDraft(null);
+    await finishSignIn(app, data, 'login');
+  } catch (error) {
+    flow.error = errMsg(error);
+    flow.busy = false;
+    app.render();
+    const input = document.getElementById('auth-code') as HTMLInputElement | null;
+    input?.focus();
+  }
+}
+
+/** Forgot password: ask for a reset link by email. */
+async function submitAuthForgot(app: App, form: HTMLFormElement): Promise<void> {
+  const flow = app.ui.authFlow;
+  const email = field(form, '[name="email"]').trim();
+  app.ui.authError = '';
+  flow.message = '';
+  if (!email || !email.includes('@')) {
+    app.ui.authError = 'Enter the email address for your account.';
+    app.render();
+    return;
+  }
+  if (!isOnline()) {
+    app.ui.authError = 'You are offline. Connect to the internet to reset your password.';
+    app.render();
+    return;
+  }
+  setAuthDraft({ name: '', email, password: '' });
+  flow.busy = true;
+  app.render();
+  try {
+    const res = await accountForgot(email);
+    flow.message = res.message;
+  } catch (error) {
+    app.ui.authError = errMsg(error);
+  }
+  flow.busy = false;
+  app.render();
+}
+
+/** Reset password: save the new password with an emailed link. */
+async function submitAuthReset(app: App, form: HTMLFormElement): Promise<void> {
+  const flow = app.ui.authFlow;
+  const password = field(form, '[name="password"]');
+  const confirm = field(form, '[name="confirm"]');
+  app.ui.authError = '';
+  if (password.length < 8) {
+    app.ui.authError = 'Use a password with at least 8 characters.';
+    app.render();
+    return;
+  }
+  if (password !== confirm) {
+    app.ui.authError = 'The two passwords do not match.';
+    app.render();
+    return;
+  }
+  if (!isOnline()) {
+    app.ui.authError = 'You are offline. Connect to the internet to reset your password.';
+    app.render();
+    return;
+  }
+  flow.busy = true;
+  app.render();
+  try {
+    await accountReset(flow.resetToken, password);
+    app.ui.authMode = 'login';
+    app.ui.authFlow = { challenge: '', emailHint: '', message: 'Your password is changed. Log in with your new password.', error: '', busy: false, resetToken: '', resetChecked: true };
+    app.ui.authError = '';
+  } catch (error) {
+    app.ui.authError = errMsg(error);
+    flow.busy = false;
+  }
+  app.render();
 }
 
 async function changeCloudSync(app: App, enabled: boolean): Promise<void> {
@@ -2013,7 +2411,7 @@ async function changeCloudSync(app: App, enabled: boolean): Promise<void> {
     saveAccountCache(app.ui.account);
     const meta = getCloudMeta();
     if (enabled) {
-      saveCloudMeta({ ...meta, serverUrl: meta.serverUrl || '', code: account.code, connected: true, cursor: 0, lastSyncAt: null });
+      saveCloudMeta({ ...meta, code: account.code, connected: true, cursor: 0, lastSyncAt: null });
       app.ui.syncDraft.code = account.code;
       app.ui.cloudStatus = 'offline';
       app.ui.cloudMessage = '';
@@ -2021,7 +2419,7 @@ async function changeCloudSync(app: App, enabled: boolean): Promise<void> {
       await app.syncCloud(false);
     } else {
       clearPendingRestore();
-      saveCloudMeta({ ...meta, serverUrl: meta.serverUrl || '', code: account.code, connected: false, cursor: 0, lastSyncAt: null });
+      saveCloudMeta({ ...meta, code: account.code, connected: false, cursor: 0, lastSyncAt: null });
       app.ui.cloudStatus = 'offline';
       app.ui.cloudMessage = '';
       app.toast('Cloud sync is off. The server copy is deleted; your work stays on this device.', 'success');
@@ -2044,92 +2442,84 @@ function downloadFullBackup(app: App): void {
   }
 }
 
+/** Admin only: test the server AI provider (no own key) from the Admin panel. */
+async function testServerAiConnection(app: App): Promise<void> {
+  if (!app.ui.account?.is_admin) return;
+  if (!isOnline()) {
+    app.ui.aiServerTest = { loading: false, ok: false, message: 'You are offline. AI works again when you reconnect.' };
+    app.render();
+    return;
+  }
+  app.ui.aiServerTest = { loading: true, ok: null, message: 'Testing the server AI connection…' };
+  app.render();
+  try {
+    const res = await apiFetch('/api/ai/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'Reply with exactly one word: ready' }], stream: false }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { content?: string; message?: string };
+    if (!res.ok) throw new Error(data.message || 'The server AI test failed.');
+    const first = String(data.content || '').trim().split(/\s+/).slice(0, 6).join(' ').slice(0, 50);
+    const provider = app.serverInfo?.ai_provider || 'AI';
+    const model = app.serverInfo?.ai_model ? ` (${app.serverInfo.ai_model})` : '';
+    app.ui.aiServerTest = {
+      loading: false,
+      ok: true,
+      message: `Connected — ${provider}${model} replied${first ? `: “${first}”` : ''}. Your tutor, card generator and explanations are ready.`,
+    };
+    app.toast('Server AI connection works.', 'success');
+  } catch (error) {
+    app.ui.aiServerTest = { loading: false, ok: false, message: errMsg(error) };
+    app.toast('Server AI connection test failed.', 'error');
+  }
+  app.render();
+}
+
+function ownKeyForTest(): OwnAiKey {
+  const saved = loadOwnAiKey();
+  const value = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value.trim() || '';
+  const base = value('ai-own-base') || saved.base_url;
+  const model = value('ai-own-model') || saved.model;
+  const key = value('ai-own-key') || saved.api_key;
+  const providerEl = document.getElementById('ai-own-provider') as HTMLSelectElement | null;
+  return { enabled: true, provider: providerEl?.value || saved.provider, base_url: base, model, api_key: key };
+}
+
+/** Test the student's own AI API key from Settings → AI. Never calls the Keystone server AI. */
 async function testAiConnection(app: App): Promise<void> {
   if (!isOnline()) {
     app.ui.aiTest = { loading: false, ok: false, message: 'You are offline. AI works again when you reconnect.' };
     app.render();
     return;
   }
-  app.ui.aiTest = { loading: true, ok: null, message: 'Testing the AI connection through the Keystone server…' };
+  const own = ownKeyForTest();
+  if (!own.base_url || !own.model || !own.api_key) {
+    app.ui.aiTest = { loading: false, ok: false, message: 'Add your API key, base URL and model first, then press Test.' };
+    app.render();
+    return;
+  }
+  if (!/^https:\/\//i.test(own.base_url)) {
+    app.ui.aiTest = { loading: false, ok: false, message: 'Your base URL must start with https://.' };
+    app.render();
+    return;
+  }
+  app.ui.aiTest = { loading: true, ok: null, message: 'Testing your API key…' };
   app.render();
   try {
-    const reply = await aiChat([{ role: 'user', content: 'Reply with exactly one word: ready' }]);
+    const reply = await testOwnAiKey(own);
     const first = reply.trim().split(/\s+/).slice(0, 6).join(' ').slice(0, 50);
-    const provider = app.serverInfo?.ai_provider || 'AI';
-    const model = app.serverInfo?.ai_model ? ` (${app.serverInfo.ai_model})` : '';
     app.ui.aiTest = {
       loading: false,
       ok: true,
-      message: `Connected — ${provider}${model} replied${first ? `: “${first}”` : ''}. Your tutor, card generator and explanations are ready.`,
+      message: `Connected — ${own.model} replied${first ? `: “${first}”` : ''}. Your tutor, card generator and explanations are ready.`,
     };
-    app.toast('AI connection works.', 'success');
+    app.toast('Your AI key works.', 'success');
   } catch (error) {
     app.ui.aiTest = { loading: false, ok: false, message: errMsg(error) };
     app.toast('AI connection test failed.', 'error');
   }
   app.render();
-}
-
-async function submitP2PStart(app: App, form: HTMLFormElement): Promise<void> {
-  const d = app.ui.syncDraft;
-  d.p2pServerUrl = field(form, '#p2p-server-url').trim().replace(/\/+$/, '');
-  const code = field(form, '#p2p-code').trim().toUpperCase();
-  if (app.ui.p2p.active) {
-    const client = app.p2pClient;
-    if (!client) {
-      app.stopP2P();
-      app.render();
-      return;
-    }
-    if (client.syncNow()) app.toast('Sending sealed changes to peers…', 'info');
-    else app.render();
-    return;
-  }
-  if (!code) {
-    app.toast('Generate or enter a pairing code first.', 'error');
-    return;
-  }
-  d.p2pCode = code;
-  const client = new P2PClient(
-    d.p2pServerUrl,
-    code,
-    () => command<{ records: SyncRecord[] }>('sync_records').data.records,
-    {
-      onStatus: (status, message, peers) => {
-        if (app.p2pClient !== client) return;
-        const active = status === 'connecting' || status === 'waiting' || status === 'peer-found' || status === 'synced';
-        app.ui.p2p = { status, message, peers, active };
-        if (status === 'error' || status === 'closed') app.p2pClient = null;
-        if (app.ui.modal === 'sync' && app.ui.syncTab === 'p2p') app.render();
-        else app.refreshSyncPillDom();
-      },
-      onRecords: (records) => {
-        const hadProfile = Boolean(app.ws.profile);
-        const res = command<{ summary: MergeSummary }>('merge_records', { records });
-        app.applyState(res.state);
-        app.refreshAnalytics();
-        if (!hadProfile && app.ws.profile) {
-          // A fresh device received a full workspace from a peer: leave onboarding and open the desk.
-          app.ui.onboarding = null;
-          app.ui.modal = null;
-          app.ensureNoteDraft(null, true);
-          app.ui.route = 'home';
-          try { history.replaceState(null, '', '#/home'); } catch { /* ignore */ }
-          app.persistUi();
-          app.toast('Workspace restored peer-to-peer. Welcome back!', 'success');
-          app.render();
-        } else {
-          if (app.ui.notes.draft && !app.ui.notes.draft.dirty) app.ensureNoteDraft(app.ui.notes.draft.id, true);
-          if (app.ui.modal === 'sync' && app.ui.syncTab === 'p2p') app.render();
-        }
-        return res.data.summary;
-      },
-    },
-  );
-  app.p2pClient = client;
-  app.ui.p2p = { status: 'connecting', message: 'Connecting to the relay…', peers: 0, active: true };
-  app.render();
-  client.start();
 }
 
 function handoffExport(app: App): void {
@@ -2328,23 +2718,6 @@ function vaultExport(app: App): void {
 // Settings / data
 // ============================================================================
 
-async function submitProfileName(app: App, form: HTMLFormElement): Promise<void> {
-  const name = field(form, '[name="name"]').trim();
-  if (!name) {
-    showFormError('profile-name-error', 'Enter your name.');
-    return;
-  }
-  try {
-    const res = command('update_profile_name', { name });
-    app.applyState(res.state);
-    app.refreshAnalytics();
-    app.scheduleCloudSync();
-    app.toast('Your name is updated.', 'success');
-    app.render();
-  } catch (error) {
-    showFormError('profile-name-error', errMsg(error));
-  }
-}
 
 async function submitDailyGoal(app: App, form: HTMLFormElement): Promise<void> {
   const goal = Number(field(form, '[name="goal"]'));
@@ -2365,7 +2738,8 @@ const UPDATE_CHECKED_KEY = 'keystone.update.checkedAt';
 
 /** Ask the Keystone server (or GitHub) for a newer Android build and offer it. */
 export async function checkAppUpdate(app: App, options: { manual?: boolean } = {}): Promise<void> {
-  if (!isMobileShell()) return;
+  if (!isAppShell()) return;
+  if (app.ui.appUpdate.checking || app.ui.appUpdate.installing) return;
   app.ui.appUpdate.checking = true;
   app.ui.appUpdate.error = '';
   if (options.manual) {
@@ -2390,6 +2764,8 @@ export async function checkAppUpdate(app: App, options: { manual?: boolean } = {
     };
     try { localStorage.setItem(UPDATE_CHECKED_KEY, String(checkedAt)); } catch { /* ignore */ }
     if (available) {
+      // Also record a notification once per version, so the bell and native tray show it.
+      void notifyUpdateAvailable(app, info.latest_version);
       const dismissed = app.ui.appUpdate.dismissedVersion === info.latest_version;
       const canOpen = app.ui.modal === null || app.ui.modal === 'app-update' || app.ui.modal === 'settings';
       if (!dismissed && canOpen && !app.ui.onboarding) {
@@ -2403,7 +2779,6 @@ export async function checkAppUpdate(app: App, options: { manual?: boolean } = {
     }
   } catch (error) {
     const raw = errMsg(error);
-    const server = getCloudMeta().serverUrl || defaultMobileServer() || window.location.origin;
     const network = /failed to fetch|networkerror|load failed|network request failed|abort/i.test(raw) || /Could not reach/i.test(raw);
     app.ui.appUpdate = {
       ...app.ui.appUpdate,
@@ -2413,7 +2788,7 @@ export async function checkAppUpdate(app: App, options: { manual?: boolean } = {
       error: !isOnline()
         ? 'You are offline. Keystone checks for app updates when you reconnect.'
         : network
-          ? `Could not check for app updates (${server}). Check your connection and server address.`
+          ? 'Could not check for app updates. Check your connection and try again.'
           : raw,
     };
     if (options.manual || app.ui.modal === 'settings' || app.ui.modal === 'app-update') {
@@ -2424,7 +2799,7 @@ export async function checkAppUpdate(app: App, options: { manual?: boolean } = {
 
 /** Background check when the app starts or returns to the foreground (at most every 30 minutes). */
 export async function maybeAutoCheckAppUpdate(app: App): Promise<void> {
-  if (!isMobileShell() || !isOnline()) return;
+  if (!isAppShell() || !isOnline()) return;
   if (!app.ui || !app.ws.profile || app.ui.onboarding || app.ui.authGate) return;
   if (app.ui.appUpdate.checking || app.ui.appUpdate.installing) return;
   let last = 0;
@@ -2446,10 +2821,12 @@ async function installAppUpdate(app: App): Promise<void> {
   upd.message = 'Downloading the new Keystone app…';
   app.render();
   try {
-    if (!isMobileShell()) throw new Error('Open the Android app to install an update.');
-    await installAndroidUpdate(upd.url);
+    if (!isAppShell()) throw new Error('Open the Keystone app to install an update.');
+    await installNativeUpdate(upd.url);
     upd.installing = false;
-    upd.message = 'The Android installer opened. Tap Install to finish.';
+    upd.message = isMobileShell()
+      ? 'The Android installer opened. Tap Install to finish.'
+      : 'The Keystone installer is opening. Keystone closes while it updates.';
     app.render();
   } catch (error) {
     upd.installing = false;
@@ -2464,14 +2841,14 @@ async function checkUpdates(app: App): Promise<void> {
   app.render();
   const info = await fetchServerInfo();
   app.serverInfo = info;
-  if (isMobileShell()) {
+  if (isAppShell()) {
     await checkAppUpdate(app, { manual: true });
     const upd = app.ui.appUpdate;
     if (upd.available) {
       app.ui.updateCheck = {
         loading: false,
         ok: true,
-        message: `A new Android app is ready: v${upd.latestVersion} (you have v${app.version}). Press Update app to install it.`,
+        message: `A new Keystone app is ready: v${upd.latestVersion} (you have v${app.version}). Press Update app to install it.`,
       };
     } else if (upd.error) {
       app.ui.updateCheck = { loading: false, ok: false, message: upd.error };
@@ -2488,7 +2865,7 @@ async function checkUpdates(app: App): Promise<void> {
       app.ui.updateCheck = {
         loading: false,
         ok: false,
-        message: upd.message || 'Could not reach the Keystone server. Check your connection and server address.',
+        message: upd.message || 'Could not reach the Keystone server. Check your connection and try again.',
       };
     }
     app.render();
@@ -2675,6 +3052,21 @@ async function processBackupRestore(app: App, file: File): Promise<void> {
     app.ws = ws;
     invalidateDocs();
     applyTheme();
+    // Put the backed-up profile (picture, bio, tags, badges, privacy switches) back in place.
+    // saveLocalProfile marks it pending, so a signed-in account is updated online or on reconnect.
+    if (parsed.kind === 'full' && parsed.profile) {
+      const p = parsed.profile;
+      saveLocalProfile(app, {
+        bio: typeof p.bio === 'string' ? p.bio : '',
+        avatar: typeof p.avatar === 'string' ? p.avatar : '',
+        tags: Array.isArray(p.tags) ? p.tags.slice(0, 5) : [],
+        badges: Array.isArray(p.badges) ? p.badges.slice(0, 40) : [],
+        show_badges: p.show_badges !== false,
+        share_study_time: p.share_study_time !== false,
+        allow_friends: p.allow_friends !== false,
+        private_profile: p.private_profile === true,
+      });
+    }
     app.ui.importErrorSettings = '';
     app.ui.notes.draft = null;
     app.ui.notes.selectedId = null;
@@ -2689,6 +3081,9 @@ async function processBackupRestore(app: App, file: File): Promise<void> {
       return;
     }
     app.ensureNoteDraft(null, true);
+    // A restored backup with a profile is a ready desk: leave onboarding and the welcome gate.
+    app.ui.onboarding = null;
+    app.ui.authGate = false;
     app.ui.modal = null;
     app.ui.route = 'home';
     setHash('home');
@@ -2700,7 +3095,7 @@ async function processBackupRestore(app: App, file: File): Promise<void> {
         try {
           await accountRestoreCloud(records);
           clearPendingRestore();
-          saveCloudMeta({ ...getCloudMeta(), serverUrl: getCloudMeta().serverUrl || '', code: account.code, connected: true, cursor: 0, lastSyncAt: Date.now() });
+          saveCloudMeta({ ...getCloudMeta(), code: account.code, connected: true, cursor: 0, lastSyncAt: Date.now() });
           app.toast('Backup restored on this device and in your account.', 'success');
         } catch (error) {
           savePendingRestore(accountEmail, records);
@@ -2725,7 +3120,6 @@ async function processBackupRestore(app: App, file: File): Promise<void> {
 }
 
 async function performReset(app: App): Promise<void> {
-  if (app.ui.p2p.active) app.stopP2P();
   if (app.ws.profile) createLocalBackup('Before resetting this device');
   try {
     await forgetVault();
@@ -2752,6 +3146,8 @@ async function performReset(app: App): Promise<void> {
 export async function handleForm(app: App, form: HTMLFormElement): Promise<void> {
   const name = form.dataset.form || '';
   try {
+    if (await handleProfileForm(app, form)) return;
+    if (await handleAccountForm(app, form)) return;
     if (await handleCustomForm(app, form)) return;
     switch (name) {
       case 'onboarding': await submitOnboarding(app, form); break;
@@ -2770,9 +3166,10 @@ export async function handleForm(app: App, form: HTMLFormElement): Promise<void>
         break;
       }
       case 'account-auth': await submitAccountAuth(app, form); break;
-      case 'p2p-start': await submitP2PStart(app, form); break;
+      case 'auth-verify': await submitLoginVerify(app, form); break;
+      case 'auth-forgot': await submitAuthForgot(app, form); break;
+      case 'auth-reset': await submitAuthReset(app, form); break;
       case 'daily-goal': await submitDailyGoal(app, form); break;
-      case 'profile-name': await submitProfileName(app, form); break;
       default:
         console.warn('Unhandled form', name);
     }
@@ -2788,6 +3185,7 @@ export async function handleForm(app: App, form: HTMLFormElement): Promise<void>
 
 export function handleInput(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): void {
   const target = el as HTMLInputElement;
+  if (handleProfileInput(app, el)) return;
   const ob = target.dataset.ob;
   if (ob !== undefined && target.type !== 'checkbox') {
     const d = app.ui.onboarding;
@@ -2876,7 +3274,21 @@ export function handleInput(app: App, el: HTMLInputElement | HTMLTextAreaElement
 export async function handleChange(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): Promise<void> {
   const target = el as HTMLInputElement;
   try {
+    if (target.id === 'profile-avatar-input') {
+      const file = target.files?.[0];
+      target.value = '';
+      if (file) await handleAvatarFile(app, file);
+      return;
+    }
+    if (await handleProfileChange(app, target)) return;
+    if (await handleAccountChange(app, target)) return;
     if (handleCustomChange(app, target)) return;
+    if (target.id === 'ob-timetable-input') {
+      const file = target.files?.[0];
+      target.value = '';
+      if (file) await handleOnboardingTimetableFile(app, file);
+      return;
+    }
     const noteLevel = target.dataset.change || '';
     if (noteLevel === 'note-subject' || noteLevel === 'note-topic' || noteLevel === 'note-subtopic') {
       const d = app.ui.notes.draft;
@@ -2910,7 +3322,7 @@ export async function handleChange(app: App, el: HTMLInputElement | HTMLTextArea
       await processVaultPicked(app, files);
       return;
     }
-    if (target.id === 'import-workspace-input') {
+    if (target.id === 'import-workspace-input' || target.id === 'ob-restore-input') {
       const file = target.files?.[0];
       target.value = '';
       if (file) await processBackupRestore(app, file);
@@ -3155,6 +3567,16 @@ export function handleKeydown(app: App, event: KeyboardEvent): void {
     return;
   }
 
+  if (app.ui.tour) {
+    // While the tour is open, Esc ends it. Other shortcuts wait until it closes.
+    if (key === 'Escape') {
+      event.preventDefault();
+      app.ui.tour = null;
+      app.render();
+    }
+    return;
+  }
+
   if (app.ui.onboarding) {
     if (key === 'Escape' && app.ui.onboarding.editing) {
       event.preventDefault();
@@ -3175,7 +3597,17 @@ export function handleKeydown(app: App, event: KeyboardEvent): void {
     }
     if (!s.done) {
       const interactive = target && (target.tagName === 'BUTTON' || target.tagName === 'A' || isTypingTarget(target));
-      if (!s.revealed && (key === ' ' || key === 'Enter') && !interactive && !s.done) {
+      const currentCard = s.queue[s.index];
+      const currentChoice = currentCard ? choiceQuestion(currentCard) : null;
+      if (!s.revealed && currentChoice && !isTypingTarget(target) && ['1', '2', '3', '4', '5', '6'].includes(key)) {
+        const pick = Number(key) - 1;
+        if (pick < currentChoice.options.length) {
+          event.preventDefault();
+          chooseStudy(app, pick);
+          return;
+        }
+      }
+      if (!s.revealed && !currentChoice && (key === ' ' || key === 'Enter') && !interactive && !s.done) {
         event.preventDefault();
         revealStudy(app);
         return;
@@ -3258,7 +3690,6 @@ export function handleKeydown(app: App, event: KeyboardEvent): void {
   if (gPressedAt && Date.now() - gPressedAt < 900 && routeMap[lower]) {
     gPressedAt = 0;
     if (app.ui.modal) {
-      if (app.ui.p2p.active) app.stopP2P();
       app.ui.modal = null;
     }
     event.preventDefault();

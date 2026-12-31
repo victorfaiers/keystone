@@ -23,24 +23,52 @@ export const TRACKS: TrackInfo[] = [
 
 export const MUSIC_KEY = 'keystone.music.v1';
 
+/** The app registers a render callback so the corner player's own controls keep the music panel in sync. */
+let musicChangeListener: (() => void) | null = null;
+export function setMusicChangeListener(listener: (() => void) | null): void {
+  musicChangeListener = listener;
+}
+function notifyMusicChange(): void {
+  try {
+    musicChangeListener?.();
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Default Spotify playlist (used until the student pastes a different public link). */
+export const DEFAULT_SPOTIFY_URL = 'https://open.spotify.com/playlist/37i9dQZF1DWVceT0UosQME?si=chsMNgkySzunUADm-05v1w';
+
+export type SpotifyPosition = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
+export const SPOTIFY_POSITIONS: SpotifyPosition[] = ['bottom-right', 'bottom-left', 'top-right', 'top-left'];
+
 export interface MusicState {
   /** Built-in sound is playing right now. */
   playing: boolean;
   track: TrackId;
   /** 0–100. */
   volume: number;
-  /** Saved Spotify playlist, album or track link (empty when none). */
+  /** Saved Spotify playlist, album or track link. Always a usable link (default when none saved). */
   spotifyUrl: string;
-  /** The Spotify embed is shown and playing (or paused by the user). */
+  /** The Spotify embed is active (or paused by the user). Kept true while the player is hidden so Show can resume it. */
   spotifyPlaying: boolean;
+  /** The corner player is collapsed to a slim bar. */
+  spotifyCollapsed: boolean;
+  /** The student hid the corner player. The music panel can show it again. */
+  spotifyHidden: boolean;
+  /** Corner where the small player sits. */
+  spotifyPosition: SpotifyPosition;
 }
 
 const DEFAULT_STATE: MusicState = {
   playing: false,
   track: 'lofi',
   volume: 55,
-  spotifyUrl: '',
+  spotifyUrl: DEFAULT_SPOTIFY_URL,
   spotifyPlaying: false,
+  spotifyCollapsed: false,
+  spotifyHidden: false,
+  spotifyPosition: 'bottom-right',
 };
 
 export function loadMusic(): MusicState {
@@ -50,13 +78,22 @@ export function loadMusic(): MusicState {
     const parsed = JSON.parse(raw) as Partial<MusicState>;
     const track = TRACKS.some((t) => t.id === parsed.track) ? (parsed.track as TrackId) : DEFAULT_STATE.track;
     const volume = Number.isFinite(Number(parsed.volume)) ? Math.max(0, Math.min(100, Math.round(Number(parsed.volume)))) : DEFAULT_STATE.volume;
+    // Older versions saved an empty link when Spotify was never used: use the default playlist.
+    const savedUrl = typeof parsed.spotifyUrl === 'string' ? parsed.spotifyUrl.trim() : '';
+    const spotifyUrl = savedUrl && spotifyEmbedUrl(savedUrl) ? savedUrl : DEFAULT_SPOTIFY_URL;
+    const position = SPOTIFY_POSITIONS.includes(parsed.spotifyPosition as SpotifyPosition)
+      ? (parsed.spotifyPosition as SpotifyPosition)
+      : DEFAULT_STATE.spotifyPosition;
     return {
       // Audio needs a tap or click, so a reload starts quiet with the saved choices kept.
       playing: false,
       track,
       volume,
-      spotifyUrl: typeof parsed.spotifyUrl === 'string' ? parsed.spotifyUrl : '',
+      spotifyUrl,
       spotifyPlaying: false,
+      spotifyCollapsed: Boolean(parsed.spotifyCollapsed),
+      spotifyHidden: false,
+      spotifyPosition: position,
     };
   } catch {
     return { ...DEFAULT_STATE };
@@ -85,10 +122,40 @@ export function trackInfo(id: TrackId): TrackInfo {
 
 const SPOTIFY_KINDS = ['playlist', 'album', 'track', 'artist', 'show', 'episode'];
 
-/** Turn a pasted open.spotify.com link or spotify: URI into an embed URL. */
+/** The link the Spotify controls should use: the saved link, or the default playlist. */
+export function effectiveSpotifyUrl(): string {
+  const value = state.spotifyUrl.trim();
+  return value && spotifyEmbedUrl(value) ? value : DEFAULT_SPOTIFY_URL;
+}
+
+/** True while the student has not replaced the built-in playlist. */
+export function spotifyIsDefault(): boolean {
+  return effectiveSpotifyUrl() === DEFAULT_SPOTIFY_URL;
+}
+
+/** Open.spotify.com link for the saved (or default) playlist, for full playback in Spotify. */
+export function spotifyOpenUrl(input?: string): string {
+  const raw = (input ?? effectiveSpotifyUrl()).trim();
+  const value = raw || DEFAULT_SPOTIFY_URL;
+  const uri = /^spotify:(playlist|album|track|artist|show|episode):([A-Za-z0-9]{10,40})$/.exec(value);
+  if (uri) return `https://open.spotify.com/${uri[1]}/${uri[2]}`;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    if ((host === 'open.spotify.com' || host === 'play.spotify.com') && spotifyEmbedUrl(value)) {
+      const parts = url.pathname.split('/').filter(Boolean);
+      const cleaned = parts[0]?.startsWith('intl-') ? parts.slice(1) : parts;
+      return `https://open.spotify.com/${cleaned.join('/')}`;
+    }
+  } catch {
+    /* fall through to the default */
+  }
+  return DEFAULT_SPOTIFY_URL;
+}
+
+/** Turn a pasted open.spotify.com link or spotify: URI into an embed URL. An empty link uses the default playlist. */
 export function spotifyEmbedUrl(input: string): string | null {
-  const value = input.trim();
-  if (!value) return null;
+  const value = input.trim() || DEFAULT_SPOTIFY_URL;
   const uri = /^spotify:(playlist|album|track|artist|show|episode):([A-Za-z0-9]{10,40})$/.exec(value);
   if (uri) return `https://open.spotify.com/embed/${uri[1]}/${uri[2]}?utm_source=generator&theme=0`;
   let url: URL;
@@ -564,6 +631,7 @@ export function playMusic(): void {
   // Built-in sounds and Spotify do not play together.
   if (state.spotifyPlaying) {
     state.spotifyPlaying = false;
+    state.spotifyHidden = false;
     syncSpotifyHost();
   }
   startTrack(state.track);
@@ -582,6 +650,7 @@ export function toggleMusic(): void {
 export function stopAllMusic(): void {
   stopBuiltIn();
   state.spotifyPlaying = false;
+  state.spotifyHidden = false;
   syncSpotifyHost();
   saveMusic();
 }
@@ -591,6 +660,7 @@ export function setMusicTrack(track: TrackId): void {
   state.track = track;
   if (state.spotifyPlaying) {
     state.spotifyPlaying = false;
+    state.spotifyHidden = false;
     syncSpotifyHost();
   }
   // Choosing a track starts it, so one tap is enough.
@@ -610,26 +680,164 @@ export function setMusicVolume(volume: number): void {
 }
 
 export function playSpotify(): boolean {
-  const embed = spotifyEmbedUrl(state.spotifyUrl);
+  const embed = spotifyEmbedUrl(effectiveSpotifyUrl());
   if (!embed) return false;
   stopBuiltIn();
   state.spotifyPlaying = true;
+  state.spotifyHidden = false;
+  state.spotifyCollapsed = false;
   saveMusic();
   syncSpotifyHost();
   return true;
 }
 
+/** Close the corner player and stop Spotify. */
 export function stopSpotify(): void {
   state.spotifyPlaying = false;
+  state.spotifyHidden = false;
   syncSpotifyHost();
   saveMusic();
 }
 
-export function setSpotifyUrl(url: string): void {
-  state.spotifyUrl = url.trim();
-  state.spotifyPlaying = false;
+/** Hide the corner player. Show it again from the music panel or with showSpotify(). */
+export function hideSpotify(): void {
+  if (!state.spotifyPlaying) return;
+  state.spotifyHidden = true;
   syncSpotifyHost();
   saveMusic();
+}
+
+/** Show the corner player again (resumes the saved playlist if it was hidden while active). */
+export function showSpotify(): void {
+  state.spotifyHidden = false;
+  if (state.spotifyPlaying) {
+    stopBuiltIn();
+  }
+  syncSpotifyHost();
+  saveMusic();
+}
+
+/** Collapse the corner player to a slim bar, or expand it again. */
+export function toggleSpotifyCollapsed(): void {
+  state.spotifyCollapsed = !state.spotifyCollapsed;
+  syncSpotifyHost();
+  saveMusic();
+}
+
+/** Move the corner player to the next corner: bottom-right → bottom-left → top-right → top-left. */
+export function cycleSpotifyPosition(): SpotifyPosition {
+  const index = SPOTIFY_POSITIONS.indexOf(state.spotifyPosition);
+  state.spotifyPosition = SPOTIFY_POSITIONS[(index + 1) % SPOTIFY_POSITIONS.length];
+  syncSpotifyHost();
+  saveMusic();
+  return state.spotifyPosition;
+}
+
+/** Save a Spotify link. An empty or invalid link falls back to the default playlist and stops playback. */
+export function setSpotifyUrl(url: string): void {
+  const next = url.trim();
+  state.spotifyUrl = next && spotifyEmbedUrl(next) ? next : DEFAULT_SPOTIFY_URL;
+  state.spotifyPlaying = false;
+  state.spotifyHidden = false;
+  syncSpotifyHost();
+  saveMusic();
+}
+
+export function resetSpotifyUrl(): void {
+  state.spotifyUrl = DEFAULT_SPOTIFY_URL;
+  state.spotifyPlaying = false;
+  state.spotifyHidden = false;
+  syncSpotifyHost();
+  saveMusic();
+}
+
+const POSITION_LABELS: Record<SpotifyPosition, string> = {
+  'bottom-right': 'bottom right',
+  'bottom-left': 'bottom left',
+  'top-right': 'top right',
+  'top-left': 'top left',
+};
+
+export function spotifyPositionLabel(): string {
+  return POSITION_LABELS[state.spotifyPosition];
+}
+
+/** Keep position and collapsed state in sync without rebuilding (or reloading) the iframe. */
+function applySpotifyHostState(): void {
+  if (!spotifyHost) return;
+  for (const position of SPOTIFY_POSITIONS) {
+    spotifyHost.classList.toggle(`pos-${position}`, state.spotifyPosition === position);
+  }
+  spotifyHost.classList.toggle('is-collapsed', state.spotifyCollapsed);
+  const collapse = spotifyHost.querySelector<HTMLButtonElement>('[data-spotify-collapse]');
+  if (collapse) {
+    collapse.textContent = state.spotifyCollapsed ? 'Expand' : '–';
+    collapse.setAttribute('aria-label', state.spotifyCollapsed ? 'Expand Spotify player' : 'Collapse Spotify player');
+    collapse.title = state.spotifyCollapsed ? 'Expand Spotify player' : 'Collapse Spotify player';
+  }
+  const move = spotifyHost.querySelector<HTMLButtonElement>('[data-spotify-move]');
+  if (move) {
+    const next = SPOTIFY_POSITIONS[(SPOTIFY_POSITIONS.indexOf(state.spotifyPosition) + 1) % SPOTIFY_POSITIONS.length];
+    move.setAttribute('aria-label', `Move Spotify player to ${POSITION_LABELS[next]}`);
+    move.title = `Move to ${POSITION_LABELS[next]}`;
+  }
+  const frame = spotifyHost.querySelector<HTMLIFrameElement>('iframe');
+  if (frame) frame.setAttribute('aria-hidden', String(state.spotifyCollapsed));
+}
+
+/** Create a small button for the corner player bar. The bar sits outside the app root, so it binds its own click handlers. */
+function hostButton(label: string, title: string, marker: string, onClick: () => void, className = 'spotify-host-btn'): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  button.textContent = label;
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  button.dataset[marker] = '1';
+  button.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onClick();
+  });
+  return button;
+}
+
+function buildSpotifyHost(embed: string): void {
+  if (!spotifyHost) return;
+  spotifyHost.innerHTML = '';
+  const bar = document.createElement('div');
+  bar.className = 'spotify-host-bar';
+  const brand = document.createElement('strong');
+  brand.className = 'spotify-host-brand';
+  const dot = document.createElement('span');
+  dot.className = 'spotify-host-dot';
+  dot.setAttribute('aria-hidden', 'true');
+  brand.append(dot, document.createTextNode('Spotify'));
+  const open = document.createElement('a');
+  open.className = 'spotify-host-btn';
+  open.href = spotifyOpenUrl();
+  open.target = '_blank';
+  open.rel = 'noopener noreferrer';
+  open.textContent = 'Open';
+  open.title = 'Open in Spotify for full tracks';
+  open.setAttribute('aria-label', 'Open in Spotify for full tracks');
+  const collapse = hostButton('–', 'Collapse Spotify player', 'spotifyCollapse', () => { toggleSpotifyCollapsed(); notifyMusicChange(); });
+  const move = hostButton('Move', 'Move Spotify player', 'spotifyMove', () => { cycleSpotifyPosition(); notifyMusicChange(); });
+  const hide = hostButton('Hide', 'Hide Spotify player', 'spotifyHide', () => { hideSpotify(); notifyMusicChange(); });
+  const close = hostButton('×', 'Close Spotify player', 'spotifyClose', () => { stopSpotify(); notifyMusicChange(); }, 'spotify-host-close');
+  bar.append(brand, open, collapse, move, hide, close);
+  const body = document.createElement('div');
+  body.className = 'spotify-host-body';
+  const frame = document.createElement('iframe');
+  frame.title = 'Spotify player';
+  frame.src = embed;
+  frame.width = '100%';
+  frame.height = '152';
+  frame.loading = 'lazy';
+  frame.allow = 'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture';
+  frame.referrerPolicy = 'strict-origin-when-cross-origin';
+  body.appendChild(frame);
+  spotifyHost.append(bar, body);
 }
 
 /**
@@ -638,7 +846,7 @@ export function setSpotifyUrl(url: string): void {
  */
 export function syncSpotifyHost(): void {
   if (typeof document === 'undefined') return;
-  const embed = state.spotifyPlaying ? spotifyEmbedUrl(state.spotifyUrl) : null;
+  const embed = state.spotifyPlaying && !state.spotifyHidden ? spotifyEmbedUrl(effectiveSpotifyUrl()) : null;
   if (!embed) {
     spotifyHost?.remove();
     spotifyHost = null;
@@ -654,26 +862,7 @@ export function syncSpotifyHost(): void {
   }
   if (spotifyHost.dataset.embed !== embed) {
     spotifyHost.dataset.embed = embed;
-    spotifyHost.innerHTML = '';
-    const bar = document.createElement('div');
-    bar.className = 'spotify-host-bar';
-    const label = document.createElement('strong');
-    label.textContent = 'Spotify';
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'spotify-host-close';
-    close.dataset.action = 'music-spotify-stop';
-    close.setAttribute('aria-label', 'Close Spotify player');
-    close.textContent = 'Close';
-    bar.append(label, close);
-    const frame = document.createElement('iframe');
-    frame.title = 'Spotify player';
-    frame.src = embed;
-    frame.width = '100%';
-    frame.height = '152';
-    frame.loading = 'lazy';
-    frame.allow = 'autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture';
-    frame.referrerPolicy = 'strict-origin-when-cross-origin';
-    spotifyHost.append(bar, frame);
+    buildSpotifyHost(embed);
   }
+  applySpotifyHostState();
 }

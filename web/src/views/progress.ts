@@ -1,6 +1,8 @@
 import type { App } from '../app';
 import { subjectIds, subjectInfo } from '../derive';
 import { PAPER_QUESTIONS } from '../data/papers';
+import { questionAllowedForProfile } from '../paperBank';
+import { isCourseworkSubject } from '../coursework';
 import { PAPER_SUBJECTS } from '../data/paperSubjects';
 import { KNOWLEDGE } from '../data/ko';
 import {
@@ -84,7 +86,7 @@ function readinessFor(app: App, subjectId: string): Readiness {
   const practiceMax = attempts.reduce((n, h) => n + h.total, 0);
   const practiceScore = practiceMax > 0 ? practiceGained / practiceMax : null;
   const uniquePractised = new Set(attempts.flatMap((h) => h.questions.map((q) => q.qid))).size;
-  const practicePool = PAPER_QUESTIONS.filter((q) => ids.includes(q.subjectId)).length;
+  const practicePool = PAPER_QUESTIONS.filter((q) => ids.includes(q.subjectId) && !isCourseworkSubject(q.subjectId) && questionAllowedForProfile(q, app.ws.profile)).length;
 
   const mocks = loadMocks().filter((m) => ids.includes(m.subjectId));
   const mockGained = mocks.reduce((n, m) => n + m.score, 0);

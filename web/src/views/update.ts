@@ -1,4 +1,5 @@
 import type { App } from '../app';
+import { isMobileShell } from '../core';
 import { esc, icon } from '../ui';
 import { modalHeader } from './sync';
 
@@ -28,7 +29,9 @@ export function renderAppUpdateModal(app: App): string {
           <button type="button" class="btn btn-primary" data-action="app-update-install" ${upd.installing ? 'disabled' : ''}>${icon(upd.installing ? 'loader-circle' : 'download', upd.installing ? 'spin' : '')} ${upd.installing ? 'Downloading…' : 'Update now'}</button>
           <button type="button" class="btn btn-ghost" data-action="app-update-dismiss" ${upd.installing ? 'disabled' : ''}>Not now</button>
         </div>
-        <p class="field-help">${icon('info')} <span>Android may ask you to allow installs from Keystone. If it does, allow it in Settings, then press Update now again. The installer opens by itself when the download ends.</span></p>
+        <p class="field-help">${icon('info')} <span>${isMobileShell()
+          ? 'Android may ask you to allow installs from Keystone. If it does, allow it in Settings, then press Update now again. The installer opens by itself when the download ends.'
+          : 'The Windows installer opens when the download ends. Keystone closes so the installer can replace the app files. Open Keystone again when it finishes.'}</span></p>
       </div>
     </div>
   </div>`;

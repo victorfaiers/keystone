@@ -3,7 +3,7 @@
 use clap::{Args, Parser, Subcommand};
 use keystone_core::sync::{export_bundle_json, import_bundle_json, records_from_workspace, merge_records};
 use keystone_core::{plan_vault_sync, VaultFile, VaultPlan, Workspace};
-use keystone_server::{backup as server_backup, build_router, http_sync, AiConfig, AppState};
+use keystone_server::{backup as server_backup, build_router, http_sync, AiConfig, AppState, KEYSTONE_SERVER_URL};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -19,7 +19,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Run the web app, sync API, P2P relay and AI proxy.
+    /// Run the web app, sync API and AI proxy.
     Serve(ServeArgs),
     /// Two-way sync an Obsidian vault folder with a Keystone workspace (and optionally a sync server).
     VaultSync(VaultSyncArgs),
@@ -111,10 +111,7 @@ struct VaultSyncArgs {
     /// Local state file. Created if missing. Raw workspace exports are accepted.
     #[arg(long, default_value = ".keystone-vault-state.json")]
     state: PathBuf,
-    /// Keystone server URL, e.g. http://localhost:3000. Requires --code.
-    #[arg(long, env = "KEYSTONE_SERVER_URL")]
-    server: Option<String>,
-    /// Sync code shared with your devices. Requires --server.
+    /// Sync code shared with your devices. Sync uses the fixed Keystone server (https://keystone.ddnsfree.com).
     #[arg(long, env = "KEYSTONE_SYNC_CODE")]
     code: Option<String>,
 }
@@ -267,10 +264,11 @@ async fn run_vault_sync(args: VaultSyncArgs) -> Result<(), String> {
     if !args.vault.is_dir() {
         return Err(format!("Vault folder not found: {}", args.vault.display()));
     }
-    let cloud = match (args.server.as_deref().map(str::trim), args.code.as_deref().map(str::trim)) {
-        (Some(server), Some(code)) if !server.is_empty() && !code.is_empty() => Some((server.to_string(), code.to_string())),
-        (None, None) | (Some(""), None) | (None, Some("")) => None,
-        _ => return Err("Pass both --server and --code to sync with a Keystone server.".into()),
+    let code = args.code.as_deref().map(str::trim).unwrap_or("");
+    let cloud = if code.is_empty() {
+        None
+    } else {
+        Some((KEYSTONE_SERVER_URL.to_string(), code.to_string()))
     };
     let now = now_ms();
     let mut state = load_cli_state(&args.state, now)?;
@@ -486,7 +484,9 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
         (false, false) if state.admin_account_ready() => format!("Settings admin update is on (admin account {} and admin token)", state.admin_email()),
         (false, false) => format!("Settings admin update is on (admin token; admin account {} is not registered yet)", state.admin_email()),
     };
-    let app = build_router(state);
+    let app = build_router(state.clone());
+    // Background email worker: daily reminders, streak emails and release announcements.
+    keystone_server::email_api::spawn_email_worker(state);
     let addr = format!("{}:{}", args.host, args.port);
     let listener = tokio::net::TcpListener::bind(&addr).await.map_err(|e| format!("Could not bind {addr}: {e}"))?;
     // PID file so scripts/update.sh can find and restart this server automatically.

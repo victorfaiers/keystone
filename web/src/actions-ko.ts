@@ -15,7 +15,7 @@ import {
 import type { ChatMsg, Deck, Note, Route } from './types';
 import type { KoEditDraft } from './uistate';
 import { downloadFile, plural } from './ui';
-import { downloadVideo, loadVideoDownloaderStatus, setupVideoDownloader } from './videoTools';
+import { closeSavedVideo, deleteSavedVideo, downloadVideo, loadVideoDownloaderStatus, openSavedVideo, setupVideoDownloader, toggleSavedCaptions } from './videoTools';
 import { koMeta } from './views/koSheet';
 
 function errText(error: unknown): string {
@@ -219,9 +219,9 @@ async function runKoAi(app: App, entry: KnowledgeEntry, kind: 'explain' | 'plan'
     app.render();
     return;
   }
-  if (!isAiConfigured(app.serverInfo)) {
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
     ai.kind = kind;
-    ai.error = 'AI is not set up on this server yet. A server admin can add a key in the server AI settings, then try again.';
+    ai.error = 'Add your own AI API key in Settings → AI to use this.';
     ai.text = '';
     app.render();
     return;
@@ -388,6 +388,22 @@ export function handleKoAction(app: App, action: string, target: HTMLElement): b
   }
   if (action === 'video-download') {
     void downloadVideo(app, { url: ds.url || '', title: ds.title || '', id: id || ds.url || '' });
+    return true;
+  }
+  if (action === 'video-play') {
+    void openSavedVideo(app, id);
+    return true;
+  }
+  if (action === 'video-player-close') {
+    closeSavedVideo(app);
+    return true;
+  }
+  if (action === 'video-captions') {
+    toggleSavedCaptions(app);
+    return true;
+  }
+  if (action === 'video-delete') {
+    void deleteSavedVideo(app, id);
     return true;
   }
 

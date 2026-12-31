@@ -1,5 +1,8 @@
 import type { App } from '../app';
-import { activeCards, activeDecks, deckStats, subjectIds, subjectInfo, subjectStats, tierFor } from '../derive';
+import { activeDecks, subjectIds, subjectInfo, subjectStats, tierFor } from '../derive';
+import { cardsForSubject, placeCards, type CardGroupFilter } from '../cardTopics';
+import { courseworkProgress, isCourseworkSubject, loadCoursework } from '../coursework';
+import { isChoiceCard } from '../choiceCards';
 import { KNOWLEDGE } from '../data/ko';
 import { PAPER_QUESTIONS } from '../data/papers';
 import { PAPER_SUBJECTS } from '../data/paperSubjects';
@@ -9,8 +12,10 @@ import type { Card } from '../types';
 import { clozePreview, esc, icon, plural, tint, truncate } from '../ui';
 import { activeRagMarks, emptyCounts, ragStackBar, sheetsForSubject, statusOf, RAG_LEVELS } from './rag';
 import { findKnowledgeForTopic, koCard } from './knowledge';
+import { questionAllowedForProfile } from '../paperBank';
 import { renderPapersEmbedded } from './papers';
 import { notesForSubject, renderSubjectNotesPane } from './notes';
+import { renderCourseworkTab } from './coursework';
 
 /** Paper subjects behind a subject page. Combined Science shows Chemistry, Biology and Physics. */
 function paperSubjectIds(subjectId: string): string[] {
@@ -110,10 +115,11 @@ function organisersTab(app: App, subjectId: string): string {
 
 function cardRow(app: App, card: Card, now: number): string {
   const frontText = card.card_type === 'cloze' ? clozePreview(card.front) : card.front;
+  const choice = isChoiceCard(card);
   const backText = card.card_type === 'cloze' ? card.explanation || 'Cloze deletion' : card.back;
   const due = !card.suspended && card.due_at <= now;
   return `<div class="lib-row">
-    <span class="lib-type ${card.card_type === 'cloze' ? 'is-cloze' : ''}">${card.card_type === 'cloze' ? 'Cloze' : 'Q&A'}</span>
+    <span class="lib-type ${card.card_type === 'cloze' ? 'is-cloze' : choice ? 'is-choice' : ''}">${card.card_type === 'cloze' ? 'Cloze' : choice ? 'Multiple choice' : 'Q&A'}</span>
     <div class="lib-main">
       <button type="button" class="lib-front" data-action="edit-card" data-id="${esc(card.id)}">${esc(truncate(frontText, 140))}</button>
       <span class="lib-back">${esc(truncate(backText.replace(/\n/g, ' '), 120))}</span>
@@ -128,29 +134,115 @@ function cardRow(app: App, card: Card, now: number): string {
   </div>`;
 }
 
+function testGroupButton(subjectId: string, group: CardGroupFilter, count: number, label: string, primary = false): string {
+  const attrs = [
+    'data-action="start-card-group"',
+    `data-subject="${esc(subjectId)}"`,
+    group.paperId ? `data-paper="${esc(group.paperId)}"` : '',
+    group.topicId ? `data-topic="${esc(group.topicId)}"` : '',
+    group.subtopicId ? `data-subtopic="${esc(group.subtopicId)}"` : '',
+    group.other ? 'data-other="1"' : '',
+  ].filter(Boolean).join(' ');
+  return `<button type="button" class="btn ${primary ? 'btn-primary' : 'btn-secondary'} btn-sm sp-cg-test" ${attrs} ${count === 0 ? 'disabled' : ''}>${icon('play')} Test ${esc(label)} <span class="seg-count">${count}</span></button>`;
+}
+
 function flashcardsTab(app: App, subjectId: string): string {
   const now = Date.now();
-  const cards = activeCards(app.ws).filter((c) => c.subject_id === subjectId);
-  const deck = activeDecks(app.ws).find((d) => d.subject_id === subjectId) || null;
-  const st = deck ? deckStats(app.ws, deck.id, now) : { total: cards.length, due: cards.filter((c) => !c.suspended && c.due_at <= now).length, mastered: 0, pct: 0 };
-  const sorted = [...cards].sort((a, b) => Number(a.due_at > now) - Number(b.due_at > now) || b.updated_at - a.updated_at);
+  const cards = cardsForSubject(app.ws, subjectId);
+  const sheets = sheetsForSubject(app, subjectId);
+  const placed = placeCards(cards, sheets);
+  const exactDeck = activeDecks(app.ws).find((d) => d.subject_id === subjectId) || null;
+  const deck = exactDeck || (['biology', 'chemistry', 'physics'].includes(subjectId) ? activeDecks(app.ws).find((d) => d.subject_id === 'combined-science') || null : null);
+  const due = cards.filter((c) => !c.suspended && c.due_at <= now).length;
+  const mastered = cards.filter((c) => c.state === 'review' && c.stability >= 21).length;
+
+  const blocks: string[] = [];
+  for (const sheet of sheets) {
+    for (const paper of sheet.papers) {
+      const inPaper = placed.filter((p) => p.place.paperId === paper.id);
+      if (inPaper.length === 0) continue;
+      const topicBlocks = paper.topics.map((topic) => {
+        const inTopic = inPaper.filter((p) => p.place.topicId === topic.id);
+        if (inTopic.length === 0) return '';
+        const subtopicBlocks = topic.subtopics.map((sub) => {
+          const inSub = inTopic.filter((p) => p.place.subtopicId === sub.id);
+          if (inSub.length === 0) return '';
+          return `<section class="sp-cg-sub">
+            <header class="sp-cg-sub-head">
+              <div class="sp-cg-sub-title"><h4>${esc(sub.title)}</h4><small>${plural(inSub.length, 'card')}</small></div>
+              ${testGroupButton(subjectId, { paperId: paper.id, topicId: topic.id, subtopicId: sub.id }, inSub.length, 'subtopic')}
+            </header>
+            <div class="lib-list">${inSub.map((p) => cardRow(app, p.card, now)).join('')}</div>
+          </section>`;
+        }).join('');
+        const topicOther = inTopic.filter((p) => !p.place.subtopicId);
+        const topicOtherHtml = topicOther.length > 0
+          ? `<section class="sp-cg-sub sp-cg-other">
+              <header class="sp-cg-sub-head">
+                <div class="sp-cg-sub-title"><h4>Other cards in this topic</h4><small>${plural(topicOther.length, 'card')}</small></div>
+                ${testGroupButton(subjectId, { paperId: paper.id, topicId: topic.id, other: true }, topicOther.length, 'these')}
+              </header>
+              <div class="lib-list">${topicOther.map((p) => cardRow(app, p.card, now)).join('')}</div>
+            </section>`
+          : '';
+        if (!subtopicBlocks && !topicOtherHtml) return '';
+        return `<section class="sp-cg-topic">
+          <header class="sp-cg-topic-head">
+            <div><h3>${esc(topic.title)}</h3><small>${plural(inTopic.length, 'card')}</small></div>
+            ${testGroupButton(subjectId, { paperId: paper.id, topicId: topic.id }, inTopic.length, 'topic')}
+          </header>
+          ${subtopicBlocks}${topicOtherHtml}
+        </section>`;
+      }).join('');
+      const paperOther = inPaper.filter((p) => !p.place.topicId);
+      const paperOtherHtml = paperOther.length > 0
+        ? `<section class="sp-cg-sub sp-cg-other">
+            <header class="sp-cg-sub-head">
+              <div class="sp-cg-sub-title"><h4>Other cards in this paper</h4><small>${plural(paperOther.length, 'card')}</small></div>
+              ${testGroupButton(subjectId, { paperId: paper.id, other: true }, paperOther.length, 'these')}
+            </header>
+            <div class="lib-list">${paperOther.map((p) => cardRow(app, p.card, now)).join('')}</div>
+          </section>`
+        : '';
+      blocks.push(`<section class="sp-cg-paper">
+        <header class="sp-cg-paper-head">
+          <div><h2>${esc(paper.title)}</h2><small>${plural(inPaper.length, 'card')} · ${esc(sheet.label)}</small></div>
+          ${testGroupButton(subjectId, { paperId: paper.id }, inPaper.length, 'paper')}
+        </header>
+        ${topicBlocks}${paperOtherHtml}
+      </section>`);
+    }
+  }
+  const rootOther = placed.filter((p) => !p.place.paperId);
+  const rootOtherHtml = rootOther.length > 0
+    ? `<section class="sp-cg-paper sp-cg-other">
+        <header class="sp-cg-paper-head">
+          <div><h2>Other cards</h2><small>${plural(rootOther.length, 'card')} · not linked to a paper yet</small></div>
+          ${testGroupButton(subjectId, { other: true }, rootOther.length, 'other cards')}
+        </header>
+        <div class="lib-list">${rootOther.map((p) => cardRow(app, p.card, now)).join('')}</div>
+      </section>`
+    : '';
+
   return `<div class="sp-cards">
     <div class="sp-cards-bar">
       <div class="sp-cards-stats">
-        <span class="chip-soft"><b>${st.due}</b> due</span>
+        <span class="chip-soft"><b>${due}</b> due</span>
         <span class="chip-soft"><b>${cards.length}</b> cards</span>
-        <span class="chip-soft"><b>${st.mastered}</b> mature</span>
+        <span class="chip-soft"><b>${mastered}</b> mature</span>
       </div>
       <div class="sp-cards-actions">
-        ${deck ? `<button type="button" class="icon-btn subtle" data-action="edit-deck" data-id="${esc(deck.id)}" aria-label="Edit deck" title="Deck settings">${icon('pencil')}</button>` : ''}
+        ${exactDeck ? `<button type="button" class="icon-btn subtle" data-action="edit-deck" data-id="${esc(exactDeck.id)}" aria-label="Edit deck" title="Deck settings">${icon('pencil')}</button>` : ''}
         <button type="button" class="btn btn-secondary btn-sm" data-action="subject-ai-cards" data-subject="${esc(subjectId)}">${icon('sparkles')} AI cards</button>
         <button type="button" class="btn btn-secondary btn-sm" data-action="subject-new-card" data-subject="${esc(subjectId)}">${icon('plus')} New card</button>
-        <button type="button" class="btn btn-primary btn-sm" data-action="start-subject" data-id="${esc(subjectId)}" ${st.total === 0 ? 'disabled' : ''}>${icon('play')} Review due</button>
+        ${cards.length > 0 ? testGroupButton(subjectId, {}, cards.length, 'all cards') : ''}
+        <button type="button" class="btn btn-primary btn-sm" data-action="start-subject" data-id="${esc(subjectId)}" ${cards.length === 0 ? 'disabled' : ''}>${icon('play')} Review due</button>
       </div>
     </div>
+    ${!exactDeck && deck && cards.length > 0 ? `<p class="sp-cg-hint">${icon('info')} <span>Review due uses your saved schedule. Use a Test button to practise any topic now, even if its cards are not due.</span></p>` : ''}
     ${cards.length === 0
-      ? `<div class="empty-state compact">${icon('layers')}<h3>No flashcards yet</h3><p>Add a card from a subtopic or generate a set with AI.</p><button type="button" class="btn btn-primary btn-sm" data-action="subject-new-card" data-subject="${esc(subjectId)}">${icon('plus')} New card</button></div>`
-      : `<div class="library-panel sp-card-list"><div class="lib-list">${sorted.map((c) => cardRow(app, c, now)).join('')}</div></div>`}
+      ? `<div class="empty-state compact">${icon('layers')}<h3>No flashcards yet</h3><p>Add a card from a subtopic or generate a set with AI. Cards are grouped by paper, topic and subtopic.</p><button type="button" class="btn btn-primary btn-sm" data-action="subject-new-card" data-subject="${esc(subjectId)}">${icon('plus')} New card</button></div>`
+      : `<div class="sp-cg">${blocks.join('')}${rootOtherHtml}</div>`}
   </div>`;
 }
 
@@ -193,22 +285,39 @@ export function renderSubjectPage(app: App): string {
   const rag = subjectRagCounts(app, id);
   const koCount = KNOWLEDGE.filter((e) => organiserSubjectIds(id).includes(e.subjectId)).length;
   const stats = subjectStats(app.ws, id);
-  const paperCount = PAPER_QUESTIONS.filter((q) => paperSubjectIds(id).includes(q.subjectId)).length;
+  const paperCount = PAPER_QUESTIONS.filter((q) => paperSubjectIds(id).includes(q.subjectId) && questionAllowedForProfile(q, profile)).length;
   const noteCount = notesForSubject(app, id).length;
   const subjectTasks = taskViewsFor(app.ws).filter((t) => !t.done && t.subject_id === id);
   const openTaskCount = subjectTasks.length;
   const focus = sp.focusSubtopicId ? findSubtopic(app, id, sp.focusSubtopicId, sp.focusTopicId, null) : null;
   const marks = activeRagMarks(app);
   const focusStatus = focus ? statusOf(marks, focus.subjectId, focus.subtopicId) : 'untested';
-  if (sp.tab === 'papers' && id === 'combined-science' && !paperSubjectIds(id).includes(app.ui.papers.subjectId)) app.ui.papers.subjectId = 'chemistry';
+  const coursework = isCourseworkSubject(id);
+  const isScience = ['biology', 'chemistry', 'physics'].includes(id);
+  const combinedScience = isScience && profile.science_route === 'combined';
+  if (coursework) {
+    if (sp.tab !== 'coursework' && sp.tab !== 'flashcards') sp.tab = 'coursework';
+  } else {
+    if (sp.tab === 'coursework') sp.tab = 'rag';
+    if (sp.tab === 'papers' && id === 'combined-science' && !paperSubjectIds(id).includes(app.ui.papers.subjectId)) app.ui.papers.subjectId = 'chemistry';
+  }
 
-  const tabs: { id: typeof sp.tab; label: string; count: number }[] = [
-    { id: 'rag', label: 'RAG', count: rag.total },
-    { id: 'organisers', label: 'Organisers', count: koCount },
-    { id: 'flashcards', label: 'Flashcards', count: stats.total },
-    { id: 'papers', label: 'Exam practice', count: paperCount },
-    { id: 'notes', label: 'Notes', count: noteCount },
-  ];
+  // Some subjects have no RAG sheet, so the RAG tab is left out there.
+  const hasRag = !coursework && sheetsForSubject(app, id).length > 0;
+  if (!coursework && !hasRag && sp.tab === 'rag') sp.tab = 'organisers';
+  const cwProgress = coursework ? courseworkProgress(loadCoursework(id)) : null;
+  const tabs: { id: typeof sp.tab; label: string; count: number }[] = coursework
+    ? [
+        { id: 'coursework' as const, label: 'Coursework', count: cwProgress?.total || 0 },
+        ...(stats.total > 0 ? [{ id: 'flashcards' as const, label: 'Flashcards', count: stats.total }] : []),
+      ]
+    : [
+        ...(hasRag ? [{ id: 'rag' as const, label: 'RAG', count: rag.total }] : []),
+        { id: 'organisers', label: 'Organisers', count: koCount },
+        { id: 'flashcards', label: 'Flashcards', count: stats.total },
+        { id: 'papers', label: 'Exam practice', count: paperCount },
+        { id: 'notes', label: 'Notes', count: noteCount },
+      ];
 
   const focusPanel = focus ? `<section class="sp-focus" aria-label="Focused subtopic">
     <div class="sp-focus-main">
@@ -221,7 +330,8 @@ export function renderSubjectPage(app: App): string {
       </div>
       <div class="sp-focus-actions">
         <button type="button" class="btn btn-secondary btn-sm" data-action="subject-write-note" data-subject="${esc(id)}" data-paper="${esc(focus.paperId)}" data-topic-id="${esc(focus.topicId)}" data-subtopic-id="${esc(focus.subtopicId)}" data-title="${esc(focus.subtopicTitle)}" data-topic-title="${esc(focus.topicTitle)}">${icon('square-pen')} Write note</button>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="subject-new-card" data-subject="${esc(id)}" data-topic-title="${esc(focus.topicTitle)}" data-subtopic-title="${esc(focus.subtopicTitle)}">${icon('layers')} Add flashcard</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="subject-new-card" data-subject="${esc(id)}" data-paper="${esc(focus.paperId)}" data-topic-id="${esc(focus.topicId)}" data-subtopic-id="${esc(focus.subtopicId)}" data-topic-title="${esc(focus.topicTitle)}" data-subtopic-title="${esc(focus.subtopicTitle)}">${icon('layers')} Add flashcard</button>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="subject-ai-cards" data-subject="${esc(id)}" data-paper="${esc(focus.paperId)}" data-topic-id="${esc(focus.topicId)}" data-subtopic-id="${esc(focus.subtopicId)}" data-topic-title="${esc(focus.topicTitle)}" data-subtopic-title="${esc(focus.subtopicTitle)}">${icon('sparkles')} AI cards</button>
         <button type="button" class="btn btn-secondary btn-sm" data-action="subject-practise" data-subject="${esc(id)}" data-topic-title="${esc(focus.topicTitle)}">${icon('clipboard-check')} Practise</button>
         <button type="button" class="btn btn-secondary btn-sm" data-action="subject-tab" data-tab="organisers">${icon('book-open')} Learn</button>
       </div>
@@ -230,7 +340,8 @@ export function renderSubjectPage(app: App): string {
   </section>` : '';
 
   let body = '';
-  if (sp.tab === 'organisers') body = organisersTab(app, id);
+  if (coursework) body = sp.tab === 'flashcards' ? flashcardsTab(app, id) : renderCourseworkTab(app, id);
+  else if (sp.tab === 'organisers') body = organisersTab(app, id);
   else if (sp.tab === 'flashcards') body = flashcardsTab(app, id);
   else if (sp.tab === 'papers') body = papersTab(app, id);
   else if (sp.tab === 'notes') body = notesTab(app, id);
@@ -246,7 +357,7 @@ export function renderSubjectPage(app: App): string {
         <span class="sp-icon">${icon(s.icon)}</span>
         <div class="sp-title">
           <h1>${esc(s.name)}</h1>
-          <p>${esc(s.qualification || 'GCSE')}${tier ? ` · ${tier}` : ''}</p>
+          <p>${esc(s.qualification || 'GCSE')}${tier ? ` · ${tier}` : ''}${combinedScience ? ' · Combined Science' : ''}</p>
         </div>
       </div>
     </header>

@@ -356,8 +356,8 @@ html[data-theme='dark'] .topbar-avatar, html[data-theme='contrast'] .topbar-avat
 .panel, .library-panel, .deck-card, .stat-tile, .mix-card, .settings-block, .data-card,
 .version-card, .update-row, .backup-block, .sp-card-list, .sp-paper, .vault-rail, .vault-list-col,
 .vault-editor, .tech-card, .school-panel, .pomo-stage, .pomo-config, .pomo-stats, .pomo-tip-grid article,
-.cal-grid-wrap, .cal-plan, .cal-sessions, .pq-runner, .pq-card, .ko-card, .rag-topic, .choice-card,
-.option-card, .account-auth-card, .account-switch, .profile-subject, .backup-row {
+.cal-grid-wrap, .cal-plan, .cal-sessions, .pq-runner, .pq-card, .ko-card, .rag-overview, .rag-stat, .rag-subject,
+.rag-topic, .choice-card, .option-card, .account-auth-card, .account-switch, .profile-subject, .backup-row {
   background: var(--card);
   border: 1px solid var(--line);
   box-shadow: none;
@@ -422,7 +422,7 @@ html[data-theme='contrast'] .focus-note .lucide { color: var(--lime); }
 .lib-row:hover, .task-row.is-done { background: var(--paper-2); }
 .task-check, .toggle span { background: var(--card); }
 .choice-card:hover, .switch-card:hover, .option-card:hover:not(:disabled), .suggestion-card:hover, .quick-prompt:hover:not(:disabled), .icon-btn.bordered:hover, .filter-chip:hover { background: var(--card); }
-html[data-theme='light'] .choice-card:hover, html[data-theme='light'] .switch-card:hover, html[data-theme='light'] .option-card:hover:not(:disabled), html[data-theme='light'] .suggestion-card:hover, html[data-theme='light'] .quick-prompt:hover:not(:disabled), html[data-theme='light'] .filter-chip:hover { background: #fff; }
+html[data-theme='light'] .choice-card:hover, html[data-theme='light'] .switch-card:hover, html[data-theme='light'] .option-card:hover:not(:disabled), html[data-theme='light'] .suggestion-card:hover, html[data-theme='light'] .quick-prompt:hover:not(:disabled), html[data-theme='light'] .filter-chip:hover { background: var(--card); }
 .ko-search input { background: var(--card); color: var(--ink); border-color: var(--line-strong); box-shadow: none; }
 .ko-search input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
 .ko-search-icon { color: var(--accent); }
@@ -618,7 +618,7 @@ html[data-theme='dark'] .md-live a, html[data-theme='dark'] .md-body a, html[dat
 .md-split .md-source { border-right: 1px solid var(--line); min-width: 0; }
 .md-split-preview {
   padding: 20px 24px 64px; overflow-y: auto; max-height: calc(100vh - 320px); min-height: 380px;
-  font-size: 14.5px; line-height: 1.7; color: var(--ink); overflow-wrap: anywhere;
+  font-size: 14.5px; line-height: 1.7; color: var(--ink); overflow-wrap: break-word;
 }
 .vault-layout.is-embedded .md-split-preview { max-height: 560px; }
 .md-split-preview > :first-child { margin-top: 0; }
@@ -1052,7 +1052,7 @@ html[data-theme='contrast'] .essay-coach-kicker, html[data-theme='contrast'] .ai
 .coach-bubble {
   max-width: min(88%, 640px); padding: 9px 12px; border-radius: 11px;
   background: var(--card); border: 1px solid var(--line); color: var(--ink);
-  font-size: 13.4px; line-height: 1.6; overflow-wrap: anywhere;
+  font-size: 13.4px; line-height: 1.6; overflow-wrap: break-word;
 }
 .coach-msg-student .coach-bubble { background: var(--accent); color: var(--accent-contrast); border-color: transparent; }
 .coach-bubble > :first-child { margin-top: 0; }
@@ -1185,7 +1185,7 @@ html[data-theme='dark'] .pq-result-grade, html[data-theme='contrast'] .pq-result
 .pq-result-answer strong, .pq-result-scheme strong, .pq-result-ai strong {
   display: flex; align-items: center; gap: 5px; font-size: 11.8px; font-weight: 750; color: var(--muted); margin-bottom: 5px;
 }
-.pq-result-answer p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pq-result-answer p { white-space: pre-wrap; overflow-wrap: break-word; }
 .pq-result-ai { grid-column: 1 / -1; }
 .pq-result-ai strong { color: var(--accent-strong); }
 html[data-theme='dark'] .pq-result-ai strong, html[data-theme='contrast'] .pq-result-ai strong { color: var(--accent); }
@@ -1259,7 +1259,7 @@ html[data-theme='dark'] .cover-kicker, html[data-theme='contrast'] .cover-kicker
 }
 .cover-scheme-panel h3 small { font-size: 11.8px; font-weight: 650; color: var(--accent-strong); }
 html[data-theme='dark'] .cover-scheme-panel h3 small, html[data-theme='contrast'] .cover-scheme-panel h3 small { color: var(--accent); }
-.cover-recall-text { font-size: 13.5px; line-height: 1.65; color: var(--ink-soft); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 46dvh; overflow-y: auto; }
+.cover-recall-text { font-size: 13.5px; line-height: 1.65; color: var(--ink-soft); white-space: pre-wrap; overflow-wrap: break-word; max-height: 46dvh; overflow-y: auto; }
 .cover-empty { font-size: 13px; color: var(--muted); font-style: italic; }
 .cover-points { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
 .cover-points li { border-radius: 9px; }
@@ -1415,13 +1415,13 @@ html[data-theme='dark'] .ready-pill-track, html[data-theme='contrast'] .ready-pi
 .mistake-due-later { background: var(--amber-soft); color: var(--amber); }
 .mistake-due-resolved { background: var(--green-soft); color: var(--green); }
 .mistake-marks { flex: none; font-size: 11.8px; font-weight: 750; color: var(--muted); white-space: nowrap; }
-.mistake-question { font-size: 14px; line-height: 1.55; font-weight: 550; color: var(--ink); margin-bottom: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mistake-question { font-size: 14px; line-height: 1.55; font-weight: 550; color: var(--ink); margin-bottom: 8px; white-space: pre-wrap; overflow-wrap: break-word; }
 .mistake-scheme { margin-top: 6px; font-size: 12.8px; color: var(--muted); }
 .mistake-scheme summary { cursor: pointer; font-weight: 650; padding: 2px 0; }
 .mistake-scheme summary:hover { color: var(--ink); }
 .mistake-scheme ul { margin: 6px 0 2px; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; line-height: 1.5; color: var(--ink-soft); }
 .mistake-scheme li::marker { color: var(--red); }
-.mistake-scheme p { margin: 6px 0 2px; white-space: pre-wrap; line-height: 1.55; color: var(--ink-soft); overflow-wrap: anywhere; }
+.mistake-scheme p { margin: 6px 0 2px; white-space: pre-wrap; line-height: 1.55; color: var(--ink-soft); overflow-wrap: break-word; }
 .mistake-meta { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; margin-top: 9px; font-size: 11.8px; color: var(--muted); }
 .mistake-meta span { display: inline-flex; align-items: center; gap: 4px; }
 .mistake-meta .lucide { width: 13px; height: 13px; }
@@ -1608,6 +1608,7 @@ html[data-theme='dark'] .res-link, html[data-theme='contrast'] .res-link { color
 .res-disclaimer .lucide { width: 14px; height: 14px; flex: none; margin-top: 2px; }
 .knowledge-body { margin-top: 14px; }
 .knowledge-view .seg-tabs { margin-top: 2px; max-width: 100%; overflow-x: auto; }
+.recall-tabs { margin: 16px 0 0; }
 
 /* ----------------------------- flashcard legacy surfaces ----------------------------- */
 
@@ -1844,7 +1845,7 @@ html[data-theme='contrast'] .pq-list-stat { color: var(--ink-soft); }
 .music-head h2 { margin: 2px 0 0; font-family: var(--font-display, inherit); font-size: 1.18rem; letter-spacing: -0.01em; }
 .music-head .eyebrow { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
 .music-status { font-size: 0.78rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: var(--paper-2, #eef1f5); color: var(--muted, #5b6675); border: 1px solid var(--line, #d9dee6); white-space: nowrap; }
-.music-status.is-on { background: rgba(39, 134, 101, 0.12); color: var(--green); border-color: rgba(39, 134, 101, 0.3); }
+.music-status.is-on { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--green); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
 html[data-theme="dark"] .music-status.is-on, html[data-theme="contrast"] .music-status.is-on { background: rgba(110, 231, 183, 0.14); color: #a7f3d0; border-color: rgba(110, 231, 183, 0.35); }
 .music-controls { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
 .music-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.74rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted, #5b6675); min-width: 190px; }
@@ -1855,11 +1856,21 @@ html[data-theme="dark"] .music-status.is-on, html[data-theme="contrast"] .music-
 .music-volume input[type="range"] { width: 100%; accent-color: var(--accent, #2d6a4f); height: 28px; cursor: pointer; }
 .music-blurb { margin: 0; display: flex; gap: 8px; align-items: flex-start; font-size: 0.84rem; color: var(--muted, #5b6675); line-height: 1.45; }
 .music-blurb svg { width: 15px; height: 15px; flex: none; margin-top: 2px; }
-.music-spotify { border-top: 1px dashed var(--line, #d9dee6); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
-.music-spotify-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; font-size: 0.86rem; }
-.music-spotify-head span { color: var(--muted, #5b6675); font-size: 0.82rem; }
+.music-spotify { border-top: 1px solid var(--line, #d9dee6); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.music-spotify-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 0.8rem; color: var(--muted, #5b6675); }
+.music-spotify-label { display: inline-flex; align-items: center; gap: 5px; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.02em; color: inherit; }
+.music-spotify-label svg { width: 14px; height: 14px; }
+.music-spotify-note { font-size: 0.76rem; color: var(--muted, #5b6675); }
+.music-spotify-open { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 0.78rem; font-weight: 600; color: var(--muted, #5b6675); text-decoration: none; }
+.music-spotify-open:hover, .music-spotify-open:focus-visible { color: inherit; text-decoration: underline; }
+.music-spotify-open svg { width: 13px; height: 13px; }
 .music-spotify-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.music-spotify-row .input { flex: 1 1 240px; min-width: 0; }
+.music-spotify-row .input { flex: 1 1 240px; min-width: 0; min-height: 34px; font-size: 0.8rem; }
+.music-spotify-row .btn { font-size: 0.8rem; }
+.music-spotify-tools { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
+.music-spotify-tools .link-btn { display: inline-flex; align-items: center; gap: 4px; color: var(--muted, #5b6675); font-size: 0.78rem; }
+.music-spotify-tools .link-btn svg { width: 13px; height: 13px; }
+.music-spotify-hint { color: var(--muted, #5b6675); font-size: 0.76rem; opacity: 0.9; }
 .music-panel .field-help { margin: 0; display: flex; gap: 6px; align-items: flex-start; font-size: 0.8rem; color: var(--muted, #5b6675); }
 .music-panel .field-help svg { width: 14px; height: 14px; flex: none; margin-top: 2px; }
 .music-panel .form-error { margin: 0; display: flex; gap: 6px; align-items: center; font-size: 0.82rem; color: var(--red); }
@@ -1872,14 +1883,24 @@ html[data-theme="dark"] .music-status.is-on, html[data-theme="contrast"] .music-
 .music-mini .select { min-height: 32px; font-size: 0.82rem; }
 
 /* Spotify corner player (lives outside the app root so re-renders never restart it) */
-.spotify-host { position: fixed; right: 16px; bottom: 16px; z-index: 400; width: min(360px, calc(100vw - 24px)); background: #121212; color: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45); border: 1px solid rgba(255, 255, 255, 0.12); }
-.spotify-host-bar { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; font-size: 0.78rem; letter-spacing: 0.04em; text-transform: uppercase; background: #1db954; color: #06210f; }
-.spotify-host-close { border: 0; background: rgba(0, 0, 0, 0.2); color: #fff; border-radius: 999px; padding: 4px 10px; font: inherit; font-weight: 700; cursor: pointer; text-transform: none; letter-spacing: 0; }
-.spotify-host iframe { display: block; width: 100%; border: 0; }
+.spotify-host { --sp-edge: 16px; position: fixed; right: calc(var(--sp-edge) + env(safe-area-inset-right, 0px)); bottom: calc(var(--sp-edge) + env(safe-area-inset-bottom, 0px)); top: auto; left: auto; z-index: 400; width: min(340px, calc(100vw - 24px)); background: #121212; color: #fff; border-radius: 12px; overflow: hidden; box-shadow: 0 10px 32px rgba(0, 0, 0, 0.28); border: 1px solid rgba(255, 255, 255, 0.1); }
+.spotify-host.pos-bottom-left { left: calc(var(--sp-edge) + env(safe-area-inset-left, 0px)); right: auto; bottom: calc(var(--sp-edge) + env(safe-area-inset-bottom, 0px)); top: auto; }
+.spotify-host.pos-top-right { top: calc(var(--sp-edge) + env(safe-area-inset-top, 0px)); bottom: auto; right: calc(var(--sp-edge) + env(safe-area-inset-right, 0px)); left: auto; }
+.spotify-host.pos-top-left { top: calc(var(--sp-edge) + env(safe-area-inset-top, 0px)); left: calc(var(--sp-edge) + env(safe-area-inset-left, 0px)); right: auto; bottom: auto; }
+.spotify-host-bar { display: flex; align-items: center; gap: 2px; padding: 6px 8px 6px 11px; font-size: 0.7rem; letter-spacing: 0.05em; text-transform: uppercase; background: #181818; color: #e8e8e8; border-bottom: 1px solid rgba(255, 255, 255, 0.07); }
+.spotify-host-brand { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; color: #cfcfcf; }
+.spotify-host-dot { width: 7px; height: 7px; border-radius: 50%; background: #1db954; flex: none; }
+.spotify-host-btn, .spotify-host-close { border: 0; background: transparent; color: inherit; border-radius: 999px; padding: 4px 7px; font: inherit; font-weight: 600; cursor: pointer; text-transform: none; letter-spacing: 0; text-decoration: none; opacity: 0.78; line-height: 1.1; }
+.spotify-host-btn:hover, .spotify-host-btn:focus-visible, .spotify-host-close:hover, .spotify-host-close:focus-visible { background: rgba(255, 255, 255, 0.12); opacity: 1; color: #fff; }
+.spotify-host-close { background: rgba(255, 255, 255, 0.08); color: #fff; padding: 4px 9px; }
+.spotify-host-body iframe, .spotify-host iframe { display: block; width: 100%; border: 0; background: #121212; }
+.spotify-host.is-collapsed { width: auto; max-width: calc(100vw - 24px); border-radius: 999px; }
+.spotify-host.is-collapsed .spotify-host-bar { border-bottom: 0; }
+.spotify-host.is-collapsed .spotify-host-body { height: 0; overflow: hidden; visibility: hidden; }
 
 /* Timetable export card */
 .cal-export { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 18px 22px; }
-.cal-export-icon { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; background: rgba(39, 134, 101, 0.12); color: var(--green); flex: none; }
+.cal-export-icon { width: 44px; height: 44px; border-radius: 14px; display: grid; place-items: center; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--green); flex: none; }
 html[data-theme="dark"] .cal-export-icon, html[data-theme="contrast"] .cal-export-icon { background: rgba(110, 231, 183, 0.14); color: #a7f3d0; }
 .cal-export-copy { flex: 1 1 320px; min-width: 0; }
 .cal-export-copy h2 { margin: 2px 0 4px; font-size: 1.08rem; }
@@ -1916,14 +1937,78 @@ html[data-touch="true"] .icon-btn.subtle,
 html[data-platform="android"] .icon-btn.subtle { min-width: 40px; min-height: 40px; }
 
 /* Safe areas for the Android app (edge-to-edge padding is applied natively too). */
-html[data-platform="android"] .spotify-host { bottom: calc(16px + env(safe-area-inset-bottom, 0px)); right: calc(12px + env(safe-area-inset-right, 0px)); }
+html[data-platform="android"] .spotify-host { --sp-edge: 12px; }
 
 @media (max-width: 640px) {
   .music-controls { align-items: stretch; }
   .music-field, .music-volume { min-width: 0; width: 100%; max-width: none; }
   .music-spotify-row .btn { flex: 1 1 auto; justify-content: center; }
+  .music-spotify-open { margin-left: 0; }
   .cal-export { padding: 16px; }
   .cal-export-actions { width: 100%; }
   .cal-export-actions .btn { flex: 1 1 100%; justify-content: center; }
-  .spotify-host { left: 12px; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: auto; }
+  .spotify-host, html[data-platform="android"] .spotify-host { --sp-edge: 12px; }
+  .spotify-host.is-collapsed { width: auto; }
 }
+
+/* ==========================================================================
+   Dark-mode repairs: RAG tracker, knowledge filters and flashcard surfaces
+   ========================================================================== */
+
+html[data-theme='dark'] .chip.is-active b,
+html[data-theme='contrast'] .chip.is-active b { color: inherit; }
+
+html[data-theme='dark'] .rag-dial-bg,
+html[data-theme='contrast'] .rag-dial-bg { stroke: rgba(255, 255, 255, 0.14); }
+html[data-theme='dark'] .rag-stack,
+html[data-theme='contrast'] .rag-stack { background: rgba(255, 255, 255, 0.12); }
+html[data-theme='dark'] .rag-seg-untested,
+html[data-theme='contrast'] .rag-seg-untested { background: rgba(255, 255, 255, 0.16); }
+html[data-theme='dark'] .rag-row,
+html[data-theme='contrast'] .rag-row { border-bottom-color: rgba(255, 255, 255, 0.07); }
+html[data-theme='dark'] .rag-dot,
+html[data-theme='contrast'] .rag-dot { background: rgba(255, 255, 255, 0.24); }
+html[data-theme='dark'] .rag-board,
+html[data-theme='contrast'] .rag-board { background: var(--card-2); color: var(--ink-soft); }
+html[data-theme='dark'] .rag-subject.is-active,
+html[data-theme='contrast'] .rag-subject.is-active { box-shadow: 0 0 0 3px var(--subj-tint); }
+html[data-theme='dark'] .ko-card.is-open,
+html[data-theme='contrast'] .ko-card.is-open { border-color: var(--line-strong); }
+html[data-theme='dark'] .lib-row:hover,
+html[data-theme='contrast'] .lib-row:hover { background: var(--paper-2); }
+html[data-theme='dark'] .deck-add,
+html[data-theme='contrast'] .deck-add { background: var(--card-2); }
+html[data-theme='dark'] .stat-tile .stat-icon,
+html[data-theme='contrast'] .stat-tile .stat-icon { background: var(--paper-2); color: var(--accent); }
+html[data-theme='dark'] .library-toolbar,
+html[data-theme='contrast'] .library-toolbar { background: var(--card-2); }
+
+
+/* ==========================================================================
+   Android app shell: native-style app bar, single scroll area, bottom tabs.
+   Replaces the desktop sidebar/topbar layout inside the Android app.
+   ========================================================================== */
+html[data-platform="android"] .android-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden; background: var(--paper); }
+html[data-platform="android"] .android-appbar { flex: none; display: flex; align-items: center; gap: 8px; padding: calc(8px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 8px calc(10px + env(safe-area-inset-left, 0px)); min-height: 58px; background: color-mix(in srgb, var(--card) 88%, transparent); border-bottom: 1px solid var(--line); backdrop-filter: blur(16px); z-index: 60; }
+html[data-platform="android"] .android-back { flex: none; width: 42px; height: 42px; border-radius: 50%; border: 0; background: transparent; color: var(--ink); display: grid; place-items: center; cursor: pointer; }
+html[data-platform="android"] .android-back:active { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+html[data-platform="android"] .android-back .lucide { width: 22px; height: 22px; }
+html[data-platform="android"] .android-brand { flex: none; width: 42px; height: 42px; display: grid; place-items: center; }
+html[data-platform="android"] .android-brand .brand-mark { width: 34px; height: 34px; border-radius: 11px; }
+html[data-platform="android"] .android-appbar-title { flex: 1; min-width: 0; }
+html[data-platform="android"] .android-appbar-title strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-display); font-size: 21px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
+html[data-platform="android"] .android-appbar-actions { flex: none; display: flex; align-items: center; gap: 6px; }
+html[data-platform="android"] .android-appbar-actions .topbar-timer { position: static; height: 40px; padding: 0 10px; }
+html[data-platform="android"] .android-appbar-actions .topbar-timer .topbar-timer-text small { display: none; }
+html[data-platform="android"] .android-avatar { flex: none; width: 38px; height: 38px; border-radius: 50%; border: 0; background: linear-gradient(135deg, var(--forest-2), var(--forest)); color: #fff; font-family: var(--font-ui); font-size: 12px; font-weight: 800; display: grid; place-items: center; cursor: pointer; }
+html[data-platform="android"] .android-main { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 18px calc(14px + env(safe-area-inset-right, 0px)) calc(96px + env(safe-area-inset-bottom, 0px)) calc(14px + env(safe-area-inset-left, 0px)); -webkit-overflow-scrolling: touch; }
+html[data-platform="android"] .android-main .view { max-width: 980px; margin: 0 auto; }
+html[data-platform="android"] .android-main .view-head { align-items: center; margin-bottom: 14px; }
+html[data-platform="android"] .android-main .view-head .eyebrow,
+html[data-platform="android"] .android-main .view-head .view-title { display: none; }
+html[data-platform="android"] .android-main .view-head .view-sub { font-size: 13px; color: var(--muted); }
+html[data-platform="android"] .android-main .view-head .head-actions .btn { flex: 0 1 auto; }
+html[data-platform="android"] .android-shell .mobile-nav { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px)); background: color-mix(in srgb, var(--card) 94%, transparent); border-top: 1px solid var(--line); backdrop-filter: blur(18px); box-shadow: 0 -10px 30px -22px rgba(20, 40, 30, 0.3); }
+html[data-platform="android"] .android-shell .mobile-nav-item { flex: 1; min-height: 54px; font-size: 11px; gap: 3px; padding: 6px 2px 5px; }
+html[data-platform="android"] .android-shell .mobile-nav-item .lucide { width: 22px; height: 22px; }
+html[data-platform="android"] .android-shell .toasts { bottom: calc(86px + env(safe-area-inset-bottom, 0px)); left: calc(12px + env(safe-area-inset-left, 0px)); right: calc(12px + env(safe-area-inset-right, 0px)); }

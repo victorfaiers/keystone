@@ -5,6 +5,7 @@ import { esc, icon, plural, tint } from '../ui';
 import { subjectIds } from '../derive';
 import { allRagSubjects, isStarterSheet, TIMETABLE_SUBJECT_IDS } from '../ragSheets';
 import { PAPER_QUESTIONS } from '../data/papers';
+import { questionAllowedForProfile } from '../paperBank';
 import { questionInRagTopic } from '../data/topicAliases';
 import { sectionTabs } from './sectionTabs';
 
@@ -17,6 +18,23 @@ export const RAG_LEVELS: { key: RagLevel; label: string; short: string; hint: st
 
 export function ragSubjects(app: App): RagSubjectSeed[] {
   return allRagSubjects(app.catalog);
+}
+
+/** Combined Science students follow the combined curriculum, so Triple-only rows are left out. */
+function sheetForProfile(app: App, sheet: RagSubjectSeed): RagSubjectSeed {
+  const profile = app.ws.profile;
+  if (!profile || profile.science_route !== 'combined') return sheet;
+  if (!['biology', 'chemistry', 'physics'].includes(sheet.subjectId)) return sheet;
+  return {
+    ...sheet,
+    papers: sheet.papers.map((paper) => ({
+      ...paper,
+      topics: paper.topics.map((topic) => ({
+        ...topic,
+        subtopics: topic.subtopics.filter((sub) => !/triple/i.test(sub.tag || '')),
+      })),
+    })),
+  };
 }
 
 /** RAG sheets shown for the student's own subjects (Combined Science uses all three science sheets). */
@@ -34,7 +52,7 @@ export function visibleRagSubjects(app: App): RagSubjectSeed[] {
     }
   }
   if (ids.size === 0) return ragSubjects(app);
-  return ragSubjects(app).filter((s) => ids.has(s.subjectId));
+  return ragSubjects(app).filter((s) => ids.has(s.subjectId)).map((s) => sheetForProfile(app, s));
 }
 
 export function activeRagMarks(app: App): RagMark[] {
@@ -48,16 +66,16 @@ export const SCIENCE_SHEET_IDS = ['chemistry', 'biology', 'physics'] as const;
 export function sheetsForSubject(app: App, subjectId: string): RagSubjectSeed[] {
   const all = ragSubjects(app);
   if (subjectId === 'combined-science') {
-    return SCIENCE_SHEET_IDS.map((id) => all.find((s) => s.subjectId === id)).filter((s): s is RagSubjectSeed => Boolean(s));
+    return SCIENCE_SHEET_IDS.map((id) => all.find((s) => s.subjectId === id)).filter((s): s is RagSubjectSeed => Boolean(s)).map((s) => sheetForProfile(app, s));
   }
-  return all.filter((s) => s.subjectId === subjectId);
+  return all.filter((s) => s.subjectId === subjectId).map((s) => sheetForProfile(app, s));
 }
 
-function countPractice(subjectId: string, topicTitle: string): number {
+function countPractice(app: App, subjectId: string, topicTitle: string): number {
   const wanted = topicTitle.toLowerCase();
   let n = 0;
   for (const q of PAPER_QUESTIONS) {
-    if (q.subjectId === subjectId && questionInRagTopic(subjectId, wanted, q.topic)) n += 1;
+    if (q.subjectId === subjectId && questionAllowedForProfile(q, app.ws.profile) && questionInRagTopic(subjectId, wanted, q.topic)) n += 1;
   }
   return n;
 }
@@ -188,7 +206,7 @@ export function renderRag(app: App): string {
       for (const sub of topic.subtopics) tCounts[statusOf(marks, current.subjectId, sub.id)] += 1;
       tCounts.total = topic.subtopics.length;
       const open = state.openTopic === null ? topicIndex === 0 : state.openTopic === topic.id || state.filter !== 'all';
-      const practiceCount = countPractice(current.subjectId, topic.title);
+      const practiceCount = countPractice(app, current.subjectId, topic.title);
       return `<section class="rag-topic ${open ? 'is-open' : ''}">
         <button type="button" class="rag-topic-head" data-action="rag-topic" data-id="${esc(topic.id)}" aria-expanded="${open}">
           <span class="rag-topic-titlewrap">

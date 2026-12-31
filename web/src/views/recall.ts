@@ -1,5 +1,7 @@
 import type { App } from '../app';
-import { activeCards, activeDecks, deckStats, isBuiltInCard, isBuiltInDeck, subjectIds, subjectInfo, tierFor } from '../derive';
+import { activeCards, activeDecks, deckStats, isBuiltInCard, isBuiltInDeck, subjectIds, subjectInfo, subjectStats, tierFor } from '../derive';
+import { cardMatchesSubject, displayedCardSubject, isPlacementTag, SCIENCE_IDS, type ScienceId } from '../cardTopics';
+import { isChoiceCard } from '../choiceCards';
 import type { Card, Deck } from '../types';
 import { clozePreview, esc, fmtDateShort, icon, matchesSearch, plural, tint, truncate } from '../ui';
 import { sectionTabs } from './sectionTabs';
@@ -44,19 +46,50 @@ function deckCard(app: App, deck: Deck, builtIn: boolean): string {
   </article>`;
 }
 
+/** Virtual built-in deck card for Biology, Chemistry or Physics under Combined Science. */
+function scienceDeckCard(app: App, scienceId: ScienceId, now: number): string {
+  const subj = subjectInfo(app.catalog, scienceId);
+  const st = subjectStats(app.ws, scienceId, now);
+  const tier = tierFor(app.ws.profile, scienceId);
+  return `<article class="deck-card" style="--subj:${subj.color};--subj-tint:${tint(subj.color, 0.12)}">
+    <div class="deck-card-top"><span class="deck-icon">${icon(subj.icon)}</span></div>
+    <div class="deck-card-body">
+      <h3>${esc(subj.name)}</h3>
+      <p class="deck-subject">${esc(subj.name)}${tier ? ` · ${tier}` : ''} · Combined Science</p>
+    </div>
+    <div class="deck-progress">
+      <div class="deck-progress-top"><span>${st.total === 0 ? 'No cards yet' : `${st.mastered} of ${st.total} mature`}</span><strong>${st.masteryPct}%</strong></div>
+      <span class="progress"><span style="width:${st.masteryPct}%"></span></span>
+    </div>
+    <div class="deck-card-foot">
+      <span class="deck-due ${st.due > 0 ? 'has-due' : ''}">${st.due > 0 ? `${plural(st.due, 'card')} due` : st.total === 0 ? 'Empty deck' : 'All caught up'}</span>
+      <div class="deck-buttons">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="start-card-group" data-subject="${esc(scienceId)}" ${st.total === 0 ? 'disabled' : ''}>${icon('play')} Test all</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="start-subject" data-id="${esc(scienceId)}" ${st.total === 0 ? 'disabled' : ''}>${icon('play')} Review due</button>
+      </div>
+    </div>
+  </article>`;
+}
+
 function cardRow(app: App, card: Card, now: number): string {
   const deck = activeDecks(app.ws).find((d) => d.id === card.deck_id);
-  const subj = subjectInfo(app.catalog, card.subject_id);
+  const displayId = displayedCardSubject(card, app.ws.profile);
+  const subj = subjectInfo(app.catalog, displayId);
   const frontText = card.card_type === 'cloze' ? clozePreview(card.front) : card.front;
+  const choice = isChoiceCard(card);
   const backText = card.card_type === 'cloze' ? card.explanation || 'Cloze deletion' : card.back;
+  const typeLabel = card.card_type === 'cloze' ? 'Cloze' : choice ? 'Multiple choice' : 'Q&A';
+  const combinedCard = deck?.subject_id === 'combined-science' && SCIENCE_IDS.includes(displayId as ScienceId);
+  const deckLabel = deck && !combinedCard ? deck.title.replace(' · Starter deck', '') : subj.short_name;
+  const shownTags = card.tags.filter((t) => t !== 'starter' && !isPlacementTag(t) && !t.startsWith('subject-') && !SCIENCE_IDS.includes(t.toLowerCase() as ScienceId)).slice(0, 3);
   return `<div class="lib-row">
-    <span class="lib-type ${card.card_type === 'cloze' ? 'is-cloze' : ''}">${card.card_type === 'cloze' ? 'Cloze' : 'Q&A'}</span>
+    <span class="lib-type ${card.card_type === 'cloze' ? 'is-cloze' : choice ? 'is-choice' : ''}">${typeLabel}</span>
     <div class="lib-main">
       <button type="button" class="lib-front" data-action="edit-card" data-id="${esc(card.id)}">${esc(truncate(frontText, 150))}</button>
       <span class="lib-back">${esc(truncate(backText.replace(/\n/g, ' '), 130))}</span>
       <span class="lib-meta">
-        <span class="meta-dot" style="background:${subj.color}"></span>${esc(deck?.title.replace(' · Starter deck', '') || subj.short_name)}
-        ${card.tags.length ? `<span class="dot-sep">·</span>${esc(card.tags.filter((t) => t !== 'starter').slice(0, 3).join(', '))}` : ''}
+        <span class="meta-dot" style="background:${subj.color}"></span>${esc(deckLabel)}
+        ${shownTags.length ? `<span class="dot-sep">·</span>${esc(shownTags.join(', '))}` : ''}
       </span>
     </div>
     <div class="lib-side">
@@ -73,19 +106,23 @@ export function renderRecall(app: App): string {
   const { ws, catalog, analytics, ui } = app;
   const now = Date.now();
   const decks = activeDecks(ws);
-  const cards = activeCards(ws);
+  const profile = ws.profile!;
+  const profileSubjectIds = subjectIds(profile);
+  // Only show cards for the student's own subjects. Combined Science cards count under Biology, Chemistry and Physics.
+  const cards = activeCards(ws).filter((c) => profileSubjectIds.some((id) => cardMatchesSubject(c, id, profile)));
   const builtInDecks = decks.filter((d) => isBuiltInDeck(ws, d));
   const userDecks = decks.filter((d) => !isBuiltInDeck(ws, d));
+  const builtInDecksForUser = builtInDecks.filter((d) => profileSubjectIds.includes(d.subject_id || ''));
   const builtInCount = cards.filter(isBuiltInCard).length;
   const userCardCount = cards.length - builtInCount;
-  const profile = ws.profile!;
   const subjectFilter = ui.recallSubject;
-  const source = ui.recallSource;
+  const source: 'builtin' | 'mine' = ui.recallSource === 'mine' ? 'mine' : 'builtin';
+  const mine = source === 'mine';
   const query = ui.recallSearch.trim().toLowerCase();
   const deckTitles = new Map(decks.map((d) => [d.id, d.title.toLowerCase()]));
-  const filtered = cards
-    .filter((c) => (subjectFilter === 'all' || c.subject_id === subjectFilter))
-    .filter((c) => (source === 'builtin' ? isBuiltInCard(c) : source === 'mine' ? !isBuiltInCard(c) : true))
+  const inSubject = cards.filter((c) => subjectFilter === 'all' || cardMatchesSubject(c, subjectFilter, profile));
+  const inSource = inSubject.filter((c) => (mine ? !isBuiltInCard(c) : isBuiltInCard(c)));
+  const filtered = inSource
     .filter((c) => {
       if (!query) return true;
       const haystack = `${c.front} ${c.back} ${c.explanation} ${c.tags.join(' ')} ${deckTitles.get(c.deck_id) || ''}`;
@@ -96,11 +133,43 @@ export function renderRecall(app: App): string {
   const subjects = subjectIds(profile).map((id) => subjectInfo(catalog, id));
   const smartQueueSize = Math.max(1, Math.min(profile.daily_goal, analytics.due_now || profile.daily_goal));
   const retention = analytics.retention_30d > 0 ? `${analytics.retention_30d}%` : '—';
-  const sourceTabs: { key: typeof source; label: string }[] = [
-    { key: 'all', label: `All cards · ${cards.length}` },
-    { key: 'builtin', label: `Keystone built-in · ${builtInCount}` },
-    { key: 'mine', label: `My cards · ${userCardCount}` },
+  const tabs: { key: 'builtin' | 'mine'; label: string; icon: string; count: number }[] = [
+    { key: 'builtin', label: 'Keystone built-in', icon: 'layers', count: builtInCount },
+    { key: 'mine', label: 'My cards', icon: 'square-pen', count: userCardCount },
   ];
+  const shownDecks = mine ? userDecks : builtInDecksForUser;
+  let builtInDeckCardsHtml = '';
+  if (mine) {
+    builtInDeckCardsHtml = shownDecks.map((d) => deckCard(app, d, false)).join('')
+      + `<button type="button" class="deck-add" data-action="new-deck">
+          <span class="deck-add-icon">${icon('plus')}</span>
+          <strong>New deck</strong>
+          <small>Group cards by topic, paper or teacher</small>
+        </button>`;
+  } else {
+    const out: string[] = [];
+    for (const id of profileSubjectIds) {
+      if (profile.science_route === 'combined' && SCIENCE_IDS.includes(id as ScienceId)) {
+        out.push(scienceDeckCard(app, id as ScienceId, now));
+        continue;
+      }
+      const deck = builtInDecks.find((d) => d.subject_id === id);
+      if (deck) out.push(deckCard(app, deck, true));
+    }
+    builtInDeckCardsHtml = out.join('');
+  }
+  const builtInDeckTotal = builtInDeckCardsHtml ? (builtInDeckCardsHtml.match(/<article class="deck-card"/g) || []).length : 0;
+  const narrowed = inSource.length > 0;
+  const emptyTitle = narrowed
+    ? 'No cards match those filters'
+    : mine
+      ? userCardCount > 0 ? 'No cards you made for this subject yet' : 'You have not made your own cards yet'
+      : builtInCount > 0 ? 'No built-in cards for this subject yet' : 'No built-in cards yet';
+  const emptyText = narrowed
+    ? 'Try a different search or subject.'
+    : mine
+      ? 'Add a card by hand, import a deck, or generate cards from a knowledge organiser, note or AI Tutor chat.'
+      : 'Built-in cards are added for every subject in your profile. Check your subjects in Settings.';
 
   return `<div class="view recall-view">
     <header class="view-head">
@@ -137,40 +206,29 @@ export function renderRecall(app: App): string {
       </div>
     </div>
 
-    <section class="section">
+    <div class="seg-tabs recall-tabs" role="tablist" aria-label="Choose built-in or your own flashcards">
+      ${tabs.map((t) => `<button type="button" class="seg-tab ${source === t.key ? 'is-active' : ''}" role="tab" aria-selected="${source === t.key}" data-action="recall-source" data-source="${t.key}">${icon(t.icon)} ${esc(t.label)} <b>${t.count}</b></button>`).join('')}
+    </div>
+
+    <section class="section recall-decks">
       <div class="section-head">
         <div>
-          <h2 class="section-title">Keystone built-in decks</h2>
-          <p class="section-sub">${plural(builtInDecks.length, 'deck')} · ${plural(builtInCount, 'ready-made card')} covering your whole curriculum</p>
+          <h2 class="section-title">${mine ? 'Your decks' : 'Keystone built-in decks'}</h2>
+          <p class="section-sub">${mine
+            ? `${plural(userDecks.length, 'deck')} · ${plural(userCardCount, 'card')} you made`
+            : `${plural(builtInDeckTotal, 'deck')} · ${plural(builtInCount, 'ready-made card')} covering your subjects`}</p>
         </div>
       </div>
-      ${builtInDecks.length === 0
+      ${!mine && builtInDeckTotal === 0
         ? `<div class="empty-state compact">${icon('book-open')}<h3>No built-in decks yet</h3><p>Built-in cards are added for every subject in your profile. Check your subjects in Settings.</p></div>`
-        : `<div class="deck-grid">${builtInDecks.map((d) => deckCard(app, d, true)).join('')}</div>`}
+        : `<div class="deck-grid">${builtInDeckCardsHtml}</div>`}
     </section>
 
-    <section class="section">
+    <section class="section recall-library">
       <div class="section-head">
         <div>
-          <h2 class="section-title">Your decks</h2>
-          <p class="section-sub">${plural(userDecks.length, 'deck')} · ${plural(userCardCount, 'card')} you made</p>
-        </div>
-      </div>
-      <div class="deck-grid">
-        ${userDecks.map((d) => deckCard(app, d, false)).join('')}
-        <button type="button" class="deck-add" data-action="new-deck">
-          <span class="deck-add-icon">${icon('plus')}</span>
-          <strong>New deck</strong>
-          <small>Group cards by topic, paper or teacher</small>
-        </button>
-      </div>
-    </section>
-
-    <section class="section">
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">Card library</h2>
-          <p class="section-sub">${filtered.length === cards.length ? plural(cards.length, 'card') : `${filtered.length} of ${cards.length} cards`} · click a card to edit</p>
+          <h2 class="section-title">${mine ? 'Your cards' : 'Built-in cards'}</h2>
+          <p class="section-sub">${filtered.length === inSource.length ? plural(filtered.length, 'card') : `${filtered.length} of ${inSource.length} cards`} · click a card to edit</p>
         </div>
       </div>
       <div class="library-panel">
@@ -186,11 +244,8 @@ export function renderRecall(app: App): string {
           <button type="button" class="btn btn-ghost btn-sm" data-action="export-tsv">${icon('file-down')} Export TSV</button>
           <button type="button" class="btn btn-ghost btn-sm" data-action="export-csv">${icon('file-down')} Export CSV</button>
         </div>
-        <div class="chip-row recall-source-filter" role="group" aria-label="Choose built-in or your own cards">
-          ${sourceTabs.map((t) => `<button type="button" class="chip ${source === t.key ? 'is-active' : ''}" data-action="recall-source" data-source="${t.key}" aria-pressed="${source === t.key}">${esc(t.label)}</button>`).join('')}
-        </div>
         ${filtered.length === 0
-          ? `<div class="empty-state compact">${icon('layers')}<h3>${cards.length === 0 ? 'No cards yet' : source === 'mine' && !query && subjectFilter === 'all' ? 'You have not made your own cards yet' : 'No cards match those filters'}</h3><p>${cards.length === 0 ? 'Add a card by hand or let the AI Tutor generate a starter set.' : source === 'mine' && !query && subjectFilter === 'all' ? 'Built-in Keystone cards are above. Add your own card from a class note or a mistake.' : 'Try a different search, source or subject.'}</p><button type="button" class="btn btn-primary btn-sm" data-action="new-card">${icon('plus')} New card</button></div>`
+          ? `<div class="empty-state compact">${icon('layers')}<h3>${esc(emptyTitle)}</h3><p>${esc(emptyText)}</p>${mine ? `<button type="button" class="btn btn-primary btn-sm" data-action="new-card">${icon('plus')} New card</button>` : ''}</div>`
           : `<div class="lib-list">${shown.map((c) => cardRow(app, c, now)).join('')}</div>
              ${filtered.length > shown.length ? `<div class="library-more"><button type="button" class="btn btn-ghost btn-sm" data-action="recall-load-more">Show ${Math.min(30, filtered.length - shown.length)} more cards ${icon('chevron-down')}</button><span>Showing ${shown.length} of ${filtered.length}</span></div>` : ''}`}
       </div>

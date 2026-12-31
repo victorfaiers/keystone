@@ -28,13 +28,9 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -z "${NDK_HOME:-}" ] && [ -z "${ANDROID_NDK_H
 fi
 command -v java >/dev/null 2>&1 || { echo "Java 17 or newer is required for the Android build." >&2; exit 1; }
 
-# The default Keystone server for the app is compiled in from web/src/serverConfig.ts
-# (change it in that one place) unless KEYSTONE_MOBILE_SERVER_URL is already set.
-if [ -z "${KEYSTONE_MOBILE_SERVER_URL:-}" ] && [ -f "$ROOT/web/src/serverConfig.ts" ]; then
-  KEYSTONE_MOBILE_SERVER_URL="$(sed -n "s/^export const DEFAULT_SERVER_URL = '\\([^']*\\)';.*/\\1/p" "$ROOT/web/src/serverConfig.ts" | head -n 1)"
-fi
-export KEYSTONE_MOBILE_SERVER_URL="${KEYSTONE_MOBILE_SERVER_URL:-}"
-echo "== App server compiled into the Android app: ${KEYSTONE_MOBILE_SERVER_URL:-not set (enter it in Account)} =="
+# The app always uses the fixed Keystone server compiled into the web client
+# (https://keystone.ddnsfree.com, set in web/src/serverConfig.ts).
+echo "== App server: https://keystone.ddnsfree.com (fixed) =="
 
 if [ "${KEYSTONE_SKIP_VERSION_BUMP:-0}" != "1" ]; then
   echo "== Bumping the version (+0.01) =="
@@ -62,7 +58,7 @@ if [ ! -d src-tauri/gen/android ]; then
   npx tauri android init --ci
 fi
 
-# Cleartext HTTP + LAN permission + APK install permission + FileProvider + update plugin
+# HTTPS-only (no cleartext) + APK install permission + FileProvider + update plugin
 # + safe-area MainActivity + launch theme/splash colours.
 echo "== Applying Android patches =="
 node "$ROOT/scripts/patch-android.mjs" "$ROOT/apps/keystone-app/src-tauri/gen/android"
@@ -131,4 +127,4 @@ echo
 echo "APK files are in apps/keystone-app/src-tauri/gen/android/app/build/outputs/apk/"
 echo "Note: on Android the app works offline out of the box with every page and study file bundled."
 echo "To sync your timetable, calendar, revision plan and practice data, open Account in the"
-echo "app, enter your Keystone server address and sign in. AI features need that server too."
+echo "app and sign in with your email and password. The app uses https://keystone.ddnsfree.com."

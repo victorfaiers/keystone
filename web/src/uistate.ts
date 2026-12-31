@@ -1,26 +1,49 @@
 import type {
-  AccountState, AdminAccount, AdminAiConfig, AdminBackup, AdminOverview, Card, CardType, ChatMsg, FeedbackItem,
-  GeneratedCard, NoteLinks, OnboardingInput, P2PStatus, Priority, Profile, Route, ScienceRoute, ServerUpdateStatus,
-  TaskKind, TaskListKind, Tier, VaultPlan,
+  AccountState, AdminAccount, AdminAiConfig, AdminBackup, AdminEmailState, AdminOverview, AdminReport, Card, CardType, ChatMsg, EmailPrefs, FeedbackItem,
+  GeneratedCard, NoteLinks, OnboardingInput, Priority, Profile, Route, ScienceRoute, ServerUpdateStatus, TrustedDeviceInfo,
+  TaskKind, TaskListKind, Tier, VaultPlan, WhatsNewRelease,
 } from './types';
 import type { MistakeReason, PaperAttempt } from './examStore';
 import type { ImportDraft } from './paperImport';
+import type { CalendarFileChoice } from './calendarFiles';
 
 export type { PaperAttempt } from './examStore';
 
+/** Steps of the setup wizard: Basics, Core, Options, Timetable and Review. Editing stops at step 3. */
+export type OnboardingStep = 1 | 2 | 3 | 4 | 5;
+
 export interface OnboardingDraft extends OnboardingInput {
-  step: 1 | 2 | 3;
+  step: OnboardingStep;
   search: string;
   category: string;
   editing: boolean;
   error: string;
   saving: boolean;
+  /** Optional school timetable (.ics) chosen in step 4. */
+  timetableName: string;
+  timetableText: string;
+  timetableError: string;
+  timetableInfo: string;
+}
+
+/** Editor panel for one block in the weekly plan (busy time or study block). */
+export interface WeeklyBlockDraft {
+  /** Existing block id, or null while adding a new one. */
+  id: string | null;
+  day: number;
+  start: string;
+  end: string;
+  kind: 'busy' | 'study';
+  title: string;
+  subjectId: string;
 }
 
 export interface StudyState {
   queue: Card[];
   index: number;
   revealed: boolean;
+  /** Option picked on a multiple-choice card (null before the student picks). */
+  choicePick: number | null;
   logIds: { logId: string; cardId: string }[];
   modeLabel: string;
   deckId?: string;
@@ -43,25 +66,19 @@ export interface NoteDraft {
 }
 
 export interface SyncDraft {
-  serverUrl: string;
   code: string;
   autoSync: boolean;
-  p2pServerUrl: string;
-  p2pCode: string;
   /** First connection on this device: replace the local starter copy, or merge both workspaces. */
   joinMode: 'replace' | 'merge';
-}
-
-export interface P2PUi {
-  status: P2PStatus;
-  message: string;
-  peers: number;
-  active: boolean;
 }
 
 export interface AiCardsDraft {
   subjectId: string;
   deckId: string;
+  /** RAG placement chosen for the generated cards (empty = Other cards). */
+  paperId: string;
+  topicId: string;
+  subtopicId: string;
   topic: string;
   notes: string;
   count: number;
@@ -124,6 +141,8 @@ export interface CardDraft {
   back: string;
   explanation: string;
   tags: string;
+  /** RAG placement select value (paperId||topicId||subtopicId). Undefined while editing keeps the current placement. */
+  placement?: string;
   /** Optional context line shown in the card modal (for example a subtopic). */
   context?: string;
 }
@@ -268,6 +287,31 @@ export interface VideosUi {
   statusError: string;
   setupBusy: boolean;
   customUrl: string;
+  /** Videos saved on this device for offline playback. */
+  library: SavedVideo[];
+  /** True once the saved-video library has been read from the device. */
+  libraryLoaded: boolean;
+  /** Id of the saved video open in the in-app player (empty = none). */
+  playingId: string;
+  /** Whether the open player shows captions. */
+  captionsOn: boolean;
+  /** Short status line for library actions (play, delete). */
+  libraryMessage: string;
+  /** True while the device has no room or IndexedDB is unavailable. */
+  libraryError: string;
+}
+
+/** A downloaded video kept in IndexedDB on this device, so it plays offline in the app. */
+export interface SavedVideo {
+  id: string;
+  title: string;
+  filename: string;
+  size: number;
+  mime: string;
+  savedAt: number;
+  durationSec?: number;
+  hasCaptions: boolean;
+  sourceUrl: string;
 }
 
 /** Grade 9 model answers library. */
@@ -276,15 +320,7 @@ export interface AnswersUi {
   openId: string | null;
 }
 
-export type SyncTab = 'account' | 'code' | 'offline' | 'p2p';
-
-/** Sync with a code and no account (unowned workspace). */
-export interface GuestSyncUi {
-  code: string;
-  active: boolean;
-  message: string;
-  error: string;
-}
+export type SyncTab = 'sync' | 'offline';
 
 /** Settings -> Account -> Delete account confirmation. */
 export interface DeleteAccountUi {
@@ -302,7 +338,7 @@ export interface FeedbackDraft {
   sent: boolean;
 }
 
-export type AdminTab = 'overview' | 'accounts' | 'backups' | 'ai' | 'feedback' | 'server';
+export type AdminTab = 'overview' | 'accounts' | 'backups' | 'ai' | 'email' | 'feedback' | 'reports' | 'server';
 
 /** Admin panel state (only used by owner and admin accounts). */
 export interface AdminUi {
@@ -318,10 +354,15 @@ export interface AdminUi {
   editingAccountId: string | null;
   backups: AdminBackup[];
   feedback: FeedbackItem[];
+  reports: AdminReport[];
   aiDraft: { provider: string; base_url: string; api_key: string; model: string };
   ai: AdminAiConfig | null;
   aiSavedToFile: boolean;
   repo: ServerUpdateStatus | null;
+  /** Email service settings, log and newest release (Email tab). */
+  email: AdminEmailState | null;
+  emailDraft: { provider: string; api_key: string; from_email: string; from_name: string; public_url: string } | null;
+  emailBusy: boolean;
 }
 
 export interface VaultResult {
@@ -354,8 +395,50 @@ export interface ServerAdminUi {
   ok: boolean | null;
 }
 
+export interface FriendsUi {
+  loading: boolean;
+  busy: boolean;
+  error: string;
+  message: string;
+  query: string;
+  online: boolean;
+  loaded: boolean;
+  /** Account open in the report form, or null when the form is closed. */
+  report: { id: string; name: string; username: string } | null;
+}
+
+export type SocialTab = 'friends' | 'messages' | 'status' | 'streaks';
+
+/** Social page: tab, open chat and status form. */
+export interface SocialUi {
+  tab: SocialTab;
+  /** Account id of the friend open in the chat, or empty. */
+  chatWith: string;
+  chatDraft: string;
+  chatError: string;
+  loadingChat: boolean;
+  sending: boolean;
+  statusDraft: string;
+  statusBusy: boolean;
+  statusError: string;
+  /** Last time the open chat was refreshed (ms). */
+  chatCheckedAt: number;
+}
+
+/** AI study coach page: reads real results and suggests what to review next. */
+export interface CoachUi {
+  loading: boolean;
+  error: string;
+  text: string;
+  at: number | null;
+  /** True when the last plan came from the student's own AI key. */
+  ownKey: boolean;
+}
+
 export type ModalKind =
   | 'settings'
+  | 'streak'
+  | 'notifications'
   | 'sync'
   | 'vault'
   | 'card'
@@ -365,8 +448,14 @@ export type ModalKind =
   | 'task'
   | 'task-list'
   | 'subject'
+  | 'revision-plan'
   | 'revision-block'
   | 'calendar-event'
+  | 'cal-tips'
+  | 'timetable-import'
+  | 'timetable-guide'
+  | 'calendar-pick'
+  | 'weekly-plan'
   | 'palette'
   | 'menu'
   | 'paper-import'
@@ -374,25 +463,39 @@ export type ModalKind =
   | 'app-update'
   | 'confirm-reset'
   | 'admin'
-  | 'feedback';
+  | 'feedback'
+  | 'security-info'
+  | 'whats-new';
 
 export interface UIState {
   route: Route;
-  /** First-screen sign in: shown until the account signs in or the user continues without an account. */
+  /** First-screen log in / create account: shown until the account signs in or the user tries without an account. */
   authGate: boolean;
   onboarding: OnboardingDraft | null;
   modal: ModalKind | null;
-  settingsTab: 'profile' | 'ai' | 'timetable' | 'data' | 'about';
+  settingsTab: 'profile' | 'notifications' | 'emails' | 'security' | 'ai' | 'timetable' | 'data' | 'about';
   syncTab: SyncTab;
   subjectModalId: string | null;
   syncDraft: SyncDraft;
-  p2p: P2PUi;
+  /** Social page: friends, messages, status and friend streaks. */
+  social: SocialUi;
   cloudStatus: 'offline' | 'syncing' | 'synced' | 'error';
+  /** True when the last sync could not reach the server (normal offline use; retries by itself). */
+  cloudUnreachable: boolean;
   cloudMessage: string;
-  /** Sign in / create account form inside Account and on the first-screen sign in. */
-  authMode: 'login' | 'register';
+  /** Sign in / create account form on the first-screen log in. */
+  authMode: 'login' | 'register' | 'forgot' | 'reset' | 'verify';
   authError: string;
-  aiTest: { loading: boolean; ok: boolean | null; message: string };
+  /** Extra sign-in state: two-factor code step and password reset link. */
+  authFlow: { challenge: string; emailHint: string; message: string; error: string; busy: boolean; resetToken: string; resetChecked: boolean };
+  /** Settings -> Emails: optional email types for the signed-in account. */
+  emailPrefs: { loaded: boolean; loading: boolean; ready: boolean; error: string; message: string; email: string; prefs: EmailPrefs };
+  /** Settings -> Security: two-factor switch, trusted devices, password change. */
+  security: { loaded: boolean; loading: boolean; two_factor: boolean; devices: TrustedDeviceInfo[]; email: string; ready: boolean; error: string; message: string; busy: boolean };
+  /** More -> What's new: cleaned GitHub release notes. */
+  whatsNew: { loading: boolean; error: string; releases: WhatsNewRelease[] } | null;
+  aiTest: { loading: boolean; ok: boolean | null; message: string } | null;
+  aiServerTest: { loading: boolean; ok: boolean | null; message: string } | null;
   aiCards: AiCardsDraft | null;
   cardDraft: CardDraft | null;
   deckDraft: DeckDraft | null;
@@ -405,8 +508,8 @@ export interface UIState {
   subjectCategory: string;
   recallSearch: string;
   recallSubject: string;
-  /** Show all cards, Keystone's built-in cards, or the cards the student made. */
-  recallSource: 'all' | 'builtin' | 'mine';
+  /** Flashcard library tab: Keystone's built-in cards, or the cards the student made. */
+  recallSource: 'builtin' | 'mine';
   recallLimit: number;
   notes: {
     selectedId: string | null;
@@ -423,13 +526,15 @@ export interface UIState {
   studyHub: { picker: 'tasks' | 'subjects'; quickTitle: string; quickSubject: string; quickSubtopic: string };
   subjectPage: {
     id: string | null;
-    tab: 'rag' | 'organisers' | 'flashcards' | 'papers' | 'notes';
+    tab: 'rag' | 'organisers' | 'flashcards' | 'papers' | 'notes' | 'coursework';
     openTopicId: string | null;
     focusTopicId: string | null;
     focusSubtopicId: string | null;
   };
   tasks: { filter: 'today' | 'upcoming' | 'open' | 'done'; subject: string; list: string };
   tutor: { subjectId: string; messages: ChatMsg[]; loading: boolean; error: string; input: string; useKnowledge: boolean };
+  /** AI study coach: plan text, timestamp and loading state. */
+  coach: CoachUi;
   paletteQuery: string;
   study: StudyState | null;
   focus: FocusState;
@@ -468,7 +573,13 @@ export interface UIState {
   /** Event open in the Calendar event modal. */
   calEventDraft: CalEventDraft | null;
   /** Status line shown on the Calendar view after an import or error. */
-  timetableNotice: { message: string; ok: boolean | null };
+  timetableNotice: { message: string; ok: boolean | null } | null;
+  /** Calendars found inside an exported .zip file, waiting for the student to pick one. */
+  calendarPick: { choices: CalendarFileChoice[]; source: 'onboarding' | 'calendar' } | null;
+  /** Block open in the weekly plan editor panel (null = closed). */
+  weeklyEdit: WeeklyBlockDraft | null;
+  /** Interactive guided tour step (null = tour closed). */
+  tour: { step: number } | null;
   account: AccountState | null;
   vaultResult: VaultResult | null;
   toasts: Toast[];
@@ -480,12 +591,12 @@ export interface UIState {
   serverAdmin: ServerAdminUi;
   /** Admin panel (owner and admin accounts). */
   admin: AdminUi;
-  /** Sync with a code and no account. */
-  guestSync: GuestSyncUi;
-  /** Delete-account confirmation inside the Account tab. */
+  /** Delete-account confirmation inside the sync panel. */
   deleteAccount: DeleteAccountUi;
   /** Feedback form. */
   feedback: FeedbackDraft;
+  /** Social page: friend requests, blocks and loading state. */
+  friends: FriendsUi;
   importErrorSettings: string;
   noteLinks: NoteLinks | null;
   handoffMessage: string;
@@ -508,5 +619,9 @@ export function profileToDraft(profile: Profile | null, editing: boolean): Onboa
     editing,
     error: '',
     saving: false,
+    timetableName: '',
+    timetableText: '',
+    timetableError: '',
+    timetableInfo: '',
   };
 }

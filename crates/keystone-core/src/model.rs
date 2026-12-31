@@ -141,6 +141,9 @@ pub struct Profile {
     /// English Literature set texts the student is studying.
     #[serde(default)]
     pub set_texts: Vec<String>,
+    /// True for a blank desk ("Try it without an account"): no starter tasks, cards or notes.
+    #[serde(default)]
+    pub blank: bool,
     pub created_at: u64,
     pub rev: Rev,
     #[serde(default)]
@@ -175,6 +178,9 @@ pub struct OnboardingInput {
     pub exam_boards: BTreeMap<String, String>,
     #[serde(default)]
     pub set_texts: Vec<String>,
+    /// Skip the starter tasks, decks, cards and notes so the home page starts blank.
+    #[serde(default)]
+    pub blank: bool,
 }
 
 impl Profile {
@@ -899,12 +905,14 @@ impl Workspace {
             daily_goal: Some(daily_goal),
             exam_boards,
             set_texts,
+            blank: input.blank,
         })
     }
 
     /// Create or edit the study profile. New subjects get starter decks, cards and unit-map notes.
     pub fn complete_onboarding(&mut self, input: &OnboardingInput, now_ms: u64) -> Result<Profile, String> {
         let clean = self.clean_onboarding(input)?;
+        let blank = clean.blank;
         let rev = self.tick(now_ms);
         let created_at = self.profile.as_ref().map(|p| p.created_at).unwrap_or(now_ms);
         let previous = self.profile.clone();
@@ -931,12 +939,15 @@ impl Workspace {
             daily_goal: clean.daily_goal.unwrap_or(20),
             exam_boards,
             set_texts,
+            blank,
             created_at,
             rev,
             deleted: false,
         };
         self.profile = Some(profile.clone());
-        self.ensure_subject_material(now_ms);
+        if !blank {
+            self.ensure_subject_material(now_ms);
+        }
         Ok(profile)
     }
 
@@ -967,6 +978,10 @@ impl Workspace {
 
     /// Top up starter decks with any built-in cards and material added in newer versions.
     pub fn refresh_study_material(&mut self, now_ms: u64) {
+        // A blank desk stays blank: starter tasks, cards and notes only come from onboarding.
+        if self.profile.as_ref().map(|p| p.blank).unwrap_or(false) {
+            return;
+        }
         self.ensure_subject_material(now_ms);
     }
 
@@ -1016,35 +1031,105 @@ impl Workspace {
                 Some(s) => s,
                 None => continue,
             };
-            let has_deck = self.decks.iter().any(|d| !d.deleted && d.subject_id.as_deref() == Some(subject_id.as_str()));
+            let pack = starter::starter_cards(&subject.id);
+            let pack_fronts: HashSet<String> = pack.iter().map(|s| s.front.trim().to_lowercase()).collect();
             // "fresh" is true for a new deck; false when topping up an existing starter deck.
             let mut target_deck: Option<(String, bool)> = None;
-            if !has_deck {
-                let deck_id = self.next_id("deck", now_ms);
-                let rev = self.tick(now_ms);
-                self.decks.push(Deck {
-                    id: deck_id.clone(),
-                    title: format!("{} · Starter deck", subject.short_name),
-                    subject_id: Some(subject.id.clone()),
-                    description: "Built-in starter cards. Edit, suspend or add your own.".into(),
-                    color: Some(subject.color.clone()),
-                    created_at: now_ms,
-                    updated_at: now_ms,
-                    rev,
-                    deleted: false,
-                });
-                target_deck = Some((deck_id, true));
-            } else if let Some(deck) = self
-                .decks
-                .iter()
-                .filter(|d| !d.deleted && d.subject_id.as_deref() == Some(subject_id.as_str()))
-                .min_by_key(|d| d.created_at)
-            {
-                // Add newly shipped starter cards to an existing starter deck. Decks without any
-                // starter cards (for example a deck the student made) are left alone.
-                let has_starter = self.cards.iter().any(|c| c.deck_id == deck.id && c.tags.iter().any(|t| t == "starter"));
-                if has_starter {
-                    target_deck = Some((deck.id.clone(), false));
+            if pack.is_empty() {
+                // Subjects without a built-in pack (for example Spanish, Graphics and the
+                // coursework art/media subjects) keep only the cards the student wrote.
+                // Remove old built-in starter cards, and drop a starter deck left empty.
+                let stale_cards: Vec<String> = self
+                    .cards
+                    .iter()
+                    .filter(|c| {
+                        !c.deleted
+                            && c.subject_id.as_deref() == Some(subject_id.as_str())
+                            && c.tags.iter().any(|t| t == "starter")
+                    })
+                    .map(|c| c.id.clone())
+                    .collect();
+                for card_id in stale_cards {
+                    let rev = self.tick(now_ms);
+                    if let Some(card) = self.cards.iter_mut().find(|c| c.id == card_id) {
+                        card.deleted = true;
+                        card.updated_at = now_ms;
+                        card.rev = rev;
+                    }
+                }
+                let empty_starter_decks: Vec<String> = self
+                    .decks
+                    .iter()
+                    .filter(|d| {
+                        !d.deleted
+                            && d.subject_id.as_deref() == Some(subject_id.as_str())
+                            && d.title.ends_with(" · Starter deck")
+                            && !self.cards.iter().any(|c| c.deck_id == d.id && !c.deleted)
+                    })
+                    .map(|d| d.id.clone())
+                    .collect();
+                for deck_id in empty_starter_decks {
+                    let rev = self.tick(now_ms);
+                    if let Some(deck) = self.decks.iter_mut().find(|d| d.id == deck_id) {
+                        deck.deleted = true;
+                        deck.updated_at = now_ms;
+                        deck.rev = rev;
+                    }
+                }
+            } else {
+                let has_deck = self.decks.iter().any(|d| !d.deleted && d.subject_id.as_deref() == Some(subject_id.as_str()));
+                if !has_deck {
+                    let deck_id = self.next_id("deck", now_ms);
+                    let rev = self.tick(now_ms);
+                    self.decks.push(Deck {
+                        id: deck_id.clone(),
+                        title: format!("{} · Starter deck", subject.short_name),
+                        subject_id: Some(subject.id.clone()),
+                        description: "Built-in starter cards. Edit, suspend or add your own.".into(),
+                        color: Some(subject.color.clone()),
+                        created_at: now_ms,
+                        updated_at: now_ms,
+                        rev,
+                        deleted: false,
+                    });
+                    target_deck = Some((deck_id, true));
+                } else if let Some(deck) = self
+                    .decks
+                    .iter()
+                    .filter(|d| !d.deleted && d.subject_id.as_deref() == Some(subject_id.as_str()))
+                    .min_by_key(|d| d.created_at)
+                {
+                    // Add newly shipped starter cards to an existing starter deck. Decks without any
+                    // starter cards (for example a deck the student made) are left alone.
+                    let has_starter = self.cards.iter().any(|c| c.deck_id == deck.id && c.tags.iter().any(|t| t == "starter"));
+                    if has_starter {
+                        target_deck = Some((deck.id.clone(), false));
+                    }
+                }
+                if let Some((deck_id, fresh)) = target_deck.clone() {
+                    if !fresh {
+                        // Replace old built-in cards that are no longer in the curated pack
+                        // (for example generic skill cards). Student-made cards are untouched.
+                        let stale_cards: Vec<String> = self
+                            .cards
+                            .iter()
+                            .filter(|c| {
+                                c.deck_id == deck_id
+                                    && !c.deleted
+                                    && c.tags.iter().any(|t| t == "starter")
+                                    && !pack_fronts.contains(&c.front.trim().to_lowercase())
+                            })
+                            .map(|c| c.id.clone())
+                            .collect();
+                        for card_id in stale_cards {
+                            let rev = self.tick(now_ms);
+                            if let Some(card) = self.cards.iter_mut().find(|c| c.id == card_id) {
+                                card.deleted = true;
+                                card.updated_at = now_ms;
+                                card.rev = rev;
+                            }
+                        }
+                    }
                 }
             }
             if let Some((deck_id, fresh)) = target_deck {
@@ -1935,6 +2020,7 @@ mod tests {
             daily_goal: Some(20),
             exam_boards: BTreeMap::new(),
             set_texts: Vec::new(),
+            blank: false,
         }
     }
 
@@ -1957,6 +2043,22 @@ mod tests {
         ws.complete_onboarding(&demo_input(), 2_000_000).unwrap();
         assert_eq!(ws.cards.len(), cards_before);
         assert_eq!(ws.decks.len(), 7);
+    }
+
+    #[test]
+    fn blank_onboarding_leaves_an_empty_desk() {
+        let mut ws = Workspace::new("test-device", 1_000_000);
+        let input = OnboardingInput { blank: true, ..demo_input() };
+        let profile = ws.complete_onboarding(&input, 1_000_000).unwrap();
+        assert!(profile.blank);
+        assert!(!profile.subject_ids().is_empty());
+        assert!(ws.tasks.is_empty() && ws.notes.is_empty() && ws.decks.is_empty() && ws.cards.is_empty());
+        // Later starter top-ups keep a blank desk empty until the student adds work.
+        ws.refresh_study_material(2_000_000);
+        assert!(ws.tasks.is_empty() && ws.notes.is_empty() && ws.decks.is_empty() && ws.cards.is_empty());
+        // Normal onboarding on the same desk seeds starter material as usual.
+        ws.complete_onboarding(&demo_input(), 3_000_000).unwrap();
+        assert!(!ws.tasks.is_empty());
     }
 
     #[test]

@@ -182,6 +182,10 @@ pub fn catalog() -> Vec<Subject> {
           "Edexcel 1AS0", gcse, false, false,
           &["Earth, Moon and Sun", "The Solar System", "Stars and galaxies", "Observing the sky",
             "Cosmology and redshift", "Naked-eye and telescopic observation", "Data and calculations"]),
+        s("further-maths", "Further Mathematics", "Further Maths", "Computing, Business & Maths", "trending-up", "#6B4FA3",
+          "AQA 8365 · Level 2 Certificate", gcse, false, false,
+          &["Number and algebra", "Functions and graphs", "Calculus", "Matrices and transformations",
+            "Geometry and trigonometry", "Probability and statistics", "Proof and reasoning"]),
 
         // --------------------- Creative & Performing Arts ---------------------
         s("art-fine-art", "Art & Design: Fine Art", "Fine Art", "Creative & Performing Arts", "palette", "#D9777F",
@@ -312,6 +316,7 @@ mod tests {
         assert!(cat.iter().any(|s| s.id == "cambridge-national-it"));
         assert!(cat.iter().filter(|s| !s.is_core).count() >= 40);
         assert!(is_option_subject("cambridge-national-imedia"));
+        assert!(is_option_subject("further-maths"));
         assert!(!is_option_subject("mathematics"));
     }
 }

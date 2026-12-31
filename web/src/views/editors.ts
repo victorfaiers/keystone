@@ -1,10 +1,34 @@
 import type { App } from '../app';
 import { activeDecks, activeNotes, subjectIds, subjectInfo, tierFor } from '../derive';
+import { decodePlacement, displayedCardSubject, encodePlacement } from '../cardTopics';
+import type { RagSubjectSeed } from '../data/schema';
 import { isAiConfigured } from '../core';
 import { BRAIN_DUMP_LIST, HOMEWORK_LIST, TASK_LIST_COLORS, isBuiltInTaskList, listIconName, loadTaskLists } from '../taskSystem';
-import { esc, icon, plural, tint } from '../ui';
+import { esc, icon, plural, tint, truncate } from '../ui';
 import { modalHeader } from './sync';
 import { subtopicSelectHtml } from '../taskLinks';
+import { sheetsForSubject } from './rag';
+
+/** Options for the Paper / Topic / Subtopic placement picker used by cards and AI generation. */
+function placementOptions(sheets: RagSubjectSeed[], selected: string, emptyLabel: string): string {
+  const group = (sheet: RagSubjectSeed, paper: RagSubjectSeed['papers'][number]): string => {
+    const multi = sheets.length > 1;
+    const label = multi ? `${sheet.label} · ${paper.title}` : paper.title;
+    const paperVal = encodePlacement(paper.id, '', '');
+    const opts = [`<option value="${esc(paperVal)}" ${selected === paperVal ? 'selected' : ''}>Paper: ${esc(paper.title)}</option>`];
+    for (const topic of paper.topics) {
+      const topicVal = encodePlacement(paper.id, topic.id, '');
+      opts.push(`<option value="${esc(topicVal)}" ${selected === topicVal ? 'selected' : ''}>Topic: ${esc(topic.title)}</option>`);
+      for (const sub of topic.subtopics) {
+        const subVal = encodePlacement(paper.id, topic.id, sub.id);
+        opts.push(`<option value="${esc(subVal)}" ${selected === subVal ? 'selected' : ''}>Subtopic: ${esc(truncate(sub.title, 78))}</option>`);
+      }
+    }
+    return `<optgroup label="${esc(label)}">${opts.join('')}</optgroup>`;
+  };
+  const groups = sheets.flatMap((sheet) => sheet.papers.map((paper) => group(sheet, paper))).join('');
+  return `<option value="" ${selected ? '' : 'selected'}>${esc(emptyLabel)}</option>${groups}`;
+}
 
 function backdrop(label: string, inner: string, size = ''): string {
   return `<div class="modal-backdrop" data-action="modal-backdrop">
@@ -24,7 +48,17 @@ export function renderCardModal(app: App): string {
       <div class="modal-body"><div class="empty-state compact">${icon('layers')}<h3>Create a deck first</h3><p>Cards live inside decks. Make one and come back to add this card.</p><button type="button" class="btn btn-primary" data-action="new-deck">${icon('plus')} New deck</button></div></div>`);
   }
   const selectedDeck = decks.find((x) => x.id === d.deck_id) || decks[0];
-  const subj = subjectInfo(app.catalog, selectedDeck?.subject_id);
+  const editingCard = d.id ? app.ws.cards.find((c) => c.id === d.id && !c.deleted) : null;
+  const deckSubjectId = selectedDeck?.subject_id || '';
+  const placementPaperId = typeof d.placement === 'string' ? decodePlacement(d.placement).paperId : '';
+  const placementScience = deckSubjectId === 'combined-science' && app.ws.profile?.science_route === 'combined'
+    ? sheetsForSubject(app, 'combined-science').find((sheet) => sheet.papers.some((paper) => paper.id === placementPaperId))?.subjectId || ''
+    : '';
+  const displaySubjectId = editingCard
+    ? displayedCardSubject(editingCard, app.ws.profile)
+    : (placementScience || deckSubjectId);
+  const subj = subjectInfo(app.catalog, displaySubjectId);
+  const sheetSubjectId = displaySubjectId === 'combined-science' ? deckSubjectId : displaySubjectId;
   const isCloze = d.card_type === 'cloze';
   const body = `<div class="modal-body">
       ${d.context ? `<p class="card-context">${icon('target')} <span>${esc(d.context)}</span></p>` : ''}
@@ -66,6 +100,13 @@ export function renderCardModal(app: App): string {
         <div class="field">
           <label class="field-label" for="card-tags">Tags <span class="field-hint">comma separated</span></label>
           <input class="input" id="card-tags" name="tags" type="text" placeholder="e.g. paper-1, cells, tricky" value="${esc(d.tags)}" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label class="field-label" for="card-placement">Place in subject <span class="field-hint">paper, topic or subtopic</span></label>
+          <select class="select" id="card-placement" name="placement">
+            ${placementOptions(sheetsForSubject(app, sheetSubjectId), typeof d.placement === 'string' ? d.placement : '', editing ? 'Keep current placement' : 'Other cards (no paper or topic)')}
+          </select>
+          <p class="field-help">Cards show under this paper, topic or subtopic in the subject's Flashcards tab and in its Test buttons.</p>
         </div>
         <p class="form-error" id="card-form-error" role="alert" hidden></p>
         <div class="modal-actions">
@@ -123,40 +164,67 @@ export function renderDeckModal(app: App): string {
 export function renderAiCardsModal(app: App): string {
   const d = app.ui.aiCards;
   if (!d) return '';
-  const configured = isAiConfigured(app.serverInfo);
+  const configured = isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin));
   const profile = app.ws.profile!;
   const decks = activeDecks(app.ws);
   const subjects = subjectIds(profile).map((id) => subjectInfo(app.catalog, id));
+  const aiPlacement = encodePlacement(d.paperId, d.topicId, d.subtopicId);
+  const placementLabel = (() => {
+    if (!d.subtopicId && !d.topicId && !d.paperId) return 'Other cards';
+    for (const sheet of sheetsForSubject(app, d.subjectId)) {
+      for (const paper of sheet.papers) {
+        if (paper.id !== d.paperId) continue;
+        for (const topic of paper.topics) {
+          if (topic.id !== d.topicId) continue;
+          const sub = topic.subtopics.find((x) => x.id === d.subtopicId);
+          return sub ? `${paper.title} › ${topic.title} › ${sub.title}` : d.subtopicId ? paper.title : `${paper.title} › ${topic.title}`;
+        }
+        return paper.title;
+      }
+    }
+    return 'Other cards';
+  })();
   const header = modalHeader('Recall · AI', 'Generate <em>flashcards.</em>');
   if (!configured) {
     return backdrop('Generate flashcards', `${header}
       <div class="modal-body"><div class="empty-state compact">
         <span class="empty-art">${icon('sparkles')}</span>
-        <h3>AI is not ready yet</h3>
-        <p>Card generation uses AI. Try again later, or write cards by hand in a deck.</p>
+        <h3>Add your own AI API key</h3>
+        <p>Card generation uses your own AI key, stored only on this device. Add it in Settings → AI, or write cards by hand in a deck.</p>
         <div class="empty-actions">
           <button type="button" class="btn btn-primary" data-action="open-ai-settings">${icon('settings')} Open AI settings</button>
           <button type="button" class="btn btn-ghost" data-action="close-modal">Not now</button>
         </div>
       </div></div>`);
   }
-  const deck = decks.find((x) => x.id === d.deckId) || decks[0];
+  const deck = decks.find((x) => x.id === d.deckId) || null;
+  const newDeckTitle = `${subjectInfo(app.catalog, d.subjectId).name} · Cards`;
+  const targetDeckTitle = deck?.title || newDeckTitle;
   const body = `<div class="modal-body">
     <p class="modal-lede">Give a topic, paste your notes, or both. The tutor writes exam-style basic and cloze cards for your subject and tier. You review every card before it is added.</p>
     <form class="modal-form" data-form="ai-cards-generate">
       <div class="form-grid-2">
         <div class="field">
           <label class="field-label" for="ai-subject">Subject</label>
-          <select class="select" id="ai-subject" name="subject_id">
+          <select class="select" id="ai-subject" name="subject_id" data-change="ai-cards-subject">
             ${subjects.map((s) => `<option value="${esc(s.id)}" ${d.subjectId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
           </select>
         </div>
         <div class="field">
           <label class="field-label" for="ai-deck">Add to deck</label>
           <select class="select" id="ai-deck" name="deck_id">
+            ${deck ? '' : `<option value="" selected>New deck · ${esc(newDeckTitle)}</option>`}
             ${decks.map((x) => `<option value="${esc(x.id)}" ${d.deckId === x.id ? 'selected' : ''}>${esc(x.title)}</option>`).join('')}
           </select>
+          ${deck ? '' : `<p class="field-help">Keystone creates this deck when you add the cards.</p>`}
         </div>
+      </div>
+      <div class="field">
+        <label class="field-label" for="ai-placement">Place cards under <span class="field-hint">optional · paper, topic or subtopic</span></label>
+        <select class="select" id="ai-placement" name="placement">
+          ${placementOptions(sheetsForSubject(app, d.subjectId), aiPlacement, 'Other cards (no paper or topic yet)')}
+        </select>
+        <p class="field-help">The new cards appear in this group in Flashcards, so you can revise or test the topic straight away.</p>
       </div>
       <div class="field">
         <label class="field-label" for="ai-topic">Topic or focus</label>
@@ -190,7 +258,7 @@ export function renderAiCardsModal(app: App): string {
     ${d.loading ? `<div class="ai-generating"><div class="ai-generating-orb">${icon('sparkles')}</div><strong>Drafting cards from your ${d.topic ? 'topic' : 'notes'}…</strong><span>The AI is choosing the key facts and writing clear prompts. Usually 5–20 seconds.</span></div>` : ''}
     ${d.cards.length > 0 && !d.loading ? `<div class="ai-preview">
       <div class="ai-preview-head">
-        <div><h3>${plural(d.cards.length, 'card')} ready to review</h3><p>Remove anything you do not want, or regenerate with a different topic. Cards are added to <strong>${esc(deck?.title || 'the chosen deck')}</strong>.</p></div>
+        <div><h3>${plural(d.cards.length, 'card')} ready to review</h3><p>Remove anything you do not want, or regenerate with a different topic. Cards are added to <strong>${esc(targetDeckTitle)}</strong>${d.paperId || d.topicId || d.subtopicId ? ` and placed under <strong>${esc(truncate(placementLabel, 90))}</strong>` : ' under Other cards'}.</p></div>
       </div>
       <div class="ai-preview-list">
         ${d.cards.map((c, i) => `<article class="ai-card ${c.card_type === 'cloze' ? 'is-cloze' : ''}">
@@ -200,7 +268,7 @@ export function renderAiCardsModal(app: App): string {
           ${c.explanation ? `<div class="ai-card-explanation">${icon('lightbulb')} ${esc(c.explanation)}</div>` : ''}
         </article>`).join('')}
       </div>
-      <button type="button" class="btn btn-primary btn-lg btn-block" data-action="ai-cards-add" ${!deck ? 'disabled' : ''}>${icon('layers')} Add ${plural(d.cards.length, 'card')} to ${esc(deck ? deck.title.slice(0, 34) : 'deck')}</button>
+      <button type="button" class="btn btn-primary btn-lg btn-block" data-action="ai-cards-add" ${!d.subjectId ? 'disabled' : ''}>${icon('layers')} Add ${plural(d.cards.length, 'card')} to ${esc(targetDeckTitle.slice(0, 34))}</button>
     </div>` : ''}
     <div class="modal-actions">
       <button type="button" class="btn btn-ghost" data-action="close-modal">Close</button>

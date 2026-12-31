@@ -593,7 +593,8 @@ export const ACCENTS: { key: AccentName; label: string; swatch: string }[] = [
 
 export function loadPrefs(): LocalPrefs {
   const raw = readStore<Partial<LocalPrefs>>(STORAGE.prefs, {});
-  const theme = raw.theme === 'dark' || raw.theme === 'contrast' ? raw.theme : 'light';
+  // Dark is the default look. A saved light or contrast choice is kept.
+  const theme = raw.theme === 'light' || raw.theme === 'contrast' ? raw.theme : 'dark';
   const accent: AccentName = ACCENTS.some((a) => a.key === raw.accent) ? (raw.accent as AccentName) : 'pine';
   const fontSize: FontSizeName = raw.fontSize === 'sm' || raw.fontSize === 'lg' ? raw.fontSize : 'md';
   const density: DensityName = raw.density === 'compact' ? 'compact' : 'comfortable';
@@ -616,7 +617,7 @@ export function applyTheme(prefs: LocalPrefs = loadPrefs()): void {
   html.dataset.motion = prefs.reduceMotion ? 'reduce' : 'full';
   html.dataset.font = prefs.font || 'default';
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', prefs.theme === 'light' ? '#f3f5f7' : prefs.theme === 'dark' ? '#0e1622' : '#000000');
+  if (meta) meta.setAttribute('content', prefs.theme === 'light' ? '#f3f5f7' : prefs.theme === 'dark' ? '#0f141a' : '#000000');
 }
 
 export function loadNotices(): Record<string, boolean> {

@@ -1,4 +1,5 @@
 import type { Analytics, Card, Deck, Note, Profile, Subject, Task, Workspace } from './types';
+import { cardsForSubject } from './cardTopics';
 import { taskViewsFor, type TaskView } from './taskSystem';
 import { examCountdown, todayKey } from './ui';
 
@@ -81,8 +82,8 @@ export function subjectIds(profile: Profile | null): string[] {
   const ids = ['english-language'];
   if (profile.english_lit) ids.push('english-literature');
   ids.push('mathematics');
-  if (profile.science_route === 'triple') ids.push('biology', 'chemistry', 'physics');
-  else ids.push('combined-science');
+  // Combined Science is shown as three separate sciences. The route only changes the curriculum.
+  ids.push('biology', 'chemistry', 'physics');
   for (const option of profile.options) if (!ids.includes(option)) ids.push(option);
   return ids;
 }
@@ -99,13 +100,15 @@ export interface SubjectStats {
 }
 
 export function subjectStats(ws: Workspace, subjectId: string, now = Date.now()): SubjectStats {
-  const cards = activeCards(ws).filter((c) => c.subject_id === subjectId);
+  const cards = cardsForSubject(ws, subjectId);
   const due = cards.filter((c) => !c.suspended && c.due_at <= now).length;
   const mastered = cards.filter((c) => c.state === 'review' && c.stability >= 21).length;
   const learning = cards.filter((c) => c.state === 'learning' || c.state === 'relearning').length;
   const fresh = cards.filter((c) => c.state === 'new').length;
   const suspended = cards.filter((c) => c.suspended).length;
-  const deck = activeDecks(ws).find((d) => d.subject_id === subjectId);
+  const isScience = ['biology', 'chemistry', 'physics'].includes(subjectId);
+  const deck = activeDecks(ws).find((d) => d.subject_id === subjectId)
+    || (isScience && ws.profile?.science_route === 'combined' ? activeDecks(ws).find((d) => d.subject_id === 'combined-science') : undefined);
   const masteryPct = cards.length === 0 ? 0 : Math.round((mastered / cards.length) * 100);
   return { total: cards.length, due, mastered, learning, fresh, suspended, masteryPct, deckId: deck?.id ?? null };
 }

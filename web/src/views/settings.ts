@@ -8,6 +8,10 @@ import { ACCENTS, loadPrefs } from '../examStore';
 import { isMobileShell, isTauri, isTouchUI } from '../vault';
 import { modalHeader } from './sync';
 import { feedbackButton } from './feedback';
+import { deviceSummary, installSteps, pwaInfo } from '../pwa';
+import { aiOwnKeyPanel, aiPlanPanel, notificationsPanel, profileIdentityPanel, profileSocialPanel } from './profileSettings';
+import { emailsPanel, securityPanel } from './account';
+import '../styles/ux-timetable.css';
 
 /** One-line summary of the admin update check for the server admin card. */
 function serverAdminSummary(app: App): { text: string; tone: 'ok' | 'info' | 'error' } {
@@ -47,17 +51,9 @@ function profilePanel(app: App): string {
           <span>${icon('feather')} English Lit ${p.english_lit ? 'included' : 'not taken'}</span>
         </div>
       </div>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="edit-subjects">${icon('sliders-horizontal')} Edit profile</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="edit-profile">${icon('pencil')} Edit profile</button>
     </div>
-    <form class="settings-block profile-name-form" data-form="profile-name">
-      <div class="settings-block-head"><h3>Your name</h3><span>Shown on your dashboard and profile</span></div>
-      <div class="daily-goal-row">
-        <input class="input" type="text" name="name" maxlength="60" value="${esc(p.name)}" autocomplete="given-name" aria-label="Your name" required />
-        <button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save name</button>
-      </div>
-      <p class="form-error" id="profile-name-error" role="alert" hidden></p>
-      <p class="field-help">${icon('info')} <span>Change your year group, exam date, subjects or tiers with <strong>Edit profile</strong>.</span></p>
-    </form>
+    ${profileIdentityPanel(app)}
     <div class="settings-block">
       <div class="settings-block-head"><h3>Appearance</h3><span>Synced with your account</span></div>
       <div class="theme-picker" role="group" aria-label="Theme">
@@ -97,6 +93,10 @@ function profilePanel(app: App): string {
     </div>
     <div class="settings-block">
       <div class="settings-block-head"><h3>Your subjects</h3><span>${plural(ids.length, 'subject')}</span></div>
+      <div class="profile-subject-edit">
+        <p class="field-help">${icon('info')} <span>Add or remove option subjects and change Maths and Science tiers in the setup wizard.</span></p>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="edit-subjects">${icon('sliders-horizontal')} Edit subjects &amp; tiers</button>
+      </div>
       <div class="profile-subjects">
         ${ids.map((id) => {
           const s = subjectInfo(app.catalog, id);
@@ -141,9 +141,10 @@ function profilePanel(app: App): string {
         <button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save course preferences</button>
       </div>
     </form>
+    ${profileSocialPanel(app)}
     <div class="settings-shortcuts">
       <button type="button" class="btn btn-secondary" data-action="open-help" data-topic="start">${icon('circle-help')} Open help</button>
-      <button type="button" class="btn btn-secondary" data-action="open-sync">${icon('user-round')} Open account</button>
+      <button type="button" class="btn btn-secondary" data-action="open-sync">${icon('user-round')} Sync &amp; account</button>
       <button type="button" class="btn btn-secondary" data-action="open-vault">${icon('folder-sync')} Open Obsidian vault</button>
       ${feedbackButton('Send feedback', 'btn btn-secondary')}
       ${app.ui.account?.is_admin ? `<button type="button" class="btn btn-primary" data-action="open-admin">${icon('shield-check')} Admin panel</button>` : ''}
@@ -155,14 +156,14 @@ function timetablePanel(app: App): string {
   const cal = loadCalendar();
   const enabled = Boolean(cal && cal.enabled);
   const mapped = cal ? cal.events.filter((e) => e.k).length : 0;
-  const notice = app.ui.timetableNotice;
+  const notice = app.ui.timetableNotice || { message: '', ok: null };
   const profile = app.ws.profile!;
   const expanded = subjectIds(profile).flatMap((id) => (id === 'combined-science' ? ['biology', 'chemistry', 'physics'] : [id]));
   const revCfg = normalizeRevisionConfig(loadRevisionStore().config, defaultRevisionSubjects(subjectIds(profile)));
   return `<div class="settings-section">
     <div class="settings-intro">
       <h3>${icon('calendar-days')} School timetable</h3>
-      <p>Every school timetable is different, so Keystone does not include one. Turn the school timetable on by importing your own school calendar as an <code>.ics</code> file. Your lessons then appear on the Calendar next to your revision blocks.</p>
+      <p>Every school timetable is different, so Keystone does not include one. Turn the school timetable on by importing your own school calendar as an <code>.ics</code> file, or the <code>.zip</code> file from Google Calendar. Your lessons then appear on the Calendar next to your revision blocks.</p>
     </div>
     ${notice.message ? `<div class="ai-test-result ${notice.ok === true ? 'is-ok' : notice.ok === false ? 'is-error' : ''}">${icon(notice.ok === true ? 'circle-check' : notice.ok === false ? 'circle-alert' : 'info')} <span>${esc(notice.message)}</span></div>` : ''}
     <div class="settings-block tt-settings-card ${cal ? (enabled ? 'is-on' : '') : ''}">
@@ -182,52 +183,30 @@ function timetablePanel(app: App): string {
         </div>
       </div>
       <div class="tt-settings-actions">
-        <input type="file" id="settings-timetable-input" accept=".ics,.ical,text/calendar" hidden />
-        <button type="button" class="btn ${cal ? 'btn-secondary' : 'btn-primary'}" data-action="tt-pick-calendar">${icon('upload')} ${cal ? 'Replace calendar (.ics)' : 'Import school calendar (.ics)'}</button>
+        <button type="button" class="btn ${cal ? 'btn-secondary' : 'btn-primary'}" data-action="open-timetable-import">${icon('upload')} ${cal ? 'Replace calendar (.ics or .zip)' : 'Import school calendar (.ics or .zip)'}</button>
         ${cal ? `<button type="button" class="btn btn-secondary" data-action="tt-remove-calendar">${icon('trash-2')} Remove calendar</button>` : ''}
         <button type="button" class="btn btn-ghost" data-action="go" data-route="timetable">${icon('calendar-days')} Open Calendar</button>
       </div>
     </div>
-    <div class="settings-note">${icon('info')} <span><strong>Where to get the file:</strong> in Google Calendar open Settings → Import &amp; export → Export, or in Outlook use File → Save calendar. Pick your school calendar's <code>.ics</code> file. Timed events become lessons; all-day events are ignored. Lesson names such as “Maths” or “Chemistry” link to your Keystone subjects.</span></div>
     <div class="settings-block cal-export-settings" id="google-calendar-export">
       <div class="settings-block-head"><h3>${icon('download')} Google Calendar · export</h3><span>${cal ? 'Optional' : 'Import a calendar first'}</span></div>
-      <p class="field-help">Use this timetable in your home Google account. Download only the school timetable as a clean <code>.ics</code> file. Google Calendar accepts it as it is: open <strong>Settings → Import &amp; export → Import</strong>, choose the file and pick your home calendar.</p>
+      <p class="field-help">${icon('download')} <span>Use this timetable in your home Google account. Download only the school timetable as a clean <code>.ics</code> file. Google Calendar accepts it as it is: open <strong>Settings → Import &amp; export → Import</strong>, choose the file and pick your home calendar.</span></p>
       ${cal
         ? `<div class="tt-settings-actions cal-export-actions">
             <button type="button" class="btn btn-primary" data-action="tt-export-ics">${icon('download')} Export timetable (.ics)</button>
             <button type="button" class="btn btn-secondary" data-action="tt-open-google-import">${icon('external-link')} Open Google Calendar import</button>
           </div>`
-        : `<p class="field-help">${icon('info')} Import your school calendar above first. Then you can export a clean copy for your home Google account here.</p>`}
+        : `<p class="field-help">${icon('info')} <span>Import your school calendar above first. Then you can export a clean copy for your home Google account here.</span></p>`}
     </div>
     <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('timer')} Revision load and session lengths</h3><span>For each subject</span></div>
-      <p class="field-help">Choose how much revision each subject gets. <strong>Paused</strong> stops Smart Mix quizzes and drops the subject from the timetable — flashcards still open by hand. Session length sets how long one block lasts for that subject (10–90 minutes).</p>
-      <form class="revision-load-form" data-form="revision-load">
-        ${expanded.map((id) => {
-          const s = subjectInfo(app.catalog, id);
-          const load = revisionLoad(revCfg, id);
-          const mins = revisionMinutes(revCfg, id);
-          return `<div class="revision-load-row">
-            <span class="revision-load-name">${icon(s.icon)} ${esc(s.short_name || s.name)}</span>
-            <label class="field"><span class="field-label">Revision load</span>
-              <select class="select" name="load-${esc(id)}" aria-label="${esc(s.name)} revision load">
-                ${REVISION_LOAD_OPTIONS.map((o) => `<option value="${o.value}" ${load === o.value ? 'selected' : ''}>${o.label}</option>`).join('')}
-              </select>
-            </label>
-            <label class="field"><span class="field-label">Session length</span>
-              <select class="select" name="minutes-${esc(id)}" aria-label="${esc(s.name)} session length">
-                ${SESSION_MINUTE_OPTIONS.map((m) => `<option value="${m}" ${mins === m ? 'selected' : ''}>${m} min</option>`).join('')}
-              </select>
-            </label>
-          </div>`;
-        }).join('')}
-        <div class="form-actions"><button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save revision load</button></div>
-      </form>
+      <div class="settings-block-head"><h3>${icon('calendar-clock')} Weekly plan</h3><span>Repeats every week</span></div>
+      <p class="field-help">${icon('info')} <span>Plan your normal week on a Monday-to-Sunday grid: school times, clubs and other away time, and study blocks you can drag to another day or time. Away time starts as <strong>08:00–17:00, Monday to Friday</strong>. Useful if you do not have a school calendar file.</span></p>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="open-weekly-plan">${icon('calendar-clock')} Edit weekly plan</button>
     </div>
     <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('calendar-days')} Revision plan</h3><span>On the Calendar</span></div>
-      <p class="field-help">Choose subjects and blocks per day on the Calendar. School blocks start after lessons; free-day blocks start at 10:00. Paused subjects get no blocks.</p>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="timetable">${icon('arrow-right')} Open Calendar</button>
+      <div class="settings-block-head"><h3>${icon('calendar-days')} Revision timetable</h3><span>On the Calendar</span></div>
+      <p class="field-help">${icon('info')} <span>Choose how much each subject matters — <strong>Light</strong>, <strong>Normal</strong>, <strong>High</strong> or <strong>Paused</strong>. Keystone then works out how many revision blocks fill each day and which subjects get the most. Paused subjects stop appearing in Smart Mix and the timetable; flashcards still open by hand.</span></p>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="timetable">${icon('calendar-days')} Edit revision timetable</button>
     </div>
   </div>`;
 }
@@ -236,29 +215,35 @@ function aiPanel(app: App): string {
   const accountIsAdmin = Boolean(app.ui.account?.is_admin);
   const server = app.serverInfo;
   const ready = Boolean(server?.ai_configured);
-  const test = app.ui.aiTest;
   const online = isOnline();
   const provider = server?.ai_provider || 'AI';
   const model = server?.ai_model || '';
+  if (!accountIsAdmin) {
+    // Normal accounts only ever see their own API key form. No server AI plan, provider or version details.
+    return `<div class="settings-section">
+      <div class="settings-intro">
+        <h3>${icon('sparkles')} AI</h3>
+        <p>The tutor, hints, essay coach, flashcard generation and AI marking use your own AI API key. Add one below to switch them on.</p>
+      </div>
+      ${aiOwnKeyPanel(app)}
+      <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> prompts include only what you type plus a short profile summary (year group, tiers and subjects). Your key is never sent to Keystone and is not in backups.</span></div>
+    </div>`;
+  }
   return `<div class="settings-section">
     <div class="settings-intro">
       <h3>${icon('sparkles')} AI</h3>
-      <p>The tutor, flashcards, answer explanations, essay coach, hints and strict AI marking all use the AI provider set on your Keystone server. No keys are stored in your browser.</p>
+      <p>Admin view of the server AI and the AI key options. Normal accounts only see the own-key form.</p>
     </div>
+    ${aiPlanPanel(app)}
     <div class="ai-config-status ${ready ? 'is-on' : ''}">
       <span class="chat-status-dot ${ready ? 'is-online' : ''}"></span>
       <div>
-        <strong>${ready ? 'AI is ready to use' : online ? 'AI is not set up on the server yet' : 'Offline — AI works again when you reconnect'}</strong>
-        <span>${ready ? `Provided by ${esc(provider)}${model ? ` · model ${esc(model)}` : ''}. Everyone who uses this server gets it automatically.` : accountIsAdmin ? 'Set up AI in the Admin panel. All AI features then work for everyone.' : 'AI is not ready yet. Try again later. Without it, everything else still works.'}</span>
+        <strong>${ready ? 'Server AI is ready' : online ? 'Server AI is not set up yet' : 'Offline — AI works again when you reconnect'}</strong>
+        <span>${ready ? `Provided by ${esc(provider)}${model ? ` · model ${esc(model)}` : ''}. Admin accounts can use it when no own key is saved.` : 'Set up AI in the Admin panel.'}</span>
       </div>
     </div>
-    ${accountIsAdmin ? `${test.message ? `<div class="ai-test-result ${test.ok === true ? 'is-ok' : test.ok === false ? 'is-error' : ''}">${icon(test.ok === true ? 'circle-check' : test.ok === false ? 'circle-alert' : 'loader-circle')} <span>${esc(test.message)}</span></div>` : ''}
-    <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('plug')} Test AI connection</h3><span>${ready ? `${esc(provider)}${model ? ` · ${esc(model)}` : ''}` : 'Not ready'}</span></div>
-      <p class="field-help">Sends one short message through the server to check that the provider answers. Your tutor, card generator and explanations use the same connection.</p>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="ai-test" ${test.loading || !online ? 'disabled' : ''}>${icon(test.loading ? 'loader-circle' : 'plug')} ${test.loading ? 'Testing…' : 'Test AI connection'}</button>
-    </div>` : ''}
-    <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> prompts include only what you type plus a short profile summary (year group, tiers and subjects), and they go through your Keystone server to the AI provider set up on this server. Your notes, cards and keys are never used for training by Keystone.</span></div>
+    ${aiOwnKeyPanel(app)}
+    <div class="settings-note">${icon('shield-check')} <span><strong>Privacy:</strong> with your own key, prompts go from this device straight to your provider. Admin accounts without an own key use the server AI.</span></div>
   </div>`;
 }
 
@@ -266,6 +251,7 @@ function dataPanel(app: App): string {
   const server = app.serverInfo;
   const check = app.ui.updateCheck;
   const mobile = isMobileShell();
+  const appShell = isTauri();
   const upd = app.ui.appUpdate;
   const busy = check.loading || upd.checking;
   const online = isOnline();
@@ -273,7 +259,7 @@ function dataPanel(app: App): string {
   const shell = isTauri() ? 'This app' : 'This browser copy';
   const admin = app.ui.serverAdmin;
   const accountIsAdmin = Boolean(app.ui.account?.is_admin);
-  const updatesText = mobile
+  const updatesText = appShell
     ? upd.available
       ? `Version ${upd.latestVersion} is ready. Press Update app to install it. Your work stays on this device.`
       : `Keystone checks for a newer app when it starts and when you return to it. You have v${app.version}.`
@@ -283,8 +269,8 @@ function dataPanel(app: App): string {
   const adminEmail = app.ui.account?.user?.email || '';
   const adminSummary = serverAdminSummary(app);
   const adminLog = admin.status?.log_tail || '';
-  const updatesError = mobile ? upd.error || (check.ok === false ? check.message : '') : '';
-  const updatesOk = mobile ? (upd.available ? '' : upd.message && !upd.error ? upd.message : '') : '';
+  const updatesError = appShell ? upd.error || (check.ok === false ? check.message : '') : '';
+  const updatesOk = appShell ? (upd.available ? '' : upd.message && !upd.error ? upd.message : '') : '';
   return `<div class="settings-section">
     <div class="settings-intro">
       <h3>${icon('database')} Data &amp; updates</h3>
@@ -299,29 +285,28 @@ function dataPanel(app: App): string {
       ${accountIsAdmin ? `<div class="version-card"><span class="version-label">Keystone server</span><strong>${server ? `v${esc(server.version)}` : 'Not reachable'}</strong><small>${server ? `Healthy · ${server.ai_configured ? `AI ready (${esc(server.ai_provider || 'AI')})` : 'AI not set up'} · ${esc(server.sync)}` : online ? 'Served as static files, or the server is offline.' : 'Offline — syncing resumes when you reconnect.'}</small></div>` : ''}
       <div class="version-card"><span class="version-label">Your workspace</span><strong>${plural(app.ws.cards.filter((c) => !c.deleted).length, 'card')}</strong><small>${plural(app.ws.notes.filter((n) => !n.deleted).length, 'note')} · ${plural(app.ws.tasks.filter((t) => !t.deleted).length, 'task')}</small></div>
     </div>
-    ${accountIsAdmin || mobile ? `<div class="update-row">
+    ${accountIsAdmin || appShell ? `<div class="update-row">
       <div><strong>${icon('refresh-cw')} Updates</strong><span>${updatesText}</span></div>
       <div class="head-actions" style="width:auto">
-        ${mobile && upd.available ? `<button type="button" class="btn btn-primary btn-sm" data-action="app-update-install" ${upd.installing ? 'disabled' : ''}>${icon(upd.installing ? 'loader-circle' : 'download', upd.installing ? 'spin' : '')} ${upd.installing ? 'Downloading…' : 'Update app'}</button>` : ''}
+        ${appShell && upd.available ? `<button type="button" class="btn btn-primary btn-sm" data-action="app-update-install" ${upd.installing ? 'disabled' : ''}>${icon(upd.installing ? 'loader-circle' : 'download', upd.installing ? 'spin' : '')} ${upd.installing ? 'Downloading…' : 'Update app'}</button>` : ''}
         <button type="button" class="btn btn-secondary btn-sm" data-action="check-updates" ${busy ? 'disabled' : ''}>${icon(busy ? 'loader-circle' : 'refresh-cw', busy ? 'spin' : '')} ${busy ? 'Checking…' : 'Check now'}</button>
       </div>
     </div>` : ''}
-    ${mobile && updatesError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(updatesError)}</span></div>` : ''}
-    ${mobile && updatesOk ? `<div class="ai-test-result is-ok">${icon('circle-check')} <span>${esc(updatesOk)}</span></div>` : ''}
-    ${accountIsAdmin && check.message && !mobile ? `<div class="ai-test-result ${check.ok === true ? 'is-ok' : check.ok === false ? 'is-error' : ''}">${icon(check.ok === true ? 'circle-check' : check.ok === false ? 'circle-alert' : 'info')} <span>${esc(check.message)}</span></div>` : ''}
-    <div class="data-grid">
-      <div class="data-card">
-        <span class="data-icon">${icon('download')}</span>
-        <div><strong>Download my backup</strong><p>One file with your workspace and device data: profile, cards, notes, tasks, review history, calendar, revision plan, exam attempts, mistakes, mocks and custom papers.</p></div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="account-backup">${icon('download')} Export .json</button>
-      </div>
-      <div class="data-card">
-        <span class="data-icon">${icon('upload')}</span>
-        <div><strong>Restore a backup</strong><p>Replace this device's work with a backup file. If you are signed in with cloud sync on, your account copy is updated too.</p></div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="import-workspace">${icon('upload')} Choose .json</button>
+    ${appShell && updatesError ? `<div class="ai-test-result is-error">${icon('circle-alert')} <span>${esc(updatesError)}</span></div>` : ''}
+    ${appShell && updatesOk ? `<div class="ai-test-result is-ok">${icon('circle-check')} <span>${esc(updatesOk)}</span></div>` : ''}
+    ${accountIsAdmin && check.message && !appShell ? `<div class="ai-test-result ${check.ok === true ? 'is-ok' : check.ok === false ? 'is-error' : ''}">${icon(check.ok === true ? 'circle-check' : check.ok === false ? 'circle-alert' : 'info')} <span>${esc(check.message)}</span></div>` : ''}
+    <div class="settings-block student-backup-block">
+      <div class="settings-block-head"><h3>${icon('archive')} Student backup</h3><span>One file · study data + profile + settings</span></div>
+      <p class="field-help">Save everything in one file: subjects, cards, notes, tasks, review history, calendar, revision plan, practice mistakes, streaks, profile picture, bio, tags, badges, privacy switches, theme and notification settings. Restore it on a new phone, laptop or browser to pick up where you left off. Your AI API key is never written into a backup.</p>
+      <div class="head-actions backup-actions" style="width:auto">
+        <button type="button" class="btn btn-primary" data-action="account-backup">${icon('download')} Save backup file</button>
+        <button type="button" class="btn btn-secondary" data-action="import-workspace">${icon('upload')} Restore from file</button>
         <input type="file" id="import-workspace-input" accept=".json,application/json,.keystone" hidden />
-        ${app.ui.importErrorSettings ? `<p class="form-error">${icon('circle-alert')} ${esc(app.ui.importErrorSettings)}</p>` : ''}
       </div>
+      ${app.ui.importErrorSettings ? `<p class="form-error">${icon('circle-alert')} ${esc(app.ui.importErrorSettings)}</p>` : ''}
+      <p class="field-help">${icon('cloud')} <span>On a new device you can also press <strong>Restore a backup</strong> on the welcome screen. If you are signed in with cloud sync on, the restored copy also updates your account.${app.ui.account ? '' : ' Signed out? The file still restores on this device.'}</span></p>
+    </div>
+    <div class="data-grid">
       <div class="data-card">
         <span class="data-icon">${icon('file-down')}</span>
         <div><strong>Offline transfer</strong><p>Create or open a <code>.keystone</code> file to merge records offline by USB cable or Bluetooth.</p></div>
@@ -329,8 +314,8 @@ function dataPanel(app: App): string {
       </div>
       <div class="data-card">
         <span class="data-icon">${icon('cloud')}</span>
-        <div><strong>Account</strong><p>Sign in or create an account, or keep your work on this device.</p></div>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="open-sync">${icon('user-round')} Open account</button>
+        <div><strong>Sync &amp; account</strong><p>Log in, sync now to check for updates, use offline sync, or keep your work on this device.</p></div>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="open-sync">${icon('user-round')} Open sync</button>
       </div>
     </div>
     <div class="settings-block backup-block">
@@ -345,14 +330,22 @@ function dataPanel(app: App): string {
       <p class="field-help">Backups are stored on this device only and work offline. Restoring replaces this device's workspace and device data; synced copies on other devices are untouched.</p>
     </div>
     ${mobile ? `<div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('layout-grid')} Home screen widgets</h3><span>Tasks · Calendar · Timetable</span></div>
-      <p class="field-help">Add Keystone widgets to your home screen. Tap a widget to open that page. Widgets update when you open Keystone or change your work.</p>
+      <div class="settings-block-head"><h3>${icon('layout-grid')} Home screen widgets</h3><span>School day · Tasks · Calendar</span></div>
+      <p class="field-help">Add Keystone widgets to your home screen. The School day widget shows today's lessons, or “No lessons today” and then the next school days with lessons. The Tasks widget shows work due today or overdue, then later tasks by day. Scroll down a widget to see more days. Tap a widget to open that page. Widgets update when you open Keystone or change your work.</p>
       <div class="head-actions" style="width:auto;margin-top:10px">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="pin-widget" data-widget="timetable">${icon('clock')} Add School day widget</button>
         <button type="button" class="btn btn-secondary btn-sm" data-action="pin-widget" data-widget="tasks">${icon('list-checks')} Add Tasks widget</button>
         <button type="button" class="btn btn-secondary btn-sm" data-action="pin-widget" data-widget="calendar">${icon('calendar-days')} Add Calendar widget</button>
-        <button type="button" class="btn btn-secondary btn-sm" data-action="pin-widget" data-widget="timetable">${icon('clock')} Add Timetable widget</button>
       </div>
     </div>` : ''}
+    <div class="settings-block pwa-block">
+      <div class="settings-block-head"><h3>${icon('smartphone')} Install app &amp; offline use</h3><span>${esc(deviceSummary())}</span></div>
+      ${pwaInfo().mode === 'browser'
+        ? `<p class="field-help">Keystone runs as a web app (PWA). Install it on this device for a full-screen app icon, faster start and offline use. Your study data stays on the device and syncs when you reconnect.</p>
+          <ol class="pwa-steps">${installSteps().map((s) => `<li>${esc(s)}</li>`).join('')}</ol>
+          ${pwaInfo().ios ? '' : `<div class="head-actions" style="width:auto;margin-top:10px"><button type="button" class="btn btn-primary btn-sm" data-action="pwa-install">${icon('download')} ${pwaInfo().canInstall ? 'Install Keystone' : 'Install from browser menu'}</button></div>`}`
+        : `<p class="field-help">${pwaInfo().mode === 'installed' ? 'Keystone is installed on this device. It opens like an app and works offline. Study data and focus sessions stay on the device and sync with your account when you reconnect.' : 'You are using the packaged Keystone app. It already works offline, starts fast and holds every feature.'}</p>`}
+    </div>
     <div class="danger-zone">
       <div><strong>${icon('triangle-alert')} Reset this device</strong><span>Erase the workspace stored in this browser and start setup again. Export first!</span></div>
       <button type="button" class="btn btn-danger btn-sm" data-action="ask-reset">${icon('trash-2')} Reset…</button>
@@ -372,8 +365,8 @@ function aboutPanel(app: App): string {
     { icon: 'brain-circuit', title: 'FSRS-inspired recall', text: 'Stability, difficulty and retrievability drive every interval, with learning steps, undo and interleaved Smart Mix.' },
     { icon: 'graduation-cap', title: 'Every GCSE subject', text: 'Every core tier and 40+ option subjects, from Sciences and History to IT, Food Prep, Graphics, PE and Health & Social Care.' },
     { icon: 'notebook-tabs', title: 'Obsidian-ready notes', text: 'Markdown, frontmatter, wikilinks, backlinks, tags, outlines and two-way vault sync.' },
-    { icon: 'sparkles', title: 'AI tutor, ready for everyone', text: 'Tutor chat, answer explanations and flashcard generation through the AI provider set up on your Keystone server.' },
-    { icon: 'cloud', title: 'One account, every device', text: 'Sign in to sync automatically, opt out of server storage, keep a full backup, or move work offline by USB, Bluetooth or peer relay.' },
+    { icon: 'sparkles', title: 'AI tutor with your own key', text: 'Tutor chat, hints, answer explanations and flashcard generation with your own AI API key, stored only on this device.' },
+    { icon: 'cloud', title: 'One account, every device', text: 'Log in to sync automatically, opt out of server storage, keep a full backup, or move work offline by USB cable or Bluetooth with an offline sync file.' },
     { icon: 'list-checks', title: 'Tasks and focus', text: 'Subject-linked tasks, estimates, priorities, a daily plan and a built-in focus timer.' },
   ];
   const touchUI = isTouchUI();
@@ -405,6 +398,14 @@ function aboutPanel(app: App): string {
         ${shortcuts.map(([keys, desc]) => `<div class="shortcut-row"><span>${esc(desc)}</span><span class="shortcut-keys">${keys.split(' / ').map((k) => `<kbd>${esc(k)}</kbd>`).join('')}</span></div>`).join('')}
       </div>
     </div>`}
+    <div class="settings-block">
+      <div class="settings-block-head"><h3>${icon('shield-check')} Legal</h3><span>Terms and privacy</span></div>
+      <p class="field-help">Read the rules for using Keystone and how your data is handled. These pages open in a new tab.</p>
+      <div class="head-actions" style="width:auto;margin-top:10px">
+        <a class="btn btn-secondary btn-sm" href="/terms.html" target="_blank" rel="noopener">${icon('file-text')} Terms and Conditions ${icon('external-link')}</a>
+        <a class="btn btn-secondary btn-sm" href="/privacy.html" target="_blank" rel="noopener">${icon('shield-check')} Privacy Policy ${icon('external-link')}</a>
+      </div>
+    </div>
     <p class="modal-note">${icon('heart')} <span>Made for students revising for GCSEs. Exam boards are a guide — always check your school's options booklet and the exam board's website. AI answers can be wrong: verify them.</span></p>
   </div>`;
 }
@@ -413,6 +414,9 @@ export function renderSettingsModal(app: App): string {
   const tab = app.ui.settingsTab;
   const tabs: { id: typeof tab; label: string; icon: string }[] = [
     { id: 'profile', label: 'Profile & subjects', icon: 'user-round' },
+    { id: 'notifications', label: 'Notifications', icon: 'bell' },
+    { id: 'emails', label: 'Emails', icon: 'mail' },
+    { id: 'security', label: 'Security', icon: 'shield-check' },
     { id: 'timetable', label: 'Timetable', icon: 'calendar-days' },
     { id: 'ai', label: 'AI', icon: 'sparkles' },
     { id: 'data', label: 'Data & updates', icon: 'database' },
@@ -427,7 +431,7 @@ export function renderSettingsModal(app: App): string {
           <div class="settings-nav-foot">${icon('shield-check')}<span>Your data stays on your device unless you sign in and keep cloud sync on.</span></div>
         </nav>
         <div class="settings-content">
-          ${tab === 'profile' ? profilePanel(app) : tab === 'timetable' ? timetablePanel(app) : tab === 'ai' ? aiPanel(app) : tab === 'data' ? dataPanel(app) : aboutPanel(app)}
+          ${tab === 'profile' ? profilePanel(app) : tab === 'notifications' ? notificationsPanel(app) : tab === 'emails' ? emailsPanel(app) : tab === 'security' ? securityPanel(app) : tab === 'timetable' ? timetablePanel(app) : tab === 'ai' ? aiPanel(app) : tab === 'data' ? dataPanel(app) : aboutPanel(app)}
         </div>
       </div>
     </div>

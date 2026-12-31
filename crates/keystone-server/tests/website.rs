@@ -62,6 +62,85 @@ fn cookie_pair(reply: &Reply) -> String {
 }
 
 #[tokio::test]
+async fn security_headers_https_redirect_and_strict_cors() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(state_in(&dir));
+
+    // Local responses carry the security headers, without HSTS over plain localhost.
+    let health = call(&app, get("/api/health", None)).await;
+    assert_eq!(health.headers.get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(health.headers.get("x-frame-options").unwrap(), "SAMEORIGIN");
+    assert!(health.headers.get("strict-transport-security").is_none());
+
+    // The public host over plain HTTP is sent to HTTPS.
+    let plain = Request::builder()
+        .method("GET")
+        .uri("/app/")
+        .header("host", "keystone.ddnsfree.com")
+        .header("x-forwarded-proto", "http")
+        .body(Body::empty())
+        .unwrap();
+    let redirect = call(&app, plain).await;
+    assert_eq!(redirect.status, StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(redirect.headers.get(header::LOCATION).unwrap(), "https://keystone.ddnsfree.com/app/");
+
+    // HTTPS on the public host sets HSTS.
+    let secure = Request::builder()
+        .method("GET")
+        .uri("/api/health")
+        .header("host", "keystone.ddnsfree.com")
+        .header("x-forwarded-proto", "https")
+        .body(Body::empty())
+        .unwrap();
+    let ok = call(&app, secure).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    assert!(ok.headers.get("strict-transport-security").unwrap().to_str().unwrap().contains("max-age="));
+    assert_eq!(ok.headers.get("x-content-type-options").unwrap(), "nosniff");
+
+    // Any public host over plain HTTP is sent to HTTPS, even without a proxy header.
+    let direct = Request::builder()
+        .method("GET")
+        .uri("/api/health")
+        .header("host", "203.0.113.5:3000")
+        .body(Body::empty())
+        .unwrap();
+    let direct_reply = call(&app, direct).await;
+    assert_eq!(direct_reply.status, StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(direct_reply.headers.get(header::LOCATION).unwrap(), "https://203.0.113.5:3000/api/health");
+
+    // Other websites cannot call the API from a browser.
+    let other = Request::builder()
+        .method("GET")
+        .uri("/api/health")
+        .header("origin", "https://evil.example")
+        .body(Body::empty())
+        .unwrap();
+    let blocked = call(&app, other).await;
+    assert!(blocked.headers.get("access-control-allow-origin").is_none());
+}
+
+#[tokio::test]
+async fn repeated_failed_sign_ins_are_throttled_and_success_clears_them() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(state_in(&dir));
+    let ok = call(&app, post("/api/auth/register", json!({ "name": "Sam", "email": "sam@example.com", "password": "longenough1" }), None)).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    for _ in 0..8 {
+        let bad = call(&app, post("/api/auth/login", json!({ "email": "sam@example.com", "password": "wrongpassword" }), None)).await;
+        assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
+    }
+    let blocked = call(&app, post("/api/auth/login", json!({ "email": "sam@example.com", "password": "longenough1" }), None)).await;
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(blocked.body["error"], "too_many_attempts");
+
+    // A different account is not blocked by this email's failures.
+    let other = call(&app, post("/api/auth/register", json!({ "name": "Alex", "email": "alex@example.com", "password": "longenough2" }), None)).await;
+    assert_eq!(other.status, StatusCode::OK);
+    let other_login = call(&app, post("/api/auth/login", json!({ "email": "alex@example.com", "password": "longenough2" }), None)).await;
+    assert_eq!(other_login.status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn register_login_me_and_logout() {
     let dir = TempDir::new().unwrap();
     let app = build_router(state_in(&dir));

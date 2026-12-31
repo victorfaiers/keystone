@@ -585,3 +585,9 @@ svg { display: block; }
   .sheet-float.sheet-tutor { transform: rotate(-2deg); }
   .sheet-float.sheet-timer { transform: rotate(2deg); }
 }
+
+/* PWA install block on the web app card */
+.dl-install { display: flex; flex-direction: column; gap: 8px; }
+.dl-install .dl-btn { margin-top: 0; }
+.dl-install-title { margin: 0; font-size: 13.5px; color: var(--l-ink); }
+.dl-install ol { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 4px; font-size: 12.4px; line-height: 1.45; color: var(--l-ink-soft, var(--l-ink)); }

@@ -98,6 +98,31 @@ export interface RevisionStore {
   overrides: Record<string, RevisionOverride>;
 }
 
+/** Kind of block in the repeating weekly plan. */
+export type WeeklyKind = 'busy' | 'study';
+
+/** One block in the repeating weekly plan (Monday to Sunday). */
+export interface WeeklyBlock {
+  id: string;
+  /** 0 = Monday … 6 = Sunday. */
+  day: number;
+  /** Local start and end times HH:MM. */
+  start: string;
+  end: string;
+  /** Away time (school, club, work…) or a study block. */
+  kind: WeeklyKind;
+  /** Name shown on the block (School, Club…) or an optional study note. */
+  title: string;
+  /** Study blocks: a fixed subject id, or null to let Keystone pick. */
+  subjectId?: string | null;
+}
+
+/** Repeating weekly plan: away times and study blocks, the same every week. */
+export interface WeeklyPlan {
+  version: 1;
+  blocks: WeeklyBlock[];
+}
+
 export interface RevisionBlock {
   id: string;
   date: string;
@@ -120,6 +145,8 @@ export interface WeekDayPlan {
   /** 0 = Monday … 6 = Sunday. */
   weekday: number;
   events: SchoolEvent[];
+  /** Away time from the repeating weekly plan (school, clubs…). Not shown as lessons. */
+  away: WeeklyBlock[];
   blocks: RevisionBlock[];
   /** Custom events and booked task times added by the student. */
   userEvents: UserEvent[];
@@ -308,13 +335,14 @@ function normalizeCalendar(parsed: Partial<SchoolCalendar> | null | undefined): 
   if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.events)) return null;
   const events: SchoolEvent[] = parsed.events
     .filter((e): e is SchoolEvent => Boolean(e && typeof e.d === 'string' && typeof e.s === 'string' && typeof e.e === 'string' && typeof e.t === 'string'))
+    .filter((e) => !isJunkEventTitle(e.t))
     .map((e) => ({
       d: e.d.split('T')[0],
       s: e.s,
       e: e.e,
       t: e.t,
       r: typeof e.r === 'string' ? e.r : '',
-      k: typeof e.k === 'string' && e.k ? e.k : null,
+      k: isNonSubjectTitle(e.t) ? null : typeof e.k === 'string' && e.k ? e.k : null,
     }));
   return {
     version: 1,
@@ -486,7 +514,6 @@ const SUBJECT_ALIASES: Record<string, string> = {
   'computer science': 'computer-science',
   'computing': 'computer-science',
   're': 'religious-studies',
-  're (pre)': 'religious-studies',
   'rs': 'religious-studies',
   'religious studies': 'religious-studies',
   'art': 'art-fine-art',
@@ -512,17 +539,43 @@ const SUBJECT_ALIASES: Record<string, string> = {
   'design & technology': 'design-technology',
 };
 
-/** Titles that are never a subject lesson (registration, PSHE, core PE, clubs). */
-const NON_SUBJECT_TITLES = ['pm reg tutor', 'am reg tutor', 'reg tutor', 'registration', 'pshe social science', 'pshe', 'pe core', 'core pe', 'enrichment', 'choir', 'assembly', 'tutor time'];
+/** Titles that are never a GCSE subject lesson (registration, core RE, core PE, PSHE, clubs). */
+const NON_SUBJECT_TITLES = [
+  'pm reg tutor', 'am reg tutor', 'reg tutor', 'registration', 'pshe social science', 'pshe',
+  'pe core', 'core pe', 'enrichment', 'choir', 'assembly', 'tutor time',
+  // PRE is core RE, not the GCSE Religious Studies subject.
+  're (pre)', 're pre', 'pre', 'core re', 're core',
+];
 
 function normaliseTitle(title: string): string {
   return title.toLowerCase().replace(/\s+/g, ' ').replace(/[.,;:]+$/g, '').trim();
 }
 
+/** Core RE, registration and other lessons that are not a GCSE subject. */
+export function isNonSubjectTitle(title: string): boolean {
+  const key = normaliseTitle(title);
+  return Boolean(key) && NON_SUBJECT_TITLES.some((n) => key === n || key.startsWith(`${n} `));
+}
+
+const JUNK_CLASS_CODE = /^\d{1,2}\s*[A-Z]{1,4}(?:[\s/\-–—(]|$)/;
+const JUNK_YEAR_TAG = /\(\s*(?:19|20)?\d{2}\s*[/\-–—]\s*(?:(?:19|20)?\d{2})?\s*\)/;
+const JUNK_CODE_PAIR = /^[A-Z]{2,4}(?:\s*[/\-]\s*[A-Z]{2,4})+(?:\s*\(.*\))?$/;
+
+/** True for meaningless calendar rows that some school exports generate, such as "11ABY/JBL (26/27)". */
+export function isJunkEventTitle(title: string): boolean {
+  const t = title.replace(/\s+/g, ' ').trim();
+  if (!t) return true;
+  if (JUNK_CLASS_CODE.test(t)) return true;
+  if (JUNK_YEAR_TAG.test(t)) return true;
+  if (JUNK_CODE_PAIR.test(t)) return true;
+  return false;
+}
+
 export function matchSubjectId(title: string, catalog: { id: string; name: string; short_name: string }[]): string | null {
   const key = normaliseTitle(title);
   if (!key) return null;
-  if (NON_SUBJECT_TITLES.some((n) => key === n || key.startsWith(`${n} `))) return null;
+  if (isJunkEventTitle(title)) return null;
+  if (isNonSubjectTitle(title)) return null;
   const exists = (id: string) => catalog.some((s) => s.id === id);
   const alias = SUBJECT_ALIASES[key];
   if (alias && exists(alias)) return alias;
@@ -898,6 +951,7 @@ export function importIcsText(
       const e = sameDay ? hhmmFromLocal(occEnd) : '23:59';
       if (minutesOf(e) <= minutesOf(s)) continue;
       const title = ev.summary.slice(0, 80);
+      if (isJunkEventTitle(title)) continue;
       const key = `${d}|${s}|${e}|${title.toLowerCase()}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -937,6 +991,92 @@ function hhmmFromLocal(d: Date): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+// ----------------------------- weekly plan -----------------------------
+
+const WEEKLY_PLAN_DOC = 'weekly-plan';
+export const WEEKLY_PLAN_KEY = 'keystone.weekly-plan.v1';
+
+let weeklyCache: WeeklyPlan | null = null;
+let weeklyCacheVersion = -1;
+
+function normalizeWeeklyBlock(raw: Partial<WeeklyBlock> | null | undefined, fallbackId = ''): WeeklyBlock | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const day = Number(raw.day);
+  if (!Number.isInteger(day) || day < 0 || day > 6) return null;
+  const start = typeof raw.start === 'string' ? raw.start.slice(0, 5) : '';
+  const end = typeof raw.end === 'string' ? raw.end.slice(0, 5) : '';
+  if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) return null;
+  if (minutesOf(end) <= minutesOf(start)) return null;
+  const kind: WeeklyKind = raw.kind === 'study' ? 'study' : 'busy';
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 60) : fallbackId;
+  if (!id) return null;
+  const subjectId = kind === 'study' && typeof raw.subjectId === 'string' && raw.subjectId.trim() ? raw.subjectId.trim().slice(0, 60) : null;
+  const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 40) : '';
+  return { id, day, start, end, kind, title: title || (kind === 'busy' ? 'Away' : 'Study'), subjectId };
+}
+
+/** The starting weekly plan: at school 08:00–17:00, Monday to Friday. */
+export function defaultWeeklyPlan(): WeeklyPlan {
+  return {
+    version: 1,
+    blocks: [0, 1, 2, 3, 4].map((day) => ({
+      id: `school-${day}`, day, start: '08:00', end: '17:00', kind: 'busy' as const, title: 'School', subjectId: null,
+    })),
+  };
+}
+
+export function normalizeWeeklyPlan(input: Partial<WeeklyPlan> | null | undefined): WeeklyPlan | null {
+  if (!input || typeof input !== 'object' || !Array.isArray(input.blocks)) return null;
+  const seen = new Set<string>();
+  const blocks: WeeklyBlock[] = [];
+  for (let i = 0; i < input.blocks.length && blocks.length < 80; i += 1) {
+    const block = normalizeWeeklyBlock(input.blocks[i] as Partial<WeeklyBlock>, `wb-${i}`);
+    if (!block || seen.has(block.id)) continue;
+    seen.add(block.id);
+    blocks.push(block);
+  }
+  blocks.sort((a, b) => a.day - b.day || minutesOf(a.start) - minutesOf(b.start) || minutesOf(a.end) - minutesOf(b.end));
+  return { version: 1, blocks };
+}
+
+/** Read the repeating weekly plan: saved blocks, or the default school week 08:00–17:00. */
+export function loadWeeklyPlan(): WeeklyPlan {
+  const v = docVersion();
+  if (weeklyCache && weeklyCacheVersion === v) return weeklyCache;
+  let plan: WeeklyPlan | null = null;
+  try {
+    const doc = getDoc<Partial<WeeklyPlan>>(WEEKLY_PLAN_DOC);
+    if (doc) plan = normalizeWeeklyPlan(doc);
+    else if (hasDocRecord(WEEKLY_PLAN_DOC)) plan = { version: 1, blocks: [] };
+    else {
+      const raw = localStorage.getItem(WEEKLY_PLAN_KEY);
+      if (raw) {
+        const legacy = normalizeWeeklyPlan(JSON.parse(raw) as Partial<WeeklyPlan>);
+        if (legacy) {
+          putDoc(WEEKLY_PLAN_DOC, 'weekly-plan', legacy, { notify: false });
+          plan = legacy;
+        }
+      }
+    }
+    mirrorStore(WEEKLY_PLAN_KEY, plan);
+  } catch {
+    plan = null;
+  }
+  weeklyCache = plan ?? defaultWeeklyPlan();
+  weeklyCacheVersion = docVersion();
+  return weeklyCache;
+}
+
+/** Save the repeating weekly plan. It syncs like the calendar and the revision plan. */
+export function saveWeeklyPlan(plan: WeeklyPlan): WeeklyPlan {
+  const clean = normalizeWeeklyPlan(plan) ?? { version: 1, blocks: [] };
+  mirrorStore(WEEKLY_PLAN_KEY, clean);
+  putDoc(WEEKLY_PLAN_DOC, 'weekly-plan', clean);
+  weeklyCache = clean;
+  weeklyCacheVersion = docVersion();
+  return clean;
+}
+
 // ----------------------------- revision plan -----------------------------
 
 /** Expand Combined Science into the three separate science sheets. */
@@ -958,6 +1098,32 @@ export function revisionLoad(config: Pick<RevisionConfig, 'loads'> | null | unde
   const raw = config?.loads?.[subjectId];
   if (raw === 0 || raw === 1 || raw === 2 || raw === 3) return raw;
   return defaultLoadFor(subjectId);
+}
+
+/**
+ * Work out how many revision blocks a day should get from the subject priorities.
+ * Weights: Paused 0, Light 1, Normal 2, High 4. The average weight of the active
+ * subjects sets the school-day count (1–8); free days get two more (2–8).
+ * All Normal (the default) gives 2 blocks on school days and 4 on free days.
+ */
+export function autoBlocksForLoads(loads: Record<string, number> | undefined, pool: string[]): { school: number; holiday: number; active: number } {
+  const weights: number[] = [];
+  for (const id of pool) {
+    const load = revisionLoad({ loads }, id);
+    const weight = REVISION_LOAD_OPTIONS.find((o) => o.value === load)?.weight ?? 2;
+    if (weight > 0) weights.push(weight);
+  }
+  if (weights.length === 0) return { school: DEFAULT_SCHOOL_BLOCKS, holiday: DEFAULT_HOLIDAY_BLOCKS, active: 0 };
+  const average = weights.reduce((n, w) => n + w, 0) / weights.length;
+  const school = Math.max(1, Math.min(MAX_BLOCKS_PER_DAY, Math.round(average)));
+  const holiday = Math.max(2, Math.min(MAX_BLOCKS_PER_DAY, school + 2));
+  return { school, holiday, active: weights.length };
+}
+
+/** Planned revision blocks per day for a saved config (calendar header and popup preview). */
+export function weeklyBlockTargets(config: Pick<RevisionConfig, 'loads' | 'subjects'> | null | undefined): { school: number; holiday: number } {
+  const auto = autoBlocksForLoads(config?.loads, config?.subjects || []);
+  return { school: auto.school, holiday: auto.holiday };
 }
 
 /** Session length for one subject in minutes (10–90, default 20). */
@@ -1023,7 +1189,7 @@ export function calendarActive(calendar: SchoolCalendar | null): boolean {
 
 export function eventsOnDate(calendar: SchoolCalendar | null, date: string): SchoolEvent[] {
   if (!calendar) return [];
-  return calendar.events.filter((e) => e.d === date).sort((a, b) => a.s.localeCompare(b.s) || a.t.localeCompare(b.t));
+  return calendar.events.filter((e) => e.d === date && !isJunkEventTitle(e.t)).sort((a, b) => a.s.localeCompare(b.s) || a.t.localeCompare(b.t));
 }
 
 function overlapsEvents(startMin: number, endMin: number, events: SchoolEvent[]): boolean {
@@ -1125,9 +1291,10 @@ function subjectSequence(pool: string[], total: number, seed: number, loads?: Re
 
 /**
  * Build one week of school events and revision blocks.
- * Blocks never overlap school events. School weeks use `schoolBlocks` per day;
- * holiday weeks use `holidayBlocks` per day. Without an imported calendar,
- * weekdays use the school count (after 16:30) and weekends use the holiday count.
+ * Blocks never overlap school events. The number of blocks per day comes from
+ * the subject priorities (see `autoBlocksForLoads`): school weeks use the school
+ * count, holiday weeks use the free-day count. Without an imported calendar,
+ * weekdays use the school count (after 16:30) and weekends use the free-day count.
  */
 export function buildWeekPlan(
   mondayMs: number,
@@ -1136,6 +1303,7 @@ export function buildWeekPlan(
   overrides: Record<string, RevisionOverride>,
   now = new Date(),
   userEvents: UserEvent[] = [],
+  weekly: WeeklyPlan | null = null,
 ): WeekPlan {
   const mondayKey = keyFromUtcMs(mondayMs);
   const active = calendarActive(calendar);
@@ -1146,46 +1314,42 @@ export function buildWeekPlan(
   // Paused subjects (load 0) are left out of the timetable. If every subject is paused, use the list as typed.
   const activePool = config.subjects.filter((id) => revisionLoad(config, id) > 0);
   const subjects = activePool.length > 0 ? activePool : config.subjects;
-  const counts = dateKeys.map((_, i) => {
+  // Subject priorities decide how much revision fills each day.
+  const targets = weeklyBlockTargets(config);
+  const weeklyBlocks = weekly ? weekly.blocks : [];
+  // The weekly plan repeats in school weeks. A holiday week is free, so away time and
+  // study blocks from the weekly plan only apply when the week is a school week.
+  const weeklyAway = dateKeys.map((_, i) => (kind === 'school'
+    ? weeklyBlocks.filter((b) => b.day === i && b.kind === 'busy').sort((a, b) => minutesOf(a.start) - minutesOf(b.start))
+    : []));
+  const weeklyStudy = dateKeys.map((_, i) => weeklyBlocks
+    .filter((b) => b.day === i && b.kind === 'study')
+    .sort((a, b) => minutesOf(a.start) - minutesOf(b.start)));
+  // Planned weekly study blocks count toward each day's blocks; Keystone fills the rest.
+  const targetsPerDay = dateKeys.map((_, i) => {
     if (subjects.length === 0) return 0;
-    if (active) return kind === 'school' ? config.schoolBlocks : config.holidayBlocks;
-    return i <= 4 ? config.schoolBlocks : config.holidayBlocks;
+    const target = active ? (kind === 'school' ? targets.school : targets.holiday) : i <= 4 ? targets.school : targets.holiday;
+    return Math.max(target, weeklyStudy[i].length);
   });
-  const total = counts.reduce((n, c) => n + c, 0);
+  const autoCounts = targetsPerDay.map((target, i) => Math.max(0, target - weeklyStudy[i].length));
+  const total = targetsPerDay.reduce((n, c) => n + c, 0);
   const sequence = subjectSequence(subjects, total, weekSeed(mondayMs, config.seed), config.loads);
   let seqIndex = 0;
   const days: WeekDayPlan[] = dateKeys.map((date, i) => {
     const events = dayEvents[i];
+    const away = weeklyAway[i];
     const dayUserEvents = userEvents
       .filter((e) => e.date === date)
       .sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
-    // Generated revision blocks stay clear of school events and the student's own events.
+    // Revision blocks stay clear of school events, weekly away time and the student's own events.
     const busyEvents: SchoolEvent[] = [
       ...events,
+      ...away.map((b) => ({ d: date, s: b.start, e: b.end, t: b.title, r: '', k: null })),
       ...dayUserEvents.map((e) => ({ d: e.date, s: e.start, e: e.end, t: e.title, r: '', k: e.subjectId || null })),
     ];
     const hasSchoolLessons = hasLessons[i];
-    const planned: string[] = [];
-    for (let k = 0; k < counts[i]; k += 1) {
-      planned.push(sequence[seqIndex] || subjects[0] || '');
-      seqIndex += 1;
-    }
-    const durations = planned.map((id) => revisionMinutes(config, id));
-    let slots: { start: number; minutes: number }[] = [];
-    if (events.length > 0) {
-      const lastEnd = events.reduce((max, e) => Math.max(max, minutesOf(e.e)), 0);
-      const startFrom = Math.ceil(Math.max(16 * 60 + 30, lastEnd + 30) / 5) * 5;
-      slots = scheduleTimes(startFrom, durations, busyEvents);
-    } else if (i <= 4 && !active) {
-      slots = scheduleTimes(16 * 60 + 30, durations, busyEvents);
-    } else {
-      slots = scheduleTimes(10 * 60, durations, busyEvents, FREE_DAY_SLOTS);
-    }
     const blocks: RevisionBlock[] = [];
-    slots.forEach((slot, k) => {
-      const startMin = slot.start;
-      const generatedSubjectId = planned[k] || subjects[0] || '';
-      const endMin = startMin + slot.minutes;
+    const pushBlock = (subjectId: string, generatedSubjectId: string, startMin: number, endMin: number) => {
       const start = hhmmFromMinutes(startMin);
       const id = `${date}T${start}`;
       const ov = overrides[id];
@@ -1197,7 +1361,7 @@ export function buildWeekPlan(
         end: hhmmFromMinutes(endMin),
         startMin,
         endMin,
-        subjectId: ov?.subjectId || generatedSubjectId,
+        subjectId: ov?.subjectId || subjectId,
         generatedSubjectId,
         taskId: ov?.taskId || null,
         subtopicId: ov?.subtopicId || null,
@@ -1205,12 +1369,49 @@ export function buildWeekPlan(
         label: ov?.label || '',
         done: Boolean(ov?.done),
       });
+    };
+    // Weekly study blocks sit at the times the student chose. A block that clashes with a
+    // lesson, weekly away time or another event is skipped so the calendar stays clean.
+    for (const wb of weeklyStudy[i]) {
+      const startMin = minutesOf(wb.start);
+      const endMin = minutesOf(wb.end);
+      if (startMin >= endMin || startMin < 6 * 60) continue;
+      if (overlapsEvents(startMin, endMin, busyEvents)) continue;
+      if (blocks.some((b) => startMin < b.endMin && endMin > b.startMin)) continue;
+      const fixed = wb.subjectId && (subjects.includes(wb.subjectId) || config.subjects.includes(wb.subjectId)) ? wb.subjectId : '';
+      const pick = fixed || sequence[seqIndex] || subjects[0] || '';
+      if (!pick) continue;
+      if (!fixed) seqIndex += 1;
+      pushBlock(pick, pick, startMin, endMin);
+    }
+    // Auto blocks fill the rest of the day's target around lessons, away time and events.
+    const planned: string[] = [];
+    for (let k = 0; k < autoCounts[i] && subjects.length > 0; k += 1) {
+      const pick = sequence[seqIndex] || subjects[0] || '';
+      seqIndex += 1;
+      if (pick) planned.push(pick);
+    }
+    const durations = planned.map((id) => revisionMinutes(config, id));
+    let slots: { start: number; minutes: number }[] = [];
+    if (events.length > 0 || away.length > 0) {
+      const lastEnd = busyEvents.reduce((max, e) => Math.max(max, minutesOf(e.e)), 0);
+      const startFrom = Math.ceil(Math.max(16 * 60 + 30, lastEnd + 30) / 5) * 5;
+      slots = scheduleTimes(startFrom, durations, busyEvents);
+    } else if (i <= 4 && !active) {
+      slots = scheduleTimes(16 * 60 + 30, durations, busyEvents);
+    } else {
+      slots = scheduleTimes(10 * 60, durations, busyEvents, FREE_DAY_SLOTS);
+    }
+    slots.forEach((slot, k) => {
+      const generatedSubjectId = planned[k] || subjects[0] || '';
+      if (generatedSubjectId) pushBlock(generatedSubjectId, generatedSubjectId, slot.start, slot.start + slot.minutes);
     });
     blocks.sort((a, b) => a.startMin - b.startMin);
     return {
       date,
       weekday: i,
       events,
+      away,
       blocks,
       userEvents: dayUserEvents,
       hasLessons: hasSchoolLessons,
@@ -1342,7 +1543,7 @@ export interface TimetableExport {
  */
 export function exportTimetableIcs(calendar: SchoolCalendar, now = Date.now()): TimetableExport {
   const events = [...calendar.events]
-    .filter((ev) => /^\d{4}-\d{2}-\d{2}$/.test(ev.d) && /^\d{2}:\d{2}$/.test(ev.s) && /^\d{2}:\d{2}$/.test(ev.e) && minutesOf(ev.e) > minutesOf(ev.s) && ev.t.trim().length > 0)
+    .filter((ev) => /^\d{4}-\d{2}-\d{2}$/.test(ev.d) && /^\d{2}:\d{2}$/.test(ev.s) && /^\d{2}:\d{2}$/.test(ev.e) && minutesOf(ev.e) > minutesOf(ev.s) && ev.t.trim().length > 0 && !isJunkEventTitle(ev.t))
     .sort((a, b) => a.d.localeCompare(b.d) || a.s.localeCompare(b.s) || a.t.localeCompare(b.t));
   const stamp = icsUtcStamp(now);
   const lines: string[] = [

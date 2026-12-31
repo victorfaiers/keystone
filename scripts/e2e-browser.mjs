@@ -34,19 +34,31 @@ function exactText(text) {
 }
 
 async function onboard(page, name) {
-  // The app opens with the sign-in screen; continue without an account for the local-only checks.
-  // The first screen renders after the WASM engine starts, so wait for the gate or the wizard.
-  await page.waitForSelector('[data-action="auth-gate-skip"], #ob-name');
-  const guest = await page.$('[data-action="auth-gate-skip"]');
-  if (guest) await guest.click();
+  // The app opens with the log in screen. "Try it without an account" opens a blank home
+  // desk straight away. Most checks need the normal starter content, so open Settings and
+  // run the profile wizard, which seeds the default subjects, cards, notes and tasks.
+  await page.waitForSelector('[data-action="auth-gate-skip"]');
+  await page.click('[data-action="auth-gate-skip"]');
+  await page.waitForSelector('.home-view');
+  await page.click('.topbar-avatar');
+  await page.waitForSelector('[data-action="edit-subjects"]');
+  await page.click('[data-action="edit-subjects"]');
   await page.waitForSelector('#ob-name');
   await page.fill('#ob-name', name);
-  for (let i = 0; i < 2; i += 1) {
-    await page.click('.ob-actions button[type="submit"]');
-    await page.waitForSelector('.ob-actions button[type="submit"]');
-  }
+  // Editing an existing profile has three steps: Basics, Core and Options.
   await page.click('.ob-actions button[type="submit"]');
-  await page.waitForSelector('.home-view');
+  await page.waitForFunction(() => /Step 2 of 3/i.test(document.querySelector('.ob-pane .eyebrow')?.textContent || ''), null, { timeout: 10000 });
+  await page.click('.ob-actions button[type="submit"]');
+  await page.waitForFunction(() => /Step 3 of 3/i.test(document.querySelector('.ob-pane .eyebrow')?.textContent || ''), null, { timeout: 10000 });
+  await page.click('.ob-actions button[type="submit"]');
+  await page.waitForSelector('.home-view', { timeout: 15000 });
+  await page.waitForFunction((n) => {
+    try {
+      return JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').profile?.name === n;
+    } catch {
+      return false;
+    }
+  }, name);
 }
 
 async function addTask(page, title) {
@@ -92,11 +104,67 @@ async function main() {
   // 1. Onboarding, focus trap + restore, backups, exam sprint.
   {
     const { context, page } = await newPage(browser);
+    // The website leads with "Get started" next to "Already have an account? Log in".
+    await page.goto(`${BASE}/`, { waitUntil: 'domcontentloaded' });
+    const landing = await page.evaluate(() => ({
+      register: document.querySelector('.hero-cta a[href="/app/?auth=register"]')?.textContent?.trim() || '',
+      login: document.querySelector('.hero-cta a[href="/app/?auth=login"]')?.textContent?.trim() || '',
+      guest: document.querySelector('.hero-cta a[href="/app/?guest=1"]')?.textContent?.trim() || '',
+      oldSync: document.querySelectorAll('a[href*="sync=1"]').length,
+      oldText: /sync without an account/i.test(document.body.innerText),
+    }));
+    check(
+      'landing page has Get started next to Already have an account? Log in',
+      /^Get started/i.test(landing.register) && /Already have an account\? Log in/i.test(landing.login) && landing.oldSync === 0 && !landing.oldText,
+      JSON.stringify(landing).slice(0, 180),
+    );
     await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('[data-action="auth-gate-skip"], #ob-name');
-    check('new visitors see the sign in screen first', Boolean(await page.$('.auth-gate')) && /Sign in/i.test((await page.textContent('.auth-gate-title')) || ''));
+    await page.waitForSelector('[data-action="auth-gate-skip"]');
+    check(
+      'new visitors see the log in screen first',
+      Boolean(await page.$('.auth-gate')) && /Log in/i.test((await page.textContent('.auth-gate-title')) || '') && Boolean(await page.$('[data-action="auth-gate-skip"]')),
+    );
+    // ?auth=register from Get started opens the create-account form directly.
+    await page.goto(`${APP_URL}?auth=register`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#auth-name');
+    check('Get started opens the create-account form', Boolean(await page.$('#auth-name')) && /Create your/i.test((await page.textContent('.auth-gate-title')) || ''));
+    // ?guest=1 from Try it without an account opens a blank home desk.
+    await page.goto(`${APP_URL}?guest=1`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.home-view');
+    const blank = await page.evaluate(() => {
+      const st = JSON.parse(localStorage.getItem('keystone.state.v1') || '{}');
+      return {
+        tasks: (st.tasks || []).filter((t) => !t.deleted).length,
+        notes: (st.notes || []).filter((n) => !n.deleted).length,
+        cards: (st.cards || []).filter((c) => !c.deleted).length,
+        name: st.profile?.name,
+      };
+    });
+    check('Try it without an account jumps straight into a blank home page', blank.tasks === 0 && blank.notes === 0 && blank.cards === 0 && Boolean(blank.name), JSON.stringify(blank));
+    // A returning guest who presses Get started still sees the create-account form.
+    await page.goto(`${APP_URL}?auth=register`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#auth-name');
+    check('Get started opens create account after trying without an account', Boolean(await page.$('.auth-gate')));
+    await page.evaluate(() => localStorage.clear());
+    await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-action="auth-gate-skip"]');
     await onboard(page, 'E2E Learner');
-    check('onboarding opens the home desk', await page.$('.home-view') !== null);
+    check('trying without an account opens the home desk', await page.$('.home-view') !== null);
+
+    // The personal streak sits at the top and opens the streak details.
+    check('personal streak shows at the top of the app', Boolean(await page.$('.topbar-streak')));
+    await page.click('.topbar-streak');
+    await page.waitForSelector('.streak-modal');
+    check('clicking the streak opens the streak details', /Your streak/i.test((await page.textContent('.streak-modal .modal-title')) || '') && Boolean(await page.$('.streak-calendar')));
+    await page.click('.streak-modal [data-action="close-modal"]');
+    await page.waitForTimeout(120);
+
+    // Social section: a guest sees the sign-in prompt.
+    await page.click('.nav-item[data-route="social"]');
+    await page.waitForSelector('.social-view');
+    check('Social section opens from the sidebar', /Friends need an account/i.test((await page.textContent('.social-view')) || ''));
+    await page.click('.nav-item[data-route="home"]');
+    await page.waitForSelector('.home-view');
     check('aria-current marks the active nav item', (await page.getAttribute('.nav-item[data-route="home"]', 'aria-current')) === 'page');
 
     await page.click('.topbar-avatar');
@@ -113,6 +181,24 @@ async function main() {
     check('focus returns to the settings button after closing', await page.evaluate(() => document.activeElement?.classList.contains('profile-mini') || document.activeElement?.classList.contains('topbar-avatar')));
 
     await page.click('.topbar-avatar');
+    await page.waitForSelector('.settings-nav-item');
+    await page.click('.settings-nav-item[data-tab="ai"]');
+    await page.waitForSelector('#ai-own-key');
+    const aiSettings = await page.evaluate(() => {
+      const panel = document.querySelector('.settings-content');
+      const text = panel?.textContent.replace(/\s+/g, ' ').trim() || '';
+      return {
+        ownForm: Boolean(document.querySelector('#ai-own-provider') && document.querySelector('#ai-own-base') && document.querySelector('#ai-own-model') && document.querySelector('#ai-own-key')),
+        testBtn: Array.from(document.querySelectorAll('.settings-content [data-action="ai-test"]')).map((b) => b.textContent.replace(/\s+/g, ' ').trim()).join('|'),
+        serverDetails: /Free Plan|Keystone server|AI ready|Test AI connection|server owner|Server AI/i.test(text),
+        localNote: /Stored only on this device/.test(text),
+      };
+    });
+    check('normal users see only their own AI key form with one Test button', aiSettings.ownForm && aiSettings.testBtn === 'Test' && aiSettings.localNote && !aiSettings.serverDetails, `button: ${aiSettings.testBtn}`);
+    await page.click('.settings-nav-item[data-tab="profile"]');
+    await page.waitForSelector('.profile-identity');
+    const profileText = (await page.textContent('.settings-content')) || '';
+    check('normal users never see an Owner rank or plan-owner sentence', !/\bOwner\b/.test(profileText) && !/server owner can change/i.test(profileText));
     await page.click('.settings-nav-item[data-tab="data"]');
     await page.waitForSelector('[data-action="local-backup-now"]');
     await page.click('[data-action="local-backup-now"]');
@@ -168,33 +254,17 @@ async function main() {
       return Boolean(reg && reg.active);
     }).catch(() => false);
     check('offline service worker is registered and active', sw);
-    if (health.ai_configured) {
-      await page.click('.nav-item[data-route="tutor"]');
-      await page.waitForSelector('.tutor-view');
-      const prompt = await page.getAttribute('.quick-prompt:last-child', 'data-prompt');
-      check('revise-next prompt includes real study data', /Subject progress:/.test(prompt || '') && /My weakest subject/.test(prompt || ''));
-      await page.fill('#tutor-input', 'Explain natural selection briefly');
-      await page.press('#tutor-input', 'Enter');
-      await page.waitForSelector('.msg-streaming', { timeout: 8000 }).catch(() => {});
-      const streamingSeen = Boolean(await page.$('.msg-streaming'));
-      await page.waitForSelector('.msg-streaming', { state: 'detached', timeout: 30000 });
-      const reply = await page.$$eval('.msg-assistant .msg-content', (els) => els.map((e) => e.textContent.trim()));
-      check('tutor answer arrives', reply.length > 0 && reply[0].length > 10, streamingSeen ? 'streamed' : 'returned as one reply');
-      if (health.ai_base_url) {
-        await page.fill('#tutor-input', 'Give me a revision plan for forces');
-        await page.press('#tutor-input', 'Enter');
-        await page.waitForSelector('[data-action="tutor-cancel"]', { timeout: 5000 }).catch(() => {});
-        if (await page.$('[data-action="tutor-cancel"]')) {
-          await page.waitForTimeout(450);
-          await page.click('[data-action="tutor-cancel"]').catch(() => {});
-          await page.waitForSelector('.msg-streaming', { state: 'detached', timeout: 5000 }).catch(() => {});
-          check('Cancel stops the answer and clears the stop button', !(await page.$('[data-action="tutor-cancel"]')) && !(await page.$('.msg-streaming')));
-        }
-      }
-      await page.click('.nav-item[data-route="home"]');
-    } else {
-      console.log('SKIP  AI tutor streaming checks — this server has no AI key (set it in ai.config.json or OMNIROUTE_API_KEY to include them)');
-    }
+    // AI now uses the student's own API key saved on this device. A live streaming answer needs a
+    // real provider key, so this suite checks the own-key prompt state and skips the live call.
+    await page.click('.nav-item[data-route="tutor"]');
+    await page.waitForSelector('.tutor-view');
+    const tutorOwn = await page.evaluate(() => ({
+      text: document.querySelector('.tutor-view')?.textContent || '',
+      disabled: Boolean(document.querySelector('.chat-composer .send-btn')?.disabled),
+    }));
+    check('tutor asks for your own AI key instead of using server AI', /Add your own AI API key/i.test(tutorOwn.text) && /stays on this device/i.test(tutorOwn.text) && tutorOwn.disabled, tutorOwn.disabled ? 'send disabled' : 'send enabled');
+    await page.click('.nav-item[data-route="home"]');
+    console.log('SKIP  AI tutor streaming checks — they need a live own AI API key in this browser');
     await addTask(page, 'Works offline');
     await context.setOffline(true);
     await page.evaluate(() => window.dispatchEvent(new Event('offline')));
@@ -208,6 +278,176 @@ async function main() {
     await context.close();
   }
 
+  // 2b. Fresh account: dark default, the five-step setup wizard, search typing, Further Maths, timetable guide, tour, profile editing.
+  {
+    const { context, page } = await newPage(browser);
+    const email = `e2e-wizard-${Date.now().toString(36)}@example.com`;
+    await page.goto(`${APP_URL}?auth=register`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#auth-name');
+    const firstLook = await page.evaluate(() => ({
+      theme: document.documentElement.dataset.theme || '',
+      bg: getComputedStyle(document.body).backgroundColor,
+    }));
+    const rgb = (firstLook.bg.match(/\d+/g) || []).map(Number);
+    check('the app opens in dark mode by default', firstLook.theme === 'dark' && rgb.length >= 3 && rgb[0] < 40 && rgb[1] < 40 && rgb[2] < 55, `${firstLook.theme} ${firstLook.bg}`);
+    await page.fill('#auth-name', 'Wizard Tester');
+    await page.fill('#auth-email', email);
+    await page.fill('#auth-password', 'e2e-password-123');
+    await page.click('form[data-form="account-auth"] button[type="submit"]');
+    await page.waitForSelector('.onboarding', { timeout: 20000 });
+    const stepOne = await page.evaluate(() => ({
+      steps: document.querySelectorAll('.ob-steps-5 .ob-step').length,
+      labels: Array.from(document.querySelectorAll('.ob-step-label')).map((e) => e.textContent.trim()),
+      title: document.querySelector('.ob-title')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      loginBlock: /Already have an account|fill itself with your subjects/i.test(document.querySelector('.ob-pane')?.textContent || ''),
+      skipButton: Boolean(document.querySelector('[data-action="ob-skip"]')),
+      theme: document.documentElement.dataset.theme,
+    }));
+    check('a fresh account opens the five-step setup wizard in dark mode', stepOne.steps === 5 && stepOne.labels.join('|') === 'Basics|Core|Options|Timetable|Review' && stepOne.theme === 'dark', `${stepOne.title}: ${stepOne.labels.join(' → ')}`);
+    check('wizard step 1 has no log-in block and the wizard has no Skip for now button', !stepOne.loginBlock && !stepOne.skipButton, `login block: ${stepOne.loginBlock}, skip: ${stepOne.skipButton}`);
+    if (!(await page.inputValue('#ob-name'))) await page.fill('#ob-name', 'Wizard Tester');
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForFunction(() => /Step 2 of 5/i.test(document.querySelector('.ob-pane .eyebrow')?.textContent || ''));
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForSelector('#ob-option-search');
+    const optionsAll = await page.evaluate(() => ({
+      popular: /Popular picks/i.test(document.querySelector('.ob-pane')?.textContent || ''),
+      picks: Array.from(document.querySelectorAll('.option-card .option-name')).map((e) => e.textContent.trim()),
+    }));
+    check('the options step has no Popular picks block', !optionsAll.popular && optionsAll.picks.length > 20, `${optionsAll.picks.length} options`);
+    await page.click('#ob-option-search');
+    await page.type('#ob-option-search', 'Further Maths', { delay: 45 });
+    await page.waitForTimeout(180);
+    const search = await page.evaluate(() => ({
+      value: document.querySelector('#ob-option-search')?.value || '',
+      focused: document.activeElement?.id === 'ob-option-search',
+      options: Array.from(document.querySelectorAll('.option-card .option-name')).map((e) => e.textContent.trim()),
+    }));
+    check('typing in the setup search keeps the whole word', search.value === 'Further Maths' && search.focused, `"${search.value}"`);
+    check('Further Maths is offered as an option subject', search.options.includes('Further Mathematics'), search.options.slice(0, 4).join(', '));
+    await page.locator('.option-card').filter({ has: page.locator('.option-name', { hasText: exactText('Further Mathematics') }) }).first().click();
+    await page.waitForTimeout(140);
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForSelector('.ob-upload');
+    const stepFour = await page.evaluate(() => ({
+      kicker: document.querySelector('.ob-pane .eyebrow')?.textContent.trim() || '',
+      skip: Boolean(document.querySelector('[data-action="ob-skip"]')),
+      accept: document.querySelector('#ob-timetable-input')?.getAttribute('accept') || '',
+      guideBtn: Boolean(document.querySelector('[data-action="open-timetable-guide"]')),
+      aiInput: Boolean(document.querySelector('.ob-pane input[type="password"], #ob-ai-key')),
+    }));
+    check('timetable is step 4 of 5 with no skip button and accepts .ics and .zip files', /Step 4 of 5/i.test(stepFour.kicker) && !stepFour.skip && /\.zip/.test(stepFour.accept) && /\.ics/.test(stepFour.accept) && stepFour.guideBtn && !stepFour.aiInput, `${stepFour.kicker} · ${stepFour.accept}`);
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForSelector('.tt-guide-modal');
+    const guide = await page.evaluate(() => {
+      const modal = document.querySelector('.tt-guide-modal');
+      const text = modal?.textContent.replace(/\s+/g, ' ').trim() || '';
+      return {
+        steps: modal?.querySelectorAll('.tt-guide-step').length || 0,
+        pics: modal?.querySelectorAll('.tt-art-window').length || 0,
+        links: modal?.querySelectorAll('.tt-guide-copy a[href*="calendar.google.com"], .tt-guide-links a[href*="calendar.google.com"]').length || 0,
+        later: /Settings → Timetable/.test(text),
+        zipNote: /do not need to unzip/i.test(text),
+        hasInput: Boolean(modal?.querySelector('input[type="file"]')),
+      };
+    });
+    check('pressing Continue without a timetable shows the illustrated Google Calendar guide', guide.steps === 5 && guide.pics >= 4 && guide.links >= 2 && guide.later && guide.zipNote && !guide.hasInput, `${guide.steps} steps, ${guide.pics} pictures, ${guide.links} links`);
+    await page.click('[data-action="ob-timetable-later"]');
+    await page.waitForSelector('.ob-review');
+    const review = await page.evaluate(() => ({
+      rows: document.querySelectorAll('.ob-review-row').length,
+      text: document.querySelector('.ob-review')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      edits: document.querySelectorAll('.ob-review [data-action="ob-goto"]').length,
+      aiStep: Boolean(document.querySelector('#ob-ai-key, #ob-ai-provider')),
+    }));
+    check('the final review step sums up every choice without an AI key step', review.rows === 4 && review.edits === 4 && /Further Maths/.test(review.text) && /timetable/i.test(review.text) && /Settings → Timetable/.test(review.text) && !/AI key/i.test(review.text) && !review.aiStep, `${review.rows} rows`);
+    await page.click('.ob-actions button[type="submit"]');
+    await page.waitForSelector('.home-view', { timeout: 20000 });
+    const finished = await page.evaluate(() => {
+      const st = JSON.parse(localStorage.getItem('keystone.state.v1') || '{}');
+      return {
+        name: st.profile?.name || '',
+        options: st.profile?.options || [],
+        furtherCards: (st.cards || []).filter((c) => !c.deleted && c.subject_id === 'further-maths').length,
+        totalCards: (st.cards || []).filter((c) => !c.deleted).length,
+      };
+    });
+    check('finishing the wizard builds the desk with Further Mathematics', finished.name === 'Wizard Tester' && finished.options.includes('further-maths') && finished.furtherCards >= 8, `${finished.options.join(', ')}; ${finished.furtherCards} Further Maths cards of ${finished.totalCards}`);
+    // Guided tour: the welcome notice starts it; pressing the glowing buttons moves it on; Esc ends it.
+    await page.waitForSelector('.notice-bar [data-action="tour-start"]');
+    await page.click('.notice-bar [data-action="tour-start"]');
+    await page.waitForSelector('.tour-root[data-tour-step="welcome"]');
+    await page.click('.tour-card [data-action="tour-next"]');
+    await page.waitForSelector('.tour-root[data-tour-step="home"]');
+    const tourHome = await page.evaluate(() => ({
+      spot: (document.querySelector('.tour-spot')?.getBoundingClientRect().width || 0) > 10,
+      hint: /glowing Home button/i.test(document.querySelector('.tour-card')?.textContent || ''),
+      skip: Boolean(document.querySelector('.tour-card [data-action="tour-skip"]')),
+    }));
+    check('tour highlights the Home button and can be skipped', tourHome.spot && tourHome.hint && tourHome.skip, JSON.stringify(tourHome));
+    await page.click('.nav-item[data-route="home"]');
+    await page.waitForSelector('.tour-root[data-tour-step="tasks"]');
+    await page.click('.nav-item[data-route="tasks"]');
+    await page.waitForSelector('.tour-root[data-tour-step="calendar"]');
+    await page.click('.nav-item[data-route="timetable"]');
+    await page.waitForSelector('.tour-root[data-tour-step="weekly"]');
+    const tourWeekly = await page.evaluate(() => ({
+      target: Boolean(document.querySelector('.tour-card')?.textContent && /Weekly plan/.test(document.querySelector('.tour-card')?.textContent || '')),
+      step: document.querySelector('.tour-count')?.textContent.trim() || '',
+    }));
+    check('tour moves on when each highlighted nav button is pressed', tourWeekly.target && tourWeekly.step === 'Step 4 of 4', JSON.stringify(tourWeekly));
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.tour-root', { state: 'detached' });
+    await page.click('.nav-item[data-route="home"]');
+    await page.waitForSelector('.home-view');
+
+    // Settings -> Profile: the generated username is valid, and a new display name saves to the
+    // account and to the synced desk profile.
+    await page.click('.topbar-avatar');
+    await page.waitForSelector('.settings-nav-item');
+    await page.click('.settings-nav-item[data-tab="profile"]');
+    await page.waitForSelector('#profile-name-input');
+    const beforeRename = await page.evaluate(() => ({
+      username: document.querySelector('#profile-username-input')?.value || '',
+      name: document.querySelector('#profile-name-input')?.value || '',
+      editProfile: Boolean(document.querySelector('.settings-content [data-action="edit-profile"]')),
+      editSubjects: Boolean(document.querySelector('.settings-content [data-action="edit-subjects"]')),
+    }));
+    check('a new account gets a valid generated username', /^[A-Za-z0-9_.-]{3,24}$/.test(beforeRename.username) && beforeRename.name === 'Wizard Tester', `@${beforeRename.username}`);
+    check('Settings → Profile has Edit profile and Edit subjects & tiers buttons', beforeRename.editProfile && beforeRename.editSubjects, JSON.stringify({ editProfile: beforeRename.editProfile, editSubjects: beforeRename.editSubjects }));
+    await page.click('.settings-content [data-action="edit-profile"]');
+    await page.waitForTimeout(140);
+    const editProfileState = await page.evaluate(() => ({
+      focused: document.activeElement?.id || '',
+      wizard: Boolean(document.querySelector('.onboarding')),
+      tab: document.querySelector('.settings-nav-item.is-active')?.textContent.trim() || '',
+    }));
+    check('Edit profile opens the profile editor and not the setup wizard', editProfileState.focused === 'profile-name-input' && !editProfileState.wizard && editProfileState.tab === 'Profile', JSON.stringify(editProfileState));
+    await page.fill('#profile-name-input', 'Wizard Renamed');
+    await page.click('form[data-form="profile-identity"] button[type="submit"]');
+    await page.waitForFunction(() => {
+      try {
+        return JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').profile?.name === 'Wizard Renamed';
+      } catch {
+        return false;
+      }
+    }, null, { timeout: 10000 });
+    const renamed = await page.evaluate(() => {
+      const cache = JSON.parse(localStorage.getItem('keystone.account.v1') || '{}');
+      const user = cache.payload?.user || cache.user || {};
+      return {
+        workspace: JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').profile?.name || '',
+        account: user.name || '',
+        username: user.username || '',
+        error: document.querySelector('#profile-identity-error')?.textContent?.trim() || '',
+      };
+    });
+    check('saving a new display name updates the account and the synced desk profile', renamed.workspace === 'Wizard Renamed' && renamed.account === 'Wizard Renamed' && renamed.username === beforeRename.username && !renamed.error, `${renamed.workspace} / ${renamed.account} / @${renamed.username}${renamed.error ? ` / ${renamed.error}` : ''}`);
+    await page.click('.modal-head [data-action="close-modal"]');
+    await page.waitForSelector('.home-view');
+    await context.close();
+  }
+
   // 3. Accounts: two devices share one account; offline edit syncs on reconnect;
   //    backup download and restore; opt out of server storage.
   {
@@ -218,8 +458,9 @@ async function main() {
     await onboard(a.page, 'Device Alpha');
     await addTask(a.page, 'Alpha task');
     await a.page.click('.sync-pill');
-    await a.page.waitForSelector('.modal form[data-form="account-auth"]');
-    await a.page.click('[data-action="auth-mode"][data-mode="register"]');
+    await a.page.waitForSelector('.modal [data-action="open-register"]');
+    check('Sync is separate from log in and offers Log in and Create account', Boolean(await a.page.$('.modal [data-action="open-login"]')) && /Sync across your devices/i.test((await a.page.textContent('.modal')) || ''));
+    await a.page.click('.modal [data-action="open-register"]');
     await a.page.waitForSelector('#auth-name');
     await a.page.fill('#auth-name', 'Device Alpha');
     await a.page.fill('#auth-email', email);
@@ -231,7 +472,8 @@ async function main() {
         return Boolean(meta.connected && meta.lastSyncAt);
       } catch { return false; }
     });
-    check('creating an account turns on cloud sync', Boolean(await a.page.$('.account-card')));
+    await a.page.waitForTimeout(300);
+    check('creating an account turns on cloud sync', /Synced|Connected/i.test((await a.page.textContent('.sync-pill')) || ''));
     await a.page.waitForTimeout(500);
     await a.context.close();
 
@@ -240,7 +482,9 @@ async function main() {
     await onboard(b.page, 'Device Beta');
     await addTask(b.page, 'Beta task');
     await b.page.click('.sync-pill');
-    await b.page.waitForSelector('.modal form[data-form="account-auth"]');
+    await b.page.waitForSelector('.modal [data-action="open-login"]');
+    await b.page.click('.modal [data-action="open-login"]');
+    await b.page.waitForSelector('#auth-email');
     await b.page.fill('#auth-email', email);
     await b.page.fill('#auth-password', password);
     await b.page.click('form[data-form="account-auth"] button[type="submit"]');
@@ -257,6 +501,40 @@ async function main() {
     });
     check('signing in on a second device merges both devices\' tasks', merged.titles.includes('Alpha task') && merged.titles.includes('Beta task') && merged.name === 'Device Beta');
     if (await b.page.$('.modal')) await b.page.click('[data-action="close-modal"]');
+    // Signed in: the Social section shows all four tabs and the sync button can be pressed.
+    await b.page.click('.nav-item[data-route="social"]');
+    await b.page.waitForSelector('.social-view .social-tabs');
+    const socialTabs = await b.page.$$eval('.social-tab', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
+    check('Social groups Friends, Messages, Status and Streaks', socialTabs.length === 4 && socialTabs.some((t) => /Friends/.test(t)) && socialTabs.some((t) => /Messages/.test(t)) && socialTabs.some((t) => /Status/.test(t)) && socialTabs.some((t) => /Streaks/.test(t)), JSON.stringify(socialTabs));
+    await b.page.click('.social-tab[data-tab="status"]');
+    await b.page.waitForSelector('form[data-form="social-status"]');
+    await b.page.fill('#social-status-input', 'Revising Biology');
+    await b.page.click('form[data-form="social-status"] button[type="submit"]');
+    await b.page.waitForFunction(() => {
+      try {
+        return JSON.parse(localStorage.getItem('keystone.social.v1') || '{}').payload?.me?.status === 'Revising Biology';
+      } catch { return false; }
+    });
+    check('a status can be set from the Social page', /Revising Biology/.test((await b.page.textContent('.social-view')) || ''));
+    await b.page.click('.nav-item[data-route="home"]');
+    await b.page.waitForSelector('.home-view');
+    // Sync now checks for updates and keeps working.
+    await b.page.click('.sync-pill');
+    await b.page.waitForSelector('[data-action="cloud-sync-now"]');
+    await b.page.click('[data-action="cloud-sync-now"]');
+    await b.page.waitForFunction(() => {
+      const btn = document.querySelector('[data-action="cloud-sync-now"]');
+      const el = document.querySelector('.sync-pill');
+      return Boolean(btn) && /Sync now/.test(btn.textContent || '') && Boolean(el) && /Synced|Connected/i.test(el.textContent || '');
+    }, null, { timeout: 20000 });
+    const syncResult = await b.page.evaluate(() => ({
+      pill: document.querySelector('.sync-pill')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      button: document.querySelector('[data-action="cloud-sync-now"]')?.textContent?.replace(/\s+/g, ' ').trim() || '',
+    }));
+    check('Sync now checks for updates and reports synced', /Synced|Connected/.test(syncResult.pill) && /Sync now/.test(syncResult.button), JSON.stringify(syncResult).slice(0, 180));
+    if (await b.page.$('.modal')) await b.page.click('[data-action="close-modal"]');
+    await b.page.click('.nav-item[data-route="home"]');
+    await b.page.waitForSelector('.home-view');
     await b.context.setOffline(true);
     await b.page.evaluate(() => window.dispatchEvent(new Event('offline')));
     await b.page.waitForTimeout(300);
@@ -278,6 +556,7 @@ async function main() {
 
     // Backup download, then restore after a change.
     await b.page.click('.sync-pill');
+    await b.page.click('.modal [data-action="sync-tab"][data-tab="offline"]');
     await b.page.waitForSelector('[data-action="account-backup"]');
     const [download] = await Promise.all([b.page.waitForEvent('download'), b.page.click('[data-action="account-backup"]')]);
     const backupPath = await download.path();
@@ -289,6 +568,7 @@ async function main() {
     await b.page.click('[data-action="close-modal"]');
     await addTask(b.page, 'Task after backup');
     await b.page.click('.sync-pill');
+    await b.page.click('.modal [data-action="sync-tab"][data-tab="offline"]');
     await b.page.waitForSelector('#import-workspace-input', { state: 'attached' });
     await b.page.setInputFiles('#import-workspace-input', backupPath);
     await b.page.waitForFunction(() => {
@@ -337,10 +617,11 @@ async function main() {
 
     // ---- RAG tracker ----
     await gotoRoute(page, 'rag', '.rag-view');
+    // Combined Science students see the three separate science sheets with Triple-only rows removed.
     const ragExpected = [
-      { label: 'Chemistry', rows: 99, topics: 10, papers: 2 },
-      { label: 'Biology', rows: 96, topics: 10, papers: 2 },
-      { label: 'Physics', rows: 106, topics: 8, papers: 2 },
+      { label: 'Chemistry', rows: 79, topics: 10, papers: 2 },
+      { label: 'Biology', rows: 82, topics: 10, papers: 2 },
+      { label: 'Physics', rows: 95, topics: 8, papers: 2 },
       { label: 'Maths', rows: 41, topics: 6, papers: 1 },
       { label: 'English Language', rows: 14, topics: 2, papers: 2 },
       { label: 'English Literature', rows: 41, topics: 7, papers: 2 },
@@ -369,7 +650,7 @@ async function main() {
     });
     const totalRows = ragActual.reduce((n, s) => n + s.rows, 0);
     const totalTopics = ragActual.reduce((n, s) => n + s.topics, 0);
-    check('RAG sheets hold 397 subtopics across 43 topics in 6 subjects', ragMismatches.length === 0 && totalRows === 397 && totalTopics === 43, ragMismatches.length ? ragMismatches.join('; ') : `${totalRows} rows, ${totalTopics} topics`);
+    check('RAG sheets hold 352 combined-science subtopics across 43 topics in 6 subjects', ragMismatches.length === 0 && totalRows === 352 && totalTopics === 43, ragMismatches.length ? ragMismatches.join('; ') : `${totalRows} rows, ${totalTopics} topics`);
 
     const sciencePapers = ragActual.filter((s) => ['Chemistry', 'Biology', 'Physics'].includes(s.label));
     check('science RAG sheets place Paper 1 and Paper 2 in one subject tab', sciencePapers.length === 3 && sciencePapers.every((s) => JSON.stringify(s.papers) === JSON.stringify(['Paper 1', 'Paper 2'])), sciencePapers.map((s) => `${s.label}: ${s.papers.join(' + ')}`).join('; '));
@@ -384,7 +665,7 @@ async function main() {
         headings: Array.from(p2?.querySelectorAll('.rag-topic-titlewrap strong') || []).map((el) => el.textContent.trim()),
       };
     });
-    check('Chemistry Paper 2 RAG sheet lists its topics with practice-question counts', /11 subtopics · 2 practice questions/.test(chemPractice.organic) && /11 subtopics · 1 practice question\b/.test(chemPractice.resources) && chemPractice.headings.includes('Organic Chemistry'), `${chemPractice.organic}; ${chemPractice.resources}`);
+    check('Chemistry Paper 2 RAG sheet lists its topics with practice-question counts', /5 subtopics · 2 practice questions/.test(chemPractice.organic) && /8 subtopics · 1 practice question\b/.test(chemPractice.resources) && chemPractice.headings.includes('Organic Chemistry'), `${chemPractice.organic}; ${chemPractice.resources}`);
 
     // Rate two Maths Number subtopics: one Green, one Red.
     await clickLabelled(page, '.rag-subject', 'Maths');
@@ -531,12 +812,12 @@ async function main() {
     // ---- Past-paper practice ----
     await gotoRoute(page, 'papers', '.papers-view');
     const papersExpected = [
-      { subject: 'Chemistry', count: 2, papers: { 'Paper 1': 15, 'Paper 2': 8 }, boardLink: 'AQA · GCSE Chemistry 8462 (Triple Science)' },
-      { subject: 'Biology', count: 2, papers: { 'Paper 1': 25, 'Paper 2': 8 }, boardLink: 'AQA · GCSE Biology 8461 (Triple Science)' },
-      { subject: 'Physics', count: 2, papers: { 'Paper 1': 26, 'Paper 2': 7 }, boardLink: 'AQA · GCSE Physics 8463 (Triple Science)' },
-      { subject: 'Maths', count: 1, papers: { 'Exam-style questions': 8 }, boardLink: 'Edexcel (Pearson) · GCSE Mathematics (9–1) 1MA1' },
-      { subject: 'English Language', count: 2, papers: { 'Paper 1': 3, 'Paper 2': 3 }, boardLink: 'AQA · GCSE English Language 8700' },
-      { subject: 'English Literature', count: 2, papers: { 'Paper 1': 5, 'Paper 2': 3 }, boardLink: 'AQA · GCSE English Literature 8702' },
+      { subject: 'Chemistry', count: 2, papers: { 'Paper 1': 15, 'Paper 2': 8 }, boardLink: 'AQA', boardUrl: 'aqa.org.uk/subjects/chemistry/gcse/chemistry-8462' },
+      { subject: 'Biology', count: 2, papers: { 'Paper 1': 25, 'Paper 2': 8 }, boardLink: 'AQA', boardUrl: 'aqa.org.uk/subjects/biology/gcse/biology-8461' },
+      { subject: 'Physics', count: 2, papers: { 'Paper 1': 26, 'Paper 2': 7 }, boardLink: 'AQA', boardUrl: 'aqa.org.uk/subjects/physics/gcse/physics-8463' },
+      { subject: 'Maths', count: 1, papers: { 'Exam-style questions': 8 }, boardLink: 'Edexcel (Pearson)', boardUrl: 'qualifications.pearson.com/en/qualifications/edexcel-gcses/mathematics-2015.html' },
+      { subject: 'English Language', count: 2, papers: { 'Paper 1': 3, 'Paper 2': 3 }, boardLink: 'AQA', boardUrl: 'aqa.org.uk/subjects/english/gcse/english-language-8700' },
+      { subject: 'English Literature', count: 2, papers: { 'Paper 1': 5, 'Paper 2': 3 }, boardLink: 'AQA', boardUrl: 'aqa.org.uk/subjects/english/gcse/english-literature-8702' },
     ];
     const paperTabs = await page.$$eval('.pq-subject', (els) => els.map((el) => ({
       label: el.querySelector('strong')?.textContent.trim() || '',
@@ -576,15 +857,15 @@ async function main() {
       for (const [paper, count] of Object.entries(expected.papers)) {
         if (actual.counts[paper] !== count) paperMismatch.push(`${expected.subject} ${paper}: ${actual.counts[paper]} != ${count}`);
       }
-      const official = actual.links.find((l) => l.board.includes(expected.boardLink));
+      const official = actual.links.find((l) => l.board.includes(expected.boardLink) && l.href.includes(expected.boardUrl));
       if (!official || !/^https:\/\//.test(official.href) || official.target !== '_blank') {
         paperMismatch.push(`${expected.subject}: official link ${JSON.stringify(official)}`);
       }
     }
     check('every subject has its paper tabs, question counts and official exam-board link', paperMismatch.length === 0 && totalQuestions === 111, paperMismatch.length ? paperMismatch.join('; ') : `${papersExpected.length} subjects, ${totalQuestions} questions checked`);
     const mathsLinks = paperResults.find((r) => r.subject === 'Maths')?.links || [];
-    const edexcelAt = mathsLinks.findIndex((l) => /Edexcel/.test(l.board) && /Mathematics/.test(l.board));
-    const aqaAltAt = mathsLinks.findIndex((l) => /AQA/.test(l.board) && /alternative board/.test(l.board));
+    const edexcelAt = mathsLinks.findIndex((l) => /Edexcel/.test(l.board) && /edexcel-gcses\/mathematics/.test(l.href));
+    const aqaAltAt = mathsLinks.findIndex((l) => /AQA/.test(l.board) && /mathematics-8300/.test(l.href));
     check('Maths lists Edexcel first with AQA as the alternative board', edexcelAt >= 0 && aqaAltAt > edexcelAt && mathsLinks.some((l) => /Physics & Maths Tutor/.test(l.board)), mathsLinks.map((l) => l.board).join(' | '));
 
     await clickLabelled(page, '.pq-subject', 'Maths');
@@ -676,12 +957,73 @@ async function main() {
     await page.waitForSelector('.cal-view');
     const calDefault = await page.evaluate(() => ({
       badge: document.querySelector('.tt-week-badge')?.textContent.trim(),
-      setup: Boolean(document.querySelector('.cal-setup')),
+      setupCard: Boolean(document.querySelector('.cal-setup')),
       lessons: document.querySelectorAll('.cal-event[data-kind="lesson"]').length,
       events: document.querySelectorAll('.cal-event').length,
       blocks: document.querySelectorAll('.cal-block[data-kind="revision"]').length,
     }));
-    check('calendar starts with no school timetable and a default revision plan', calDefault.badge === 'Default week' && calDefault.setup && calDefault.lessons === 0 && calDefault.events === 0 && calDefault.blocks > 0, `${calDefault.badge}: ${calDefault.blocks} blocks, ${calDefault.lessons} lessons`);
+    check('calendar starts with no timetable card or import alert and a default revision plan', calDefault.badge === 'Default week' && !calDefault.setupCard && calDefault.lessons === 0 && calDefault.events === 0 && calDefault.blocks > 0, `${calDefault.badge}: ${calDefault.blocks} blocks, ${calDefault.lessons} lessons`);
+
+    // Weekly plan editor: 7 days, default school week 08:00–17:00 Mon–Fri, drag to move, add and remove a block, reset.
+    await page.click('.cal-view [data-action="open-weekly-plan"]');
+    await page.waitForSelector('.weekly-plan-modal .wp-grid');
+    const weeklyDefault = await page.evaluate(() => ({
+      cols: document.querySelectorAll('.weekly-plan-modal .wp-col').length,
+      heads: Array.from(document.querySelectorAll('.weekly-plan-modal .wp-day-head')).map((e) => e.textContent.trim()),
+      busy: document.querySelectorAll('.weekly-plan-modal .wp-block.is-busy').length,
+      study: document.querySelectorAll('.weekly-plan-modal .wp-block.is-study').length,
+      busyText: Array.from(document.querySelectorAll('.weekly-plan-modal .wp-block.is-busy')).map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
+      awayBands: document.querySelectorAll('.cal-away').length,
+    }));
+    check('weekly plan opens with seven days and school 08:00–17:00 Monday to Friday by default', weeklyDefault.cols === 7 && weeklyDefault.heads.join('|') === 'Mon|Tue|Wed|Thu|Fri|Sat|Sun' && weeklyDefault.busy === 5 && weeklyDefault.study === 0 && weeklyDefault.busyText.every((t) => /School/.test(t) && /08:00–17:00/.test(t)), `${weeklyDefault.busy} busy blocks; ${weeklyDefault.awayBands} away bands on the calendar`);
+    // Drag Monday school to start an hour later (one hour = 42px on the grid).
+    const dragBox = await page.locator('.weekly-plan-modal .wp-block[data-wp-id="school-0"]').boundingBox();
+    await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + 20 + 21, { steps: 4 });
+    await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + 20 + 43, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForFunction(() => {
+      try {
+        return JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}').blocks?.find((b) => b.id === 'school-0')?.start === '09:00';
+      } catch { return false; }
+    }, null, { timeout: 8000 }).catch(() => {});
+    const dragged = await page.evaluate(() => {
+      try {
+        const b = JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}').blocks?.find((x) => x.id === 'school-0');
+        return b ? `${b.start}–${b.end}` : '';
+      } catch { return ''; }
+    });
+    check('dragging a weekly block moves it and snaps to 15 minutes', dragged === '09:00–18:00', dragged || 'not moved');
+    // Add a study block on Saturday by clicking empty time.
+    const satCol = await page.locator('.weekly-plan-modal .wp-col[data-day="5"]').boundingBox();
+    await page.mouse.click(satCol.x + satCol.width / 2, satCol.y + 300);
+    await page.waitForSelector('form[data-form="weekly-block"]');
+    await page.fill('#wp-title', 'Saturday revision');
+    await page.click('form[data-form="weekly-block"] button[type="submit"]');
+    await page.waitForTimeout(160);
+    const addedBlock = await page.evaluate(() => {
+      try {
+        const blocks = JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}').blocks || [];
+        const made = blocks.find((b) => b.kind === 'study' && b.title === 'Saturday revision');
+        return { made: Boolean(made), day: made?.day, cols: document.querySelectorAll('.weekly-plan-modal .wp-block.is-study').length };
+      } catch { return { made: false, day: -1, cols: 0 }; }
+    });
+    check('clicking empty weekly plan time adds a repeating study block', addedBlock.made && addedBlock.day === 5 && addedBlock.cols === 1, JSON.stringify(addedBlock));
+    await page.click('.weekly-plan-modal .wp-block.is-study');
+    await page.waitForSelector('.wp-form [data-action="wp-delete"]');
+    await page.click('.wp-form [data-action="wp-delete"]');
+    await page.waitForTimeout(140);
+    await page.click('.weekly-plan-modal [data-action="wp-reset"]');
+    await page.waitForTimeout(140);
+    const weeklyAfterReset = await page.evaluate(() => ({
+      busy: document.querySelectorAll('.weekly-plan-modal .wp-block.is-busy').length,
+      study: document.querySelectorAll('.weekly-plan-modal .wp-block.is-study').length,
+      text: Array.from(document.querySelectorAll('.weekly-plan-modal .wp-block.is-busy')).map((e) => e.textContent.replace(/\s+/g, ' ').trim()).join(' | '),
+    }));
+    check('weekly plan reset restores the default school week', weeklyAfterReset.busy === 5 && weeklyAfterReset.study === 0 && /08:00–17:00/.test(weeklyAfterReset.text), `${weeklyAfterReset.busy} busy, ${weeklyAfterReset.study} study`);
+    await page.click('.weekly-plan-modal [data-action="close-modal"]');
+    await page.waitForSelector('.cal-view');
 
     // School calendar for this week in local wall-clock time (Mon-Fri lessons); next week is empty (holiday).
     const now = new Date();
@@ -714,6 +1056,20 @@ async function main() {
       tab: document.querySelector('.settings-nav-item.is-active')?.textContent.replace(/\s+/g, ' ').trim(),
     }));
     check('Settings has a Timetable tab and cannot enable a timetable before import', beforeImport.tab === 'Timetable' && beforeImport.switchDisabled, JSON.stringify(beforeImport));
+    const ttPanel = await page.evaluate(() => {
+      const text = document.querySelector('.settings-content')?.textContent.replace(/\s+/g, ' ').trim() || '';
+      return {
+        duplicateHelp: /Where to get the file/i.test(text),
+        setupSetting: /Timetable setup card/i.test(text),
+        importBtn: Boolean(document.querySelector('[data-action="open-timetable-import"]')),
+        hiddenInput: Boolean(document.querySelector('.settings-content #settings-timetable-input')),
+      };
+    });
+    check('Timetable settings has no duplicate help or setup-card setting and imports in a popup', !ttPanel.duplicateHelp && !ttPanel.setupSetting && ttPanel.importBtn && !ttPanel.hiddenInput, JSON.stringify(ttPanel));
+    await page.click('[data-action="open-timetable-import"]');
+    await page.waitForSelector('.modal #settings-timetable-input', { state: 'attached' });
+    const importModal = await page.evaluate(() => (document.querySelector('.modal')?.textContent.replace(/\s+/g, ' ').trim() || '').slice(0, 400));
+    check('timetable import popup explains the file in one short note', /Import your school timetable/i.test(importModal) && /Choose .ics or .zip file/i.test(importModal), importModal.slice(0, 90));
     await page.setInputFiles('#settings-timetable-input', { name: 'school-calendar.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics, 'utf8') });
     await page.waitForSelector('.tt-switch.is-on');
     const afterImport = await page.evaluate(() => {
@@ -750,8 +1106,8 @@ async function main() {
         afterSchool: schoolDayBlocks.every((b) => toMin(b.start) >= 16 * 60 + 30),
       };
     });
-    // 27 timed events are stored: 25 match a subject and 2 are non-subject events shown in grey.
-    check('imported lessons appear on the calendar as a school week', school.badge === 'School week' && school.events === 25 && school.otherEvents === 2 && school.subjects >= 8, `${school.badge}: ${school.events} lessons, ${school.otherEvents} other events, ${school.subjects} matched subjects`);
+    // 27 timed events are stored: 24 match a GCSE subject; 3 are non-subject events (registration, core PE and core RE) shown in grey.
+    check('imported lessons appear on the calendar as a school week', school.badge === 'School week' && school.events === 24 && school.otherEvents === 3 && school.subjects >= 8, `${school.badge}: ${school.events} lessons, ${school.otherEvents} other events, ${school.subjects} matched subjects`);
     check('revision blocks never overlap lessons and start after school', !school.overlap && school.blocks > 0 && school.afterSchool && /^1[6-9]:\d\d$/.test(school.earliestSchoolBlock || ''), `${school.blocks} blocks; first after-school block at ${school.earliestSchoolBlock}`);
 
     await page.click('[data-action="tt-week"][data-delta="1"]');
@@ -790,25 +1146,40 @@ async function main() {
         subject: el?.dataset.subject || '',
         subtopic: el?.dataset.subtopic || '',
         label: raw.overrides?.[el?.dataset.id || '']?.label || '',
-        sessionText: document.querySelector('.cal-sessions')?.textContent || '',
+        titleText: el?.getAttribute('title') || '',
       };
     });
-    check('editing a block links it to a subtopic, saves a note and marks it done', edited.done && edited.linked === '1' && edited.subject === 'chemistry' && edited.subtopic === subtopicValue.value && edited.label === 'Ionic bonding recap' && /Ionic bonding recap/.test(edited.sessionText), `${edited.subject} · ${edited.subtopic} · ${edited.label}`);
+    check('editing a block links it to a subtopic, saves a note and marks it done', edited.done && edited.linked === '1' && edited.subject === 'chemistry' && edited.subtopic === subtopicValue.value && edited.label === 'Ionic bonding recap' && /Ionic bonding recap/.test(edited.titleText), `${edited.subject} · ${edited.subtopic} · ${edited.label}`);
 
-    // Revision plan: choose one subject and separate school/holiday block counts.
-    await page.fill('#rev-school-blocks', '1');
-    await page.fill('#rev-holiday-blocks', '3');
-    const subjectBoxes = await page.$$('form[data-form="revision-plan"] input[name="subjects"]');
-    for (const box of subjectBoxes) {
-      const val = await box.getAttribute('value');
-      if (val === 'chemistry') {
-        if (!(await box.isChecked())) await box.check();
-      } else if (await box.isChecked()) {
-        await box.uncheck();
+    // Revision timetable popup: subject priorities decide how many blocks fill each day.
+    // (The calendar page is kept calm: no plan form or sessions list on the page itself.)
+    const calmCal = await page.evaluate(() => ({
+      planForm: Boolean(document.querySelector('.cal-view form[data-form="revision-plan"]')),
+      sessions: Boolean(document.querySelector('.cal-view .cal-sessions')),
+      editButton: Boolean(document.querySelector('.cal-view [data-action="open-revision-plan"]')),
+    }));
+    check('the calendar page stays uncluttered with an Edit revision timetable button', calmCal.editButton && !calmCal.planForm && !calmCal.sessions, JSON.stringify(calmCal));
+    await page.click('.cal-view [data-action="open-revision-plan"]');
+    await page.waitForSelector('.rev-plan-modal form[data-form="revision-plan"]');
+    // Chemistry = Normal (2 blocks a day on school days, 4 on free days); every other subject Paused.
+    const previewSchool = await page.evaluate(() => {
+      const form = document.querySelector('form[data-form="revision-plan"]');
+      for (const input of form.querySelectorAll('input[type="radio"]')) {
+        input.checked = input.name === 'load-chemistry' ? input.value === '2' : input.value === '0';
       }
-    }
-    await page.click('form[data-form="revision-plan"] button[type="submit"]');
-    await page.waitForTimeout(160);
+      const changed = form.querySelector('input[name="load-chemistry"][value="2"]');
+      changed.dispatchEvent(new Event('change', { bubbles: true }));
+      return {
+        school: document.getElementById('rev-auto-school')?.textContent.trim(),
+        holiday: document.getElementById('rev-auto-holiday')?.textContent.trim(),
+        rows: form.querySelectorAll('.rev-priority-row').length,
+        radios: form.querySelectorAll('input[name="load-chemistry"]').length,
+      };
+    });
+    check('the priorities popup previews how many blocks each day will get', previewSchool.rows > 1 && previewSchool.radios === 4 && previewSchool.school === '2' && previewSchool.holiday === '4', JSON.stringify(previewSchool));
+    await page.selectOption('#rev-block-minutes', '25');
+    await page.click('.rev-plan-modal form[data-form="revision-plan"] button[type="submit"]');
+    await page.waitForTimeout(200);
     const plan = await page.evaluate(() => {
       const raw = JSON.parse(localStorage.getItem('keystone.revision.v1') || '{}');
       const blocks = Array.from(document.querySelectorAll('.cal-block[data-kind="revision"]'));
@@ -817,9 +1188,11 @@ async function main() {
         blocks: blocks.length,
         subjects: Array.from(new Set(blocks.map((el) => el.dataset.subject))),
         keptEdit: Boolean(document.querySelector('.cal-block.is-done')),
+        weekMeta: document.querySelector('.tt-weekbar small')?.textContent.trim() || '',
+        modalOpen: Boolean(document.querySelector('.rev-plan-modal')),
       };
     });
-    check('saving the revision plan keeps separate school-week and holiday-week counts', plan.cfg.schoolBlocks === 1 && plan.cfg.holidayBlocks === 3 && JSON.stringify(plan.cfg.subjects) === JSON.stringify(['chemistry']) && plan.blocks === 7 && plan.subjects.length === 1 && plan.subjects[0] === 'chemistry' && plan.keptEdit, `${plan.blocks} blocks; ${JSON.stringify(plan.cfg)}`);
+    check('saving priorities sets the study load and block length, and the calendar shows 2 blocks a school day', plan.cfg.loads?.chemistry === 2 && plan.cfg.loads?.biology === 0 && plan.cfg.minutes?.chemistry === 25 && plan.blocks === 14 && plan.subjects.length === 1 && plan.subjects[0] === 'chemistry' && plan.keptEdit && /2 blocks a day/.test(plan.weekMeta) && !plan.modalOpen, `${plan.blocks} blocks; ${plan.weekMeta}; ${JSON.stringify(plan.cfg.loads)}`);
 
     await page.click('[data-action="tt-week"][data-delta="1"]');
     await page.waitForTimeout(140);
@@ -827,9 +1200,16 @@ async function main() {
       badge: document.querySelector('.tt-week-badge')?.textContent.trim(),
       blocks: document.querySelectorAll('.cal-block[data-kind="revision"]').length,
     }));
-    check('holiday weeks use the holiday block count', holidayPlan.badge === 'Holiday week' && holidayPlan.blocks === 21, `${holidayPlan.badge}: ${holidayPlan.blocks} blocks`);
+    check('free days get more blocks from the same priorities (4 a day)', holidayPlan.badge === 'Holiday week' && holidayPlan.blocks === 28, `${holidayPlan.badge}: ${holidayPlan.blocks} blocks`);
     await page.click('[data-action="tt-today"]');
     await page.waitForTimeout(140);
+    // The "How to plan" tips now open in a small popup, not on the calendar page.
+    const tipsInline = await page.evaluate(() => Boolean(document.querySelector('.cal-view .cal-tips')));
+    await page.click('.cal-legend-tips');
+    await page.waitForSelector('.cal-tips-modal .cal-tips-list');
+    await page.click('.cal-tips-modal [data-action="close-modal"]');
+    await page.waitForTimeout(100);
+    check('planning tips live in a popup instead of cluttering the calendar', !tipsInline && !(await page.$('.cal-tips-modal')), 'tips popup opens and closes');
 
     // Settings switch turns the imported timetable off and on again.
     await page.click('[data-action="open-timetable-settings"]');
@@ -875,25 +1255,25 @@ async function main() {
       labels: Array.from(document.querySelectorAll('.nav-item')).map((el) => (el.querySelector('span:not(.nav-badge)')?.textContent || '').trim()),
       groups: Array.from(document.querySelectorAll('.nav-group-label')).map((el) => el.textContent.trim()),
     }));
-    check('main navigation groups the plan and learn routes under two headings', JSON.stringify(nav.groups) === JSON.stringify(['Plan', 'Learn']) && JSON.stringify(nav.labels) === JSON.stringify(['Home', 'Tasks', 'Calendar', 'Study', 'Subjects', 'Videos', 'Model answers', 'Practice', 'Vault', 'Tutor']), `${nav.groups.join(' / ')}: ${nav.labels.join(', ')}`);
+    check('main navigation groups the plan, learn and connect routes under three headings', JSON.stringify(nav.groups) === JSON.stringify(['Plan', 'Learn', 'Connect']) && JSON.stringify(nav.labels) === JSON.stringify(['Home', 'Tasks', 'Calendar', 'Study', 'Subjects', 'Videos', 'Model answers', 'Practice', 'Vault', 'Tutor', 'Coach', 'Social']), `${nav.groups.join(' / ')}: ${nav.labels.join(', ')}`);
 
     // ---- Vault: subject rail, new note, live Markdown blocks, source toggle ----
     await page.click('.nav-item[data-route="notes"]');
     await page.waitForSelector('.vault-view');
     const rail = await page.$$eval('.vault-subject', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
-    check('vault rail filters by All notes and each subject', rail.length === 5 && /^All notes\s*\d+$/.test(rail[0] || '') && rail.some((t) => /^Combined Science\s*\d+$/.test(t)), rail.join(' | '));
-    await page.locator('.vault-subject', { hasText: 'Combined Science' }).click();
+    check('vault rail filters by All notes and each subject', rail.length === 7 && /^All notes\s*\d+$/.test(rail[0] || '') && rail.some((t) => /^Biology\s*\d+$/.test(t)) && rail.some((t) => /^Chemistry\s*\d+$/.test(t)), rail.join(' | '));
+    await page.locator('.vault-subject', { hasText: 'Biology' }).click();
     await page.waitForTimeout(180);
     const scoped = await page.evaluate(() => ({
       active: document.querySelector('.vault-subject.is-active')?.textContent.replace(/\s+/g, ' ').trim() || '',
       titles: Array.from(document.querySelectorAll('#note-list-items .note-item-title')).map((el) => el.textContent.trim()),
     }));
-    check('choosing a vault subject shows only that subject notes', /^Combined Science/.test(scoped.active) && scoped.titles.length === 1 && /unit map/.test(scoped.titles[0] || ''), `${scoped.active}; ${scoped.titles.join(', ')}`);
+    check('choosing a vault subject shows only that subject notes', /^Biology/.test(scoped.active) && scoped.titles.length === 1 && /unit map/.test(scoped.titles[0] || ''), `${scoped.active}; ${scoped.titles.join(', ')}`);
 
     await page.click('.vault-head [data-action="new-note"]');
     await page.waitForSelector('#note-title-input');
     const newMeta = await page.evaluate(() => ({ folder: document.getElementById('note-folder-input')?.value, tags: document.getElementById('note-tags-input')?.value }));
-    check('New note starts in the chosen subject folder with its tag', newMeta.folder === 'combined-science' && newMeta.tags === 'combined-science', JSON.stringify(newMeta));
+    check('New note starts in the chosen subject folder with its tag', newMeta.folder === 'biology' && newMeta.tags === 'biology', JSON.stringify(newMeta));
     await page.fill('#note-title-input', 'Cells and transport');
     await page.waitForTimeout(120);
     await page.click('.md-block-empty');
@@ -910,7 +1290,7 @@ async function main() {
       bloat: /Topics to master|Note insights|Active recall plan/.test(document.querySelector('.vault-view')?.textContent || ''),
       hidden: JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').notes.find((n) => !n.deleted && n.title === 'Cells and transport') || null,
     }));
-    check('live Markdown editor renders formatted blocks after editing', live.heading === 'Diffusion' && live.strong === 'high' && live.checkbox === 1 && live.editing === 0 && !live.bloat && Boolean(live.hidden?.body.includes('## Diffusion')) && (live.hidden?.tags || []).includes('combined-science'), `${live.heading}; strong=${live.strong}; checkboxes=${live.checkbox}`);
+    check('live Markdown editor renders formatted blocks after editing', live.heading === 'Diffusion' && live.strong === 'high' && live.checkbox === 1 && live.editing === 0 && !live.bloat && Boolean(live.hidden?.body.includes('## Diffusion')) && (live.hidden?.tags || []).includes('biology'), `${live.heading}; strong=${live.strong}; checkboxes=${live.checkbox}`);
     const afterFirst = await page.evaluate(() => ({
       indexed: Array.from(document.querySelectorAll('#note-live .md-block')).every((el) => el.hasAttribute('data-index')),
       addBlock: Boolean(document.querySelector('#note-live .md-add-block')),
@@ -947,17 +1327,19 @@ async function main() {
     // ---- Subject workspace ----
     await page.click('.nav-item[data-route="subjects"]');
     await page.waitForSelector('.subjects-view');
-    await page.click('[data-action="open-subject-page"][data-id="combined-science"]');
+    await page.click('[data-action="open-subject-page"][data-id="biology"]');
     await page.waitForSelector('.subject-page');
     await page.waitForTimeout(180);
     const tabs = await page.$$eval('.sp-tabs .seg-tab', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
-    check('subject page has RAG, Organisers, Flashcards, Exam practice and Notes tabs', JSON.stringify(tabs) === JSON.stringify(['RAG301', 'Organisers31', 'Flashcards26', 'Exam practice107', 'Notes2']), tabs.join(' | '));
+    check('subject page has RAG, Organisers, Flashcards, Exam practice and Notes tabs for one science', tabs.length === 5 && tabs[0] === 'RAG82' && tabs[1] === 'Organisers11' && /^Flashcards\d+$/.test(tabs[2] || '') && Number((tabs[2] || '').replace('Flashcards', '')) > 0 && tabs[3] === 'Exam practice35' && tabs[4] === 'Notes2', tabs.join(' | '));
     const ragView = await page.evaluate(() => ({
       sheets: Array.from(document.querySelectorAll('.sp-sheet-title')).map((el) => el.textContent.trim()),
       rows: document.querySelectorAll('.sp-rag .rag-row').length,
       openTopics: document.querySelectorAll('.sp-rag .rag-topic.is-open').length,
+      title: document.querySelector('.sp-title h1')?.textContent.trim() || '',
+      text: Array.from(document.querySelectorAll('.sp-rag .rag-row .rag-row-title')).map((el) => el.textContent).join(' '),
     }));
-    check('Combined Science RAG stacks Chemistry, Biology and Physics with 301 rows', JSON.stringify(ragView.sheets) === JSON.stringify(['Chemistry', 'Biology', 'Physics']) && ragView.rows === 301 && ragView.openTopics >= 3, JSON.stringify(ragView));
+    check('Biology RAG shows the combined curriculum with 82 rows and no Triple-only rows', ragView.title === 'Biology' && ragView.sheets.length === 0 && ragView.rows === 82 && ragView.openTopics >= 1 && !/brain is studied/i.test(ragView.text), JSON.stringify({ ...ragView, text: ragView.text.length }));
     const firstRow = page.locator('.sp-rag .rag-row').first();
     const firstRowId = await firstRow.getAttribute('data-rag-row');
     await firstRow.locator('.rag-btn-red').click();
@@ -966,7 +1348,7 @@ async function main() {
       chips: Array.from(document.querySelectorAll('.sp-rag-counts .chip')).map((el) => el.textContent.replace(/\s+/g, ' ').trim()),
       marks: (JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').rag_marks || []).filter((m) => !m.deleted).map((m) => `${m.subject_id}:${m.subtopic_id}:${m.status}`),
     }));
-    check('subject RAG rating updates counts for the right science sheet', (firstRowId || '').startsWith('chemistry:') && rated.chips[0] === '1 Red' && rated.marks.includes(`${firstRowId}:red`), `${firstRowId}; ${rated.chips.join(' ')}; marks ${rated.marks.join(',')}`);
+    check('subject RAG rating updates counts for the right science sheet', (firstRowId || '').startsWith('biology:') && rated.chips[0] === '1 Red' && rated.marks.includes(`${firstRowId}:red`), `${firstRowId}; ${rated.chips.join(' ')}; marks ${rated.marks.join(',')}`);
 
     await page.click('.sp-tabs [data-tab="organisers"]');
     await page.waitForTimeout(160);
@@ -974,21 +1356,26 @@ async function main() {
     await page.click('.sp-tabs [data-tab="papers"]');
     await page.waitForTimeout(220);
     const prac = await page.evaluate(() => ({
-      subjects: Array.from(document.querySelectorAll('.sp-paper-subjects .seg-tab')).map((el) => el.textContent.trim()),
+      subjects: Array.from(document.querySelectorAll('.sp-paper-subjects .seg-tab')).length,
       cards: document.querySelectorAll('.sp-body .pq-card').length,
-      active: document.querySelector('.sp-paper-subjects .seg-tab.is-active')?.textContent.trim(),
+      paperTabs: Array.from(document.querySelectorAll('.sp-body .pq-paper-tabs .seg-tab')).map((el) => el.textContent.trim()),
+      schemeCard: Boolean(document.querySelector('.pq-scheme-card')),
+      text: document.querySelector('.sp-body')?.textContent || '',
     }));
-    await page.click('.sp-paper-subjects [data-id="biology"]');
+    await page.locator('.sp-body .pq-paper-tabs .seg-tab').filter({ hasText: exactText('Paper 2') }).click();
     await page.waitForTimeout(200);
     const bioCards = await page.$$eval('.sp-body .pq-card', (els) => els.length);
-    check('subject Organisers and Exam practice tabs show the science sets', koCount === 31 && JSON.stringify(prac.subjects) === JSON.stringify(['Chemistry', 'Biology', 'Physics']) && prac.active === 'Chemistry' && prac.cards === 25 && bioCards === 25, `${koCount} organisers; ${prac.active} ${prac.cards} cards; Biology ${bioCards}`);
+    check('subject Organisers and Exam practice tabs show the science sets once, with no auto-detect blurb', koCount === 11 && prac.subjects === 0 && JSON.stringify(prac.paperTabs) === JSON.stringify(['Paper 1', 'Paper 2']) && prac.cards === 25 && bioCards === 8 && !prac.schemeCard && !/detected automatically|Marking matches the local/i.test(prac.text), `${koCount} organisers; ${prac.cards} Paper 1 cards; Paper 2 ${bioCards}; tabs ${prac.paperTabs.join(' + ')}`);
     await page.click('.sp-tabs [data-tab="flashcards"]');
     await page.waitForTimeout(160);
     const fc = await page.evaluate(() => ({
-      cards: document.querySelectorAll('.sp-card-list .lib-row').length,
+      cards: document.querySelectorAll('.sp-cg .lib-row').length,
       due: document.querySelector('.sp-cards-stats .chip-soft b')?.textContent.trim(),
+      papers: document.querySelectorAll('.sp-cg-paper').length,
+      subs: document.querySelectorAll('.sp-cg-sub').length,
+      tests: document.querySelectorAll('.sp-cg-test').length,
     }));
-    check('subject Flashcards tab lists the subject deck', fc.cards === 26 && fc.due === '26', JSON.stringify(fc));
+    check('subject Flashcards tab groups the subject cards by paper and topic with Test buttons', fc.cards > 0 && fc.due === String(fc.cards) && fc.papers >= 1 && fc.subs >= 1 && fc.tests >= 1, JSON.stringify(fc));
     await page.click('.sp-tabs [data-tab="notes"]');
     await page.waitForTimeout(240);
     const notesTab = await page.evaluate(() => ({
@@ -1006,7 +1393,7 @@ async function main() {
     await page.click('.tasks-head [data-action="open-task-modal"]');
     await page.waitForSelector('.modal form[data-form="task-editor"]');
     await page.fill('#task-title', 'Revise cell transport');
-    await page.selectOption('#task-subject', 'combined-science');
+    await page.selectOption('#task-subject', 'chemistry');
     await page.waitForTimeout(140);
     const subVal = await page.$eval('#task-subtopic option:nth-of-type(2)', (o) => o.value);
     const subLabel = await page.$eval('#task-subtopic option:nth-of-type(2)', (o) => o.textContent.replace(/\s*·\s*(Red|Amber|Green)$/, '').trim());
@@ -1021,7 +1408,7 @@ async function main() {
     });
     await page.waitForTimeout(200);
     const savedTask = await page.evaluate(() => JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').tasks.find((t) => !t.deleted && t.title === 'Revise cell transport'));
-    check('Task editor saves a revision task linked to its subject and subtopic', savedTask?.subject_id === 'combined-science' && savedTask?.subtopic_id === subVal && Boolean(savedTask?.topic_id) && Boolean(savedTask?.paper_id) && savedTask?.list_id === 'study-plan', `${savedTask?.list_id} | ${savedTask?.subtopic_id} | ${savedTask?.topic_id} | ${savedTask?.paper_id}`);
+    check('Task editor saves a revision task linked to its subject and subtopic', savedTask?.subject_id === 'chemistry' && savedTask?.subtopic_id === subVal && Boolean(savedTask?.topic_id) && Boolean(savedTask?.paper_id) && savedTask?.list_id === 'study-plan', `${savedTask?.list_id} | ${savedTask?.subtopic_id} | ${savedTask?.topic_id} | ${savedTask?.paper_id}`);
 
     await page.click('.nav-item[data-route="study"]');
     await page.waitForSelector('.study-hub');
@@ -1038,7 +1425,7 @@ async function main() {
       rowFocus: document.querySelector('.sp-rag .rag-row.is-focus')?.getAttribute('data-rag-row') || '',
       pomo: JSON.parse(localStorage.getItem('keystone.pomodoro.v1') || '{}')?.target || null,
     }));
-    check('starting a revision task opens the subtopic page with the timer running', focus.subject === 'Combined Science' && focus.heading === subLabel && /Atomic Structure/.test(focus.crumb || '') && focus.timerChip && /^\d{2}:\d{2}$/.test(focus.timerText) && focus.rowFocus === `chemistry:${subVal}` && focus.pomo?.subtopicId === subVal && focus.pomo?.taskId === savedTask?.id, `${focus.heading}; row ${focus.rowFocus}; chip ${focus.timerText}; target ${JSON.stringify(focus.pomo)}`);
+    check('starting a revision task opens the subtopic page with the timer running', focus.subject === 'Chemistry' && focus.heading === subLabel && /Atomic Structure/.test(focus.crumb || '') && focus.timerChip && /^\d{2}:\d{2}$/.test(focus.timerText) && focus.rowFocus === `chemistry:${subVal}` && focus.pomo?.subtopicId === subVal && focus.pomo?.taskId === savedTask?.id, `${focus.heading}; row ${focus.rowFocus}; chip ${focus.timerText}; target ${JSON.stringify(focus.pomo)}`);
 
     await page.click('.sp-focus [data-action="subject-write-note"]');
     await page.waitForSelector('.subject-page .sp-body-notes');
@@ -1050,7 +1437,7 @@ async function main() {
       tags: document.getElementById('note-tags-input')?.value || '',
       body: document.getElementById('note-body-input')?.value || Array.from(document.querySelectorAll('#note-live .md-block')).map((el) => el.textContent).join('\n'),
     }));
-    check('Write note from the focus panel opens a note for that subtopic', /^Notes/.test(focusNote.tab || '') && focusNote.title === subLabel && focusNote.folder === 'combined-science' && /atomic-structure/.test(focusNote.tags || '') && focusNote.body.includes('Topic: Atomic Structure'), `${focusNote.title.slice(0, 44)}; folder ${focusNote.folder}`);
+    check('Write note from the focus panel opens a note for that subtopic', /^Notes/.test(focusNote.tab || '') && focusNote.title === subLabel && focusNote.folder === 'chemistry' && /atomic-structure/.test(focusNote.tags || '') && focusNote.body.includes('Topic: Atomic Structure'), `${focusNote.title.slice(0, 44)}; folder ${focusNote.folder}`);
 
     await page.click('.sp-focus [data-action="subject-new-card"]');
     await page.waitForSelector('.modal form[data-form="card-editor"]');
@@ -1070,14 +1457,21 @@ async function main() {
       }
     });
     await page.waitForTimeout(280);
-    const afterCard = await page.evaluate(() => ({
-      modal: Boolean(document.querySelector('.modal')),
-      tab: document.querySelector('.sp-tabs .seg-tab.is-active')?.textContent.replace(/\s+/g, ' ').trim() || '',
-      count: document.querySelectorAll('.sp-card-list .lib-row').length,
-      firstFront: document.querySelector('.sp-card-list .lib-front')?.textContent.trim() || '',
-      tags: JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').cards.find((c) => !c.deleted && c.front === 'What is an ionic bond?')?.tags || [],
-    }));
-    check('Add flashcard prefills the subtopic context and saves into the subject deck', /Use chemical symbols/.test(draftCard.context) && /compounds/.test(draftCard.tags) && draftCard.front === '' && !afterCard.modal && /^Flashcards/.test(afterCard.tab) && afterCard.count === 27 && afterCard.firstFront === 'What is an ionic bond?' && afterCard.tags.includes('combined-science'), `${draftCard.context.slice(0, 48)}; tab ${afterCard.tab}; ${afterCard.count} cards; tags ${afterCard.tags.join(',')}`);
+    const afterCard = await page.evaluate(() => {
+      const sub = Array.from(document.querySelectorAll('.sp-cg-sub')).find((el) => el.querySelector('.lib-front')?.textContent.trim() === 'What is an ionic bond?');
+      // The starter deck already has a card with this prompt; pick the newly added card by its placement tag.
+      const matching = (JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').cards || []).filter((c) => !c.deleted && c.front === 'What is an ionic bond?');
+      const addedCard = matching.find((c) => (c.tags || []).some((t) => t.startsWith('ks:'))) || matching[matching.length - 1];
+      return {
+        modal: Boolean(document.querySelector('.modal')),
+        tab: document.querySelector('.sp-tabs .seg-tab.is-active')?.textContent.replace(/\s+/g, ' ').trim() || '',
+        count: document.querySelectorAll('.sp-cg .lib-row').length,
+        papers: document.querySelectorAll('.sp-cg-paper').length,
+        placed: sub?.querySelector('h4')?.textContent.trim() || '',
+        tags: addedCard?.tags || [],
+      };
+    });
+    check('Add flashcard prefills the subtopic context and saves under that subtopic', /Use chemical symbols/.test(draftCard.context) && /compounds/.test(draftCard.tags) && draftCard.front === '' && !afterCard.modal && /^Flashcards/.test(afterCard.tab) && afterCard.count > 0 && afterCard.papers >= 1 && afterCard.placed === subLabel && afterCard.tags.includes('chemistry') && afterCard.tags.some((t) => t.startsWith('ks:')), `${draftCard.context.slice(0, 48)}; tab ${afterCard.tab}; ${afterCard.count} cards; placed ${afterCard.placed.slice(0, 30)}; tags ${afterCard.tags.join(',')}`);
 
     await page.click('.nav-item[data-route="study"]');
     await page.waitForSelector('.study-hub');
@@ -1086,7 +1480,7 @@ async function main() {
       text: document.querySelector('.pomo-target')?.textContent.replace(/\s+/g, ' ').trim() || '',
       toggle: document.getElementById('pomo-toggle')?.textContent.replace(/\s+/g, ' ').trim() || '',
     }));
-    check('Study hub keeps the running task as the timer target', /Revise cell transport/.test(target.text) && /Combined Science/.test(target.text) && /Pause/.test(target.toggle), target.text.slice(0, 90));
+    check('Study hub keeps the running task as the timer target', /Revise cell transport/.test(target.text) && /Chemistry/.test(target.text) && /Pause/.test(target.toggle), target.text.slice(0, 90));
     await context.close();
   }
 

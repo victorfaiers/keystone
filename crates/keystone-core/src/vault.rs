@@ -417,6 +417,7 @@ mod tests {
                 daily_goal: Some(20),
                 exam_boards: Default::default(),
                 set_texts: Default::default(),
+                blank: false,
             },
             1_000_000,
         )

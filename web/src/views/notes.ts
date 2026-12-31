@@ -3,6 +3,7 @@ import { activeNotes, subjectIds, subjectInfo } from '../derive';
 import type { Note } from '../types';
 import { noteTopicTrees, parseNoteFolder, slugKey } from '../noteTopics';
 import { esc, fmtRelative, icon, matchesSearch, renderMarkdown, stripMarkdown, truncate } from '../ui';
+import '../sidebar';
 
 export const FORMAT_BUTTONS: { tool: string; label: string; title: string }[] = [
   { tool: 'bold', label: 'B', title: 'Bold' },
@@ -113,6 +114,8 @@ export function commitLiveBlock(app: App, el: HTMLTextAreaElement): void {
 export function noteBelongsToSubject(app: App, note: Note, subjectId: string): boolean {
   if (!subjectId || subjectId === 'all') return true;
   if (note.tags.some((t) => t.toLowerCase() === subjectId.toLowerCase())) return true;
+  // Combined Science is shown as three sciences, so old combined-science notes stay visible under each one.
+  if (note.tags.some((t) => t.toLowerCase() === 'combined-science') && ['biology', 'chemistry', 'physics'].includes(subjectId)) return true;
   const folder = (note.folder || '').toLowerCase();
   const folderParts = folder.split('/').map((part) => slugKey(part)).filter(Boolean);
   const subjectKey = slugKey(subjectId);
@@ -294,7 +297,7 @@ function subjectRail(app: App): string {
   const filter = app.ui.notes.subjectFilter;
   const ids = subjectIds(profile);
   const total = notes.length;
-  return `<aside class="vault-rail" aria-label="Vault subjects">
+  return `<aside class="vault-rail" id="vault-subjects-rail" aria-label="Vault subjects">
     <p class="vault-rail-label">Subjects</p>
     <button type="button" class="vault-subject ${filter === 'all' ? 'is-active' : ''}" data-action="vault-subject" data-id="all" aria-pressed="${filter === 'all'}">
       ${icon('notebook-tabs')}<span class="vault-subject-name">All notes</span><small>${total}</small>
@@ -314,7 +317,7 @@ function vaultList(app: App, embedded: boolean): string {
   const filtered = filterNotes(app, notes);
   const shown = app.ui.notes.search.trim() || app.ui.notes.tagFilter || app.ui.notes.subjectFilter !== 'all' ? filtered.length : notes.length;
   const total = app.ui.notes.subjectFilter === 'all' ? notes.length : notes.filter((n) => noteBelongsToSubject(app, n, app.ui.notes.subjectFilter)).length;
-  return `<aside class="vault-list-col">
+  return `<aside class="vault-list-col" id="vault-note-list">
     <div class="note-list-tools">
       <div class="search-field">
         ${icon('search')}
@@ -342,11 +345,20 @@ export function renderNotes(app: App): string {
       </div>
       <div class="head-actions">
         ${vaultBadge}
+        <div class="vault-panel-toggles" role="group" aria-label="Show or hide Vault panels">
+          <button type="button" class="vault-toggle-btn" data-sidebar-toggle="vault-subjects" data-sidebar-label="Subjects" aria-controls="vault-subjects-rail" aria-expanded="true">${icon('notebook-tabs')}<span>Subjects</span></button>
+          <button type="button" class="vault-toggle-btn" data-sidebar-toggle="vault-list" data-sidebar-label="Notes list" aria-controls="vault-note-list" aria-expanded="true">${icon('list')}<span>Notes</span></button>
+        </div>
         <button type="button" class="btn btn-secondary" data-action="open-vault">${icon('folder-sync')} Obsidian sync</button>
         <button type="button" class="btn btn-primary" data-action="new-note">${icon('square-pen')} New note</button>
       </div>
     </header>
     <div class="vault-layout">
+      <div class="vault-restore-bar" role="group" aria-label="Hidden Vault panels">
+        <span class="vault-restore-label">${icon('layout-grid')} Hidden panels:</span>
+        <button type="button" data-sidebar-toggle="vault-subjects" data-sidebar-label="Subjects" data-restore-for="subjects" aria-controls="vault-subjects-rail">${icon('notebook-tabs')} Show subjects</button>
+        <button type="button" data-sidebar-toggle="vault-list" data-sidebar-label="Notes list" data-restore-for="list" aria-controls="vault-note-list">${icon('list')} Show notes list</button>
+      </div>
       ${subjectRail(app)}
       ${vaultList(app, false)}
       <div class="vault-editor-col">${renderNoteEditorPanel(app, Boolean(draft && inFilter))}</div>

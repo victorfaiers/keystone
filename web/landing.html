@@ -9,8 +9,12 @@
       content="Keystone is the ultimate GCSE revision tool for any school: RAG subtopic tracking, knowledge organisers, flashcards, exam practice with mark schemes and AI marking, progress tools, a Pomodoro timer and an AI tutor grounded in your notes. Use it on Android, Windows or any school computer."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="192x192" href="/icons/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Keystone" />
+    <meta name="format-detection" content="telephone=no" />
     <meta name="apple-mobile-web-app-title" content="Keystone" />
     <title>Keystone — the ultimate GCSE revision tool</title>
   </head>
@@ -53,13 +57,13 @@
               school computer.
             </p>
             <div class="hero-cta">
-              <a class="btn-landing btn-apricot btn-big" href="/app/">Already have an account? Log in <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
-              <a class="btn-landing btn-ghost-light btn-big" href="/app/?guest=1&sync=1">Sync without an account</a>
+              <a class="btn-landing btn-apricot btn-big" href="/app/?auth=register">Get started <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+              <a class="btn-landing btn-ghost-light btn-big" href="/app/?auth=login">Already have an account? Log in</a>
               <a class="btn-landing btn-ghost-light btn-big" href="#download">Download for Android &amp; Windows</a>
             </div>
             <ul class="hero-points" aria-label="Highlights">
               <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Works offline</li>
-              <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Syncs between devices with an account or a code</li>
+              <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Syncs between devices when you log in · offline sync as a backup</li>
               <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Free to use in any browser</li>
             </ul>
           </div>
@@ -409,8 +413,8 @@
               <div class="dl-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18"/></svg></div>
               <div class="dl-head"><h3>Web app</h3><span class="dl-badge">No install</span></div>
               <p class="dl-file">Works in any modern browser on Windows, ChromeOS, Mac, iPad and Android.</p>
-              <a class="dl-btn" href="/app/">Already have an account? Log in <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
-              <p class="dl-help">No account? <a class="auth-link" href="/app/?guest=1&sync=1">Sync without an account</a> with one code on all your devices.</p>
+              <a class="dl-btn" href="/app/?auth=register">Get started <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
+              <p class="dl-help">Already have an account? <a class="auth-link" href="/app/?auth=login">Log in</a>. No account? <a class="auth-link" href="/app/?guest=1">Try it without an account</a> — it opens a blank home page straight away.</p>
             </article>
           </div>
           <p class="download-note" id="download-note">
@@ -431,7 +435,7 @@
             </p>
             <ul class="account-points">
               <li><span class="check-dot" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span><div><strong>Nothing to install at school</strong><span>Open the website on any school computer and carry on where you left off.</span></div></li>
-              <li><span class="check-dot" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span><div><strong>Private by default</strong><span>Your work stays on your own Keystone server. Turn off cloud storage whenever you like, and keep a backup file of everything.</span></div></li>
+              <li><span class="check-dot" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span><div><strong>Private by default</strong><span>Your work is stored on the Keystone server. Turn off cloud storage whenever you like, and keep a backup file of everything.</span></div></li>
               <li><span class="check-dot" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span><div><strong>Works without an account too</strong><span>The apps keep everything on your device; sign in only when you want sync.</span></div></li>
             </ul>
           </div>
@@ -470,7 +474,7 @@
               <a class="btn-landing btn-apricot auth-submit" href="/app/">Continue to Keystone <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></a>
               <button type="button" class="auth-link auth-signout" id="auth-signout">Sign out on this browser</button>
             </div>
-            <p class="auth-guest" id="auth-guest">No account? <a class="auth-link" href="/app/?guest=1">Continue without an account</a> — your work stays on this device. Or <a class="auth-link" href="/app/?guest=1&sync=1">sync without an account</a> using one code across your devices.</p>
+            <p class="auth-guest" id="auth-guest">No account? <a class="auth-link" href="/app/?guest=1">Try it without an account</a> — jump straight into a blank home page. Your work stays on this device.</p>
           </div>
         </div>
       </section>
@@ -492,11 +496,14 @@
           <a href="#download">Download</a>
           <a href="#features">Features</a>
           <a href="#account">Sign in</a>
+          <a href="/terms.html">Terms and Conditions</a>
+          <a href="/privacy.html">Privacy Policy</a>
         </nav>
         <p class="foot-fine">
           <span id="site-version">Keystone</span> · Content matched to AQA, Edexcel, OCR and Eduqas.
           Always check exam boards and tiers with your teacher. Past-paper questions in the app are original exam-style questions;
-          official papers are linked from the exam boards.
+          official papers are linked from the exam boards. Keystone is an independent app and is not affiliated with any exam board.
+          Read our <a href="/terms.html" style="color:inherit">Terms and Conditions</a> and <a href="/privacy.html" style="color:inherit">Privacy Policy</a>.
         </p>
       </div>
     </footer>

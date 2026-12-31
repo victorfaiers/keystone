@@ -40,10 +40,29 @@ const EXAM_SKILLS: { id: string; title: string; tag: string }[] = [
   { id: 'exam-model-answers', title: 'Model answers and paragraph structures', tag: 'Exam skill' },
 ];
 
+/**
+ * Subjects that do not get a RAG sheet. Art & Design subjects are coursework-based:
+ * rating topics red/amber/green does not match how they are studied, so no sheet is shown.
+ * Keep this list in sync with COURSEWORK_SUBJECT_IDS in coursework.ts.
+ */
+export const NO_RAG_SUBJECT_IDS = new Set<string>([
+  'art-graphic-communication',
+  'art-fine-art',
+  'art-photography',
+  'art-textiles',
+  'art-3d-design',
+]);
+
+/** True when a subject should not have a RAG sheet at all. */
+export function subjectHasNoRag(subjectId: string): boolean {
+  return NO_RAG_SUBJECT_IDS.has(subjectId);
+}
+
 /** Build the full RAG subject list for the catalogue: detailed sheets first, then starter sheets. */
 export function allRagSubjects(catalog: Subject[]): RagSubjectSeed[] {
-  const out: RagSubjectSeed[] = [...RAG_SUBJECTS];
+  const out: RagSubjectSeed[] = RAG_SUBJECTS.filter((s) => !subjectHasNoRag(s.subjectId));
   for (const id of TIMETABLE_SUBJECT_IDS) {
+    if (subjectHasNoRag(id)) continue;
     if (out.some((s) => s.subjectId === id)) continue;
     const info = catalog.find((s) => s.id === id);
     if (!info) continue;
@@ -74,7 +93,7 @@ export function allRagSubjects(catalog: Subject[]): RagSubjectSeed[] {
       papers: [{ id: `${id}-core`, title: 'Starter sheet', topics }],
     });
   }
-  return out;
+  return out.filter((s) => !subjectHasNoRag(s.subjectId));
 }
 
 /** True when a sheet is the curriculum starter rather than a school spreadsheet. */

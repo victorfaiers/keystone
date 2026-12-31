@@ -9,5 +9,3 @@ description = "Offline-first study engine for Keystone: curriculum, FSRS schedul
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-base64.workspace = true
-chacha20poly1305.workspace = true

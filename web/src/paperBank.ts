@@ -24,6 +24,18 @@ export function questionsForPaper(subjectId: string, paperId: string, extra: Pap
   return pool.filter((q) => q.subjectId === subjectId && q.paper === paperId);
 }
 
+/** True when a science exam question is labelled as Separate/Triple Science only. */
+export function isTripleOnlyQuestion(q: PaperQuestion): boolean {
+  return /\(separate\/triple science only\)|\(triple science\)/i.test(`${q.subtopic || ''} ${q.question || ''}`);
+}
+
+/** Combined Science students do not see Triple-only science questions. */
+export function questionAllowedForProfile(q: PaperQuestion, profile: { science_route?: string } | null | undefined): boolean {
+  if (!profile || profile.science_route === 'triple') return true;
+  if (!['biology', 'chemistry', 'physics', 'combined-science'].includes(q.subjectId)) return true;
+  return !isTripleOnlyQuestion(q);
+}
+
 export function customPapersForSubject(subjectId: string) {
   return loadCustomPapers().filter((p) => p.subjectId === subjectId);
 }

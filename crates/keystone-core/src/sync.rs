@@ -1,12 +1,8 @@
-//! CRDT records, handoff bundles and end-to-end P2P sealing.
+//! CRDT records and handoff bundles.
 
 use crate::model::{Card, Deck, Doc, Entity, Note, Profile, RagMark, ReviewLog, Task, Workspace};
 use crate::rev::Rev;
-use crate::util::{hex_decode, hex_encode};
-use base64::engine::general_purpose::STANDARD as B64;
-use base64::Engine as _;
-use chacha20poly1305::aead::{Aead, KeyInit};
-use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use crate::util::hex_encode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -248,66 +244,6 @@ pub fn workspace_id(code: &str) -> String {
     hex_encode(&hasher.finalize())
 }
 
-/// Deterministic 32-byte P2P key from the sync code.
-pub fn p2p_key(code: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(b"keystone-p2p-v1:");
-    hasher.update(code.trim().as_bytes());
-    let digest = hasher.finalize();
-    let mut key = [0u8; 32];
-    key.copy_from_slice(&digest);
-    key
-}
-
-/// Seal plaintext for a peer. `nonce` must be 12 random bytes, unique per message.
-/// Output is base64(nonce ‖ ciphertext ‖ tag).
-pub fn seal_p2p(plain: &str, code: &str, nonce: &[u8; 12]) -> Result<String, String> {
-    if code.trim().is_empty() {
-        return Err("Sync code cannot be empty.".into());
-    }
-    let key = p2p_key(code);
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
-    let encrypted = cipher
-        .encrypt(Nonce::from_slice(nonce), plain.as_bytes())
-        .map_err(|_| "Could not encrypt P2P payload.".to_string())?;
-    let mut blob = Vec::with_capacity(12 + encrypted.len());
-    blob.extend_from_slice(nonce);
-    blob.extend_from_slice(&encrypted);
-    Ok(B64.encode(blob))
-}
-
-/// Open a sealed P2P payload. A wrong sync code or changed bytes returns an error.
-pub fn open_p2p(sealed: &str, code: &str) -> Result<String, String> {
-    if code.trim().is_empty() {
-        return Err("Sync code cannot be empty.".into());
-    }
-    let blob = B64.decode(sealed.trim()).map_err(|_| "P2P payload is not valid base64.".to_string())?;
-    if blob.len() < 12 + 16 {
-        return Err("P2P payload is too short.".into());
-    }
-    let (nonce, ciphertext) = blob.split_at(12);
-    let key = p2p_key(code);
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
-    let plain = cipher
-        .decrypt(Nonce::from_slice(nonce), ciphertext)
-        .map_err(|_| "Could not decrypt P2P payload. Check that both devices use the same sync code.".to_string())?;
-    String::from_utf8(plain).map_err(|_| "P2P payload is not valid UTF-8.".to_string())
-}
-
-/// Seal the workspace's records into one P2P answer/offer string.
-pub fn seal_workspace_for_p2p(ws: &Workspace, code: &str, nonce: &[u8; 12]) -> Result<String, String> {
-    let records = records_from_workspace(ws);
-    let plain = serde_json::to_string(&records).map_err(|e| format!("Could not encode records: {e}"))?;
-    seal_p2p(&plain, code, nonce)
-}
-
-/// Merge a sealed P2P payload into the workspace.
-pub fn merge_sealed_p2p(ws: &mut Workspace, sealed: &str, code: &str) -> Result<MergeSummary, String> {
-    let plain = open_p2p(sealed, code)?;
-    let records: Vec<SyncRecord> = serde_json::from_str(&plain).map_err(|_| "Decrypted P2P payload has an unexpected format.".to_string())?;
-    Ok(merge_records(ws, &records))
-}
-
 pub fn export_bundle(ws: &Workspace, now_ms: u64) -> HandoffBundle {
     HandoffBundle {
         format: BUNDLE_FORMAT.to_string(),
@@ -336,17 +272,6 @@ pub fn import_bundle_json(ws: &mut Workspace, json: &str) -> Result<MergeSummary
     Ok(merge_records(ws, &bundle.records))
 }
 
-/// Seal helper that accepts a hex nonce from JavaScript: 24 hex chars = 12 bytes.
-pub fn seal_p2p_with_hex_nonce(plain: &str, code: &str, nonce_hex: &str) -> Result<String, String> {
-    let bytes = hex_decode(nonce_hex.trim())?;
-    if bytes.len() != 12 {
-        return Err("Nonce must be 12 bytes (24 hex characters).".into());
-    }
-    let mut nonce = [0u8; 12];
-    nonce.copy_from_slice(&bytes);
-    seal_p2p(plain, code, &nonce)
-}
-
 /// Convenience for callers that only need a quick uniqueness check.
 pub fn unique_keys(records: &[SyncRecord]) -> usize {
     let set: HashSet<&str> = records.iter().map(|r| r.key.as_str()).collect();
@@ -371,6 +296,7 @@ mod tests {
             daily_goal: Some(20),
             exam_boards: Default::default(),
             set_texts: Default::default(),
+            blank: false,
         }
     }
 
@@ -481,34 +407,4 @@ mod tests {
         assert!(!id.contains("ALPHA"));
     }
 
-    #[test]
-    fn p2p_sealing_is_authenticated() {
-        let nonce = [7u8; 12];
-        let sealed = seal_p2p("secret revision notes", "blue-otter-42", &nonce).unwrap();
-        assert_ne!(sealed, "secret revision notes");
-        assert_eq!(open_p2p(&sealed, "blue-otter-42").unwrap(), "secret revision notes");
-        assert!(open_p2p(&sealed, "wrong-code").is_err());
-        let mut tampered = B64.decode(&sealed).unwrap();
-        tampered[15] ^= 0x01;
-        assert!(open_p2p(&B64.encode(&tampered), "blue-otter-42").is_err());
-        assert!(seal_p2p("x", " ", &nonce).is_err());
-
-        let hex = hex_encode(&nonce);
-        let sealed_hex = seal_p2p_with_hex_nonce("hello", "code-1", &hex).unwrap();
-        assert_eq!(open_p2p(&sealed_hex, "code-1").unwrap(), "hello");
-        assert!(seal_p2p_with_hex_nonce("hello", "code-1", "abcd").is_err());
-    }
-
-    #[test]
-    fn p2p_workspace_merge() {
-        let mut a = workspace("device-a", 1_000_000);
-        let mut b = Workspace::new("device-b", 1_000_000);
-        a.upsert_note(&crate::model::NoteInput { title: "P2P note".into(), body: "Sent peer to peer".into(), ..Default::default() }, 3_000_000).unwrap();
-        let nonce = [1u8; 12];
-        let sealed = seal_workspace_for_p2p(&a, "sync-code-xyz", &nonce).unwrap();
-        let summary = merge_sealed_p2p(&mut b, &sealed, "sync-code-xyz").unwrap();
-        assert!(summary.applied > 0);
-        assert!(b.notes.iter().any(|n| n.title == "P2P note"));
-        assert!(merge_sealed_p2p(&mut b, &sealed, "wrong").is_err());
-    }
 }

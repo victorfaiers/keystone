@@ -213,9 +213,23 @@ body {
   .pill, .state-chip, .lib-type, .due-badge, .task-week-chip, .rag-board, .kos-kicker, .kos-bigq,
   .rate-btn strong, .rate-btn small, .lesson-chip, .tt-week-badge, .pay-badge, .meta-chip,
   .answer-label, .auth-hint, .auth-error, .auth-gate-lede, .settings-note, .profile-facts span {
+    /* Wrap at word boundaries only. Breaking words in the middle looks unprofessional. */
+    overflow-wrap: break-word;
+    word-break: normal;
+    hyphens: manual;
+  }
+
+  /* Only long unbreakable tokens (emails, links, codes) may split, and only when they cannot fit. */
+  .account-card-copy span, .settings-note code, .field-help code, .modal a, .msg-content a,
+  .kos-source-list a, .auth-gate-card a, .mono, code {
     overflow-wrap: anywhere;
     word-break: break-word;
-    hyphens: auto;
+  }
+  .home-greeting, .view-sub, .settings-intro p, .ob-lede, .field-help, .modal-lede,
+  .task-title, .deck-card h3, .rag-topic-titlewrap strong, .pq-question {
+    word-break: normal;
+    hyphens: manual;
+    text-wrap: pretty;
   }
 
   /* Rows must be allowed to shrink and wrap instead of pushing text off screen. */
@@ -248,7 +262,7 @@ body {
   .ko-card-side { flex: none; gap: 6px; }
   .ko-card-meta { white-space: normal; }
   .ko-card-actions { gap: 6px; }
-  .ko-subjects .chip { white-space: normal; }
+  .ko-subjects .chip { flex: none; white-space: nowrap; }
   .chip-row .chip, .chip-row .choice-chip, .chip-row .choice-chip { white-space: normal; }
 
   .seg-tabs, .section-tabs, .modal-tabs, .ko-subjects, .rag-subjects, .pq-subjects,
@@ -256,14 +270,17 @@ body {
     max-width: 100%;
     overflow-x: auto;
     flex-wrap: nowrap;
+    align-items: center;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
   }
-  .seg-tabs::-webkit-scrollbar, .section-tabs::-webkit-scrollbar, .modal-tabs::-webkit-scrollbar { display: none; }
+  .seg-tabs::-webkit-scrollbar, .section-tabs::-webkit-scrollbar, .modal-tabs::-webkit-scrollbar,
+  .ko-subjects::-webkit-scrollbar, .rag-subjects::-webkit-scrollbar, .pq-subjects::-webkit-scrollbar { display: none; }
   .seg-tab, .section-tab { flex: none; }
+  .ko-subjects .chip, .ko-subjects .chip.is-active { flex: none; white-space: nowrap; }
 
   .settings-nav { grid-template-columns: 1fr 1fr; }
-  .settings-nav-item span { white-space: normal; overflow-wrap: anywhere; }
+  .settings-nav-item span { white-space: normal; overflow-wrap: break-word; word-break: normal; }
   .profile-subjects { grid-template-columns: 1fr; }
   .prefs-board-grid { grid-template-columns: 1fr; }
   .daily-goal-row .input { width: 100%; }
@@ -279,7 +296,7 @@ body {
 
   .table-wrap { max-width: 100%; }
   .school-table { min-width: 0; }
-  .school-table th, .school-table td { padding: 8px; overflow-wrap: anywhere; }
+  .school-table th, .school-table td { padding: 8px; overflow-wrap: break-word; word-break: normal; }
 
   .kos-hero-side { width: 100%; }
   .kos-stats { width: 100%; }
@@ -292,7 +309,7 @@ body {
   .rating-grid { gap: 6px; }
   .rate-btn { min-width: 0; }
   .study-card, .mix-card, .quiz-card, .flashcard { min-width: 0; }
-  .auth-gate-card { max-width: 100%; overflow-wrap: anywhere; }
+  .auth-gate-card { max-width: 100%; overflow-wrap: break-word; word-break: normal; }
   .settings-layout { max-width: 100%; }
 }
 

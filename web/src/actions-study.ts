@@ -5,9 +5,12 @@
 
 import type { App } from './app';
 import { openAiCards, sendTutorMessage } from './actions';
+import { resetAccountPanels } from './actions-account';
 import { handleKoAction, handleKoForm, handleKoInput } from './actions-ko';
 import { apiFetch, clearAccountCache, clearAuthToken, clearDeviceWorkspace, clearNativeStorage, command, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta, setGuestMode } from './core';
-import { activeDecks, activeNotes, subjectIds } from './derive';
+import { activeDecks, activeNotes, subjectIds, subjectInfo } from './derive';
+import { cardsForSubject, cardsInGroup, encodePlacement, placeCards, placementTags, type CardGroupFilter } from './cardTopics';
+import { isCourseworkSubject, loadCoursework, newCourseworkItemId, saveCoursework, type CourseworkAo, type CourseworkComponent } from './coursework';
 import { KNOWLEDGE } from './data/ko';
 import { PAPER_QUESTIONS } from './data/papers';
 import { PAPER_SUBJECTS, firstPaperId } from './data/paperSubjects';
@@ -15,7 +18,9 @@ import { questionInRagTopic } from './data/topicAliases';
 import type { KnowledgeEntry, PaperQuestion } from './data/schema';
 import { clampConfig, loadPomo, modeMinutes, nextAfterFinish, savePomo } from './pomodoro';
 import type { PomoTarget } from './pomodoro';
-import { findSubtopic, subtopicSelectHtml } from './taskLinks';
+import { finishCalendarImport, readCalendarFile } from './calendarFiles';
+import { syncStudyActivity } from './profileStore';
+import { findSubtopic, subjectRagCounts, subtopicSelectHtml } from './taskLinks';
 import {
   applyTheme, checkedPoints, customPaperId, customPaperKey, dismissNotice, gradeFromPoints, loadActiveAttempt, loadCustomPapers,
   loadExamPlan, loadHistory, loadMistakes, loadMocks, loadPrefs, newId, questionTotal, readStore, recordMistakesFromAttempt, removeStore,
@@ -27,15 +32,18 @@ import {
 import { aiHintForQuestion, aiMarkAnswer, aiPointsToAwards, aiPointsToChecks, continueEssayCoach, finalEssayAudit, isEssayQuestion, isMatchingQuestion, startEssayCoach } from './marking';
 import { autoMarkPaper, autoMarkQuestion, summarizeAutoMark, type AutoMarkOutcome } from './autoMark';
 import { defaultBoardFor } from './examSchemes';
-import { allQuestions, customQuestions, findQuestion, questionsForPaper } from './paperBank';
+import { allQuestions, customQuestions, findQuestion, questionAllowedForProfile, questionsForPaper } from './paperBank';
 import { blankDraftQuestion, blankImportDraft, draftsToQuestions, extractPdfText, parsePaperJson, parsePaperText, type ImportDraft } from './paperImport';
 import {
-  BLOCK_MINUTES, defaultRevisionSubjects, exportTimetableIcs, hhmmFromMinutes, importIcsText, loadCalendar, loadRevisionStore,
-  loadUserEvents, minutesOf, normalizeRevisionConfig, saveCalendar, saveRevisionStore, saveUserEvents,
-  type RevisionConfig, type RevisionOverride, type UserEvent,
+  BLOCK_MINUTES, DEFAULT_SESSION_MINUTES, SESSION_MINUTE_OPTIONS, autoBlocksForLoads, defaultLoadFor, defaultRevisionSubjects, defaultWeeklyPlan,
+  exportTimetableIcs, hhmmFromMinutes, loadCalendar, loadRevisionStore, loadUserEvents, loadWeeklyPlan, minutesOf,
+  normalizeRevisionConfig, saveCalendar, saveRevisionStore, saveUserEvents, saveWeeklyPlan,
+  type RevisionConfig, type RevisionOverride, type UserEvent, type WeeklyBlock,
 } from './revision';
+import { WP_GRID_END, WP_GRID_START, WP_SCALE } from './weeklyPlanDrag';
+import { TOUR_STEPS } from './tour';
 import { STUDY_LIST, loadTaskLists, taskListInfo, taskViewsFor } from './taskSystem';
-import { getMusic, playSpotify, setMusicTrack, setMusicVolume, setSpotifyUrl, spotifyEmbedUrl, stopAllMusic, stopSpotify, toggleMusic } from './music';
+import { cycleSpotifyPosition, getMusic, hideSpotify, playSpotify, setMusicTrack, setMusicVolume, setSpotifyUrl, showSpotify, spotifyEmbedUrl, stopAllMusic, stopSpotify, toggleMusic, toggleSpotifyCollapsed } from './music';
 import { setSpotifyDraft, setSpotifyError } from './views/music';
 import { downloadFile, todayKey } from './ui';
 import { currentPlan } from './views/timetable';
@@ -193,13 +201,18 @@ function clearStudyTarget(app: App): void {
 
 function subjectTab(app: App, subjectId: string, tab: string): void {
   const sp = app.ui.subjectPage;
-  const next = tab === 'organisers' || tab === 'flashcards' || tab === 'papers' || tab === 'notes' ? tab : 'rag';
+  const next = tab === 'organisers' || tab === 'flashcards' || tab === 'papers' || tab === 'notes' || tab === 'coursework' ? tab : 'rag';
   sp.id = subjectId || sp.id;
   if (!sp.id) return;
   sp.tab = next;
   if (next === 'papers') {
-    app.ui.papers.subjectId = paperWorkspaceId(sp.id);
+    const paperSubjectId = paperWorkspaceId(sp.id);
+    app.ui.papers.subjectId = paperSubjectId;
     app.ui.papers.attempt = null;
+    // Start the subject's exam practice on the student's own tier, not the tier left from another subject.
+    const profile = app.ws.profile;
+    const tiered = ['mathematics', 'combined-science', 'biology', 'chemistry', 'physics'].includes(paperSubjectId);
+    app.ui.papers.tier = tiered && profile ? (paperSubjectId === 'mathematics' ? profile.maths_tier : profile.science_tier) : 'all';
   }
   if (next === 'flashcards') app.ui.recallSubject = sp.id;
   if (next === 'notes') {
@@ -280,11 +293,13 @@ function subjectNewCard(app: App, ds: DOMStringMap): void {
     }
     const topicTitle = ds.topicTitle || '';
     const subtopicTitle = ds.subtopicTitle || '';
+    const placement = { paperId: ds.paper || '', topicId: ds.topicId || '', subtopicId: ds.subtopicId || '' };
     const tags = [subjectId, topicTitle, subtopicTitle]
       .filter(Boolean)
       .map((v) => v.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''))
       .filter((v, i, arr) => v && arr.indexOf(v) === i)
       .slice(0, 4);
+    tags.push(...placementTags(placement));
     app.ui.cardDraft = {
       deck_id: deck.id,
       card_type: 'basic',
@@ -292,6 +307,7 @@ function subjectNewCard(app: App, ds: DOMStringMap): void {
       back: '',
       explanation: '',
       tags: tags.join(', '),
+      placement: encodePlacement(placement.paperId, placement.topicId, placement.subtopicId),
       context: subtopicTitle || topicTitle || subject.name,
     };
     app.ui.modal = 'card';
@@ -306,9 +322,58 @@ function subjectAiCards(app: App, ds: DOMStringMap): void {
   const subjectId = ds.subject || app.ui.subjectPage.id || '';
   if (!subjectId) return;
   const subject = app.catalog.find((s) => s.id === subjectId);
-  const deck = activeDecks(app.ws).find((d) => d.subject_id === subjectId);
+  const isScience = ['biology', 'chemistry', 'physics'].includes(subjectId);
+  const deck = activeDecks(app.ws).find((d) => d.subject_id === subjectId)
+    || (isScience && app.ws.profile?.science_route === 'combined' ? activeDecks(app.ws).find((d) => d.subject_id === 'combined-science') : undefined);
   const topic = [ds.topicTitle || '', ds.subtopicTitle || ''].filter(Boolean).join(' — ') || subject?.name || '';
-  openAiCards(app, { subjectId, deckId: deck?.id || '', topic, count: 8 });
+  openAiCards(app, {
+    subjectId,
+    deckId: deck?.id || '',
+    topic,
+    count: 8,
+    paperId: ds.paper || '',
+    topicId: ds.topicId || '',
+    subtopicId: ds.subtopicId || '',
+  });
+}
+
+/** Test yourself on one paper, topic, subtopic or the unplaced cards, even when they are not due. */
+function startCardGroup(app: App, ds: DOMStringMap): void {
+  const subjectId = ds.subject || app.ui.subjectPage.id || '';
+  if (!subjectId) return;
+  const sheets = sheetsForSubject(app, subjectId);
+  const cards = cardsForSubject(app.ws, subjectId);
+  const placed = placeCards(cards, sheets).filter((p) => !p.card.suspended);
+  const group: CardGroupFilter = {
+    paperId: ds.paper || '',
+    topicId: ds.topic || '',
+    subtopicId: ds.subtopic || '',
+    other: ds.other === '1',
+  };
+  const chosen = cardsInGroup(placed, group).map((p) => p.card);
+  if (chosen.length === 0) {
+    app.toast('There are no cards in that group yet.', 'info');
+    return;
+  }
+  let paperTitle = '';
+  let topicTitle = '';
+  let subtopicTitle = '';
+  for (const sheet of sheets) {
+    for (const paper of sheet.papers) {
+      if (paper.id !== group.paperId) continue;
+      paperTitle = paper.title;
+      for (const topic of paper.topics) {
+        if (topic.id !== group.topicId) continue;
+        topicTitle = topic.title;
+        const sub = topic.subtopics.find((x) => x.id === group.subtopicId);
+        if (sub) subtopicTitle = sub.title;
+      }
+    }
+  }
+  const subject = subjectInfo(app.catalog, subjectId);
+  const focus = subtopicTitle || topicTitle || paperTitle || (group.other ? 'Other cards' : 'all cards');
+  const modeLabel = `${subject.short_name || subject.name} · Test: ${focus.length > 46 ? `${focus.slice(0, 45).trimEnd()}…` : focus}`;
+  app.startCardSession({ cards: chosen, modeLabel, subjectId });
 }
 
 function subjectPractise(app: App, ds: DOMStringMap): void {
@@ -318,7 +383,7 @@ function subjectPractise(app: App, ds: DOMStringMap): void {
   const p = app.ui.papers;
   const searchIds = subjectId === 'combined-science' ? ['chemistry', 'biology', 'physics'] : [subjectId];
   p.subjectId = searchIds[0];
-  const match = topicTitle ? PAPER_QUESTIONS.find((q) => searchIds.includes(q.subjectId) && questionInRagTopic(q.subjectId, topicTitle, q.topic)) : undefined;
+  const match = topicTitle ? PAPER_QUESTIONS.find((q) => searchIds.includes(q.subjectId) && questionAllowedForProfile(q, app.ws.profile) && questionInRagTopic(q.subjectId, topicTitle, q.topic)) : undefined;
   if (match) p.subjectId = match.subjectId;
   p.paper = match?.paper || firstPaperId(p.subjectId);
   p.topic = match?.topic || 'all';
@@ -390,7 +455,7 @@ function openRagFromEntry(app: App, entry: KnowledgeEntry): void {
 
 function paperPool(app: App): PaperQuestion[] {
   const p = app.ui.papers;
-  let pool = questionsForPaper(p.subjectId, p.paper);
+  let pool = questionsForPaper(p.subjectId, p.paper).filter((q) => questionAllowedForProfile(q, app.ws.profile));
   if (p.topic !== 'all') pool = pool.filter((q) => q.topic === p.topic);
   if (p.tier !== 'all') pool = pool.filter((q) => !q.tier || q.tier === 'both' || q.tier === p.tier);
   return pool;
@@ -702,8 +767,8 @@ async function runAutoMarkPaper(app: App): Promise<void> {
 }
 
 async function runHint(app: App, q: PaperQuestion): Promise<void> {
-  if (!isAiConfigured(app.serverInfo)) {
-    app.ui.papers.hint = { open: true, loading: false, text: '', error: 'AI hints are not set up. Add an AI provider key on the server (Settings → AI).' };
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    app.ui.papers.hint = { open: true, loading: false, text: '', error: 'Add your own AI API key in Settings → AI to use AI hints.' };
     app.render();
     return;
   }
@@ -728,8 +793,8 @@ async function runHint(app: App, q: PaperQuestion): Promise<void> {
 async function runCoachStart(app: App, q: PaperQuestion): Promise<void> {
   const attempt = app.ui.papers.attempt;
   if (!attempt) return;
-  if (!isAiConfigured(app.serverInfo)) {
-    app.toast('Essay coaching needs an AI provider in Settings → AI.', 'error');
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    app.toast('Essay coaching needs your own AI API key in Settings → AI.', 'error');
     return;
   }
   if (!isOnline()) {
@@ -765,8 +830,8 @@ async function runCoachSend(app: App, q: PaperQuestion, message: string): Promis
   if (!coach || coach.loading) return;
   const text = message.trim();
   if (!text) return;
-  if (!isAiConfigured(app.serverInfo)) {
-    app.toast('Essay coaching needs an AI provider in Settings → AI.', 'error');
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    app.toast('Essay coaching needs your own AI API key in Settings → AI.', 'error');
     return;
   }
   if (!isOnline()) {
@@ -801,8 +866,8 @@ async function runCoachAudit(app: App, q: PaperQuestion): Promise<void> {
     app.toast('Write your essay first, then run the Grade 9 check.', 'info');
     return;
   }
-  if (!isAiConfigured(app.serverInfo)) {
-    app.toast('AI marking needs an AI provider in Settings → AI.', 'error');
+  if (!isAiConfigured(app.serverInfo, Boolean(app.ui.account?.is_admin))) {
+    app.toast('AI marking needs your own AI API key in Settings → AI.', 'error');
     return;
   }
   if (!isOnline()) {
@@ -1057,28 +1122,21 @@ async function handleCalendarFile(app: App, input: HTMLInputElement): Promise<vo
   const file = input.files?.[0];
   input.value = '';
   if (!file) return;
-  try {
-    const text = await file.text();
-    const res = importIcsText(text, app.catalog, Date.now(), file.name);
-    if (!res.ok) {
-      app.ui.timetableNotice = { message: res.error, ok: false };
-      app.toast(res.error, 'error');
-      app.render();
-      return;
-    }
-    saveCalendar(res.calendar);
-    app.ui.timetable.weekOffset = 0;
-    const mapped = res.calendar.events.filter((e) => e.k).length;
-    const message = `Imported ${res.calendar.events.length} events from ${file.name} (${mapped} matched to subjects). School timetable is on.`;
-    app.ui.timetableNotice = { message, ok: true };
-    app.toast('School calendar imported. Timetable on.', 'success');
+  const res = await readCalendarFile(file, app.catalog);
+  if (res.status === 'pick') {
+    app.ui.calendarPick = { choices: res.choices, source: 'calendar' };
+    app.ui.modal = 'calendar-pick';
     app.render();
-  } catch {
-    const message = 'Could not read that file. Choose a school calendar .ics file.';
-    app.ui.timetableNotice = { message, ok: false };
-    app.toast(message, 'error');
-    app.render();
+    return;
   }
+  if (res.status === 'error') {
+    app.ui.timetableNotice = { message: res.message, ok: false };
+    app.toast(res.message, 'error');
+    app.render();
+    return;
+  }
+  // Save the calendar and return to the Timetable tab in Settings so the result is visible.
+  finishCalendarImport(app, res.choice.name, res.choice.calendar);
 }
 
 function saveRevisionConfig(app: App, patch: (config: RevisionConfig) => RevisionConfig): RevisionConfig {
@@ -1098,6 +1156,8 @@ function logFocusSession(app: App, minutes: number): void {
   store.log.push({ at: Date.now(), minutes, mode: 'focus', subjectId: store.target?.subjectId || store.subjectId, label });
   store.log = store.log.slice(-200);
   savePomo(store);
+  // Fill the shared weekly total and streak by themselves: upload the new session now.
+  void syncStudyActivity(app);
 }
 
 function setFocusMode(app: App, mode: PomodoroMode, resetRound = false): void {
@@ -1409,7 +1469,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       const subjectId = ds.subject || 'chemistry';
       const topic = ds.topic || 'all';
       app.ui.papers.subjectId = subjectId;
-      const match = topic !== 'all' ? PAPER_QUESTIONS.find((q) => q.subjectId === subjectId && questionInRagTopic(subjectId, topic, q.topic)) : undefined;
+      const match = topic !== 'all' ? PAPER_QUESTIONS.find((q) => q.subjectId === subjectId && questionAllowedForProfile(q, app.ws.profile) && questionInRagTopic(subjectId, topic, q.topic)) : undefined;
       app.ui.papers.paper = match?.paper || firstPaperId(subjectId);
       app.ui.papers.topic = match?.topic || 'all';
       app.ui.papers.tier = 'all';
@@ -2022,6 +2082,34 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       dismissNotice(id);
       app.render();
       return true;
+    case 'tour-start':
+      app.ui.modal = null;
+      app.ui.calTray = null;
+      app.ui.weeklyEdit = null;
+      dismissNotice('welcome');
+      app.ui.tour = { step: 0 };
+      app.render();
+      return true;
+    case 'tour-next': {
+      if (!app.ui.tour) return true;
+      if (app.ui.tour.step >= TOUR_STEPS.length - 1) {
+        app.ui.tour = null;
+      } else {
+        app.ui.tour = { step: app.ui.tour.step + 1 };
+      }
+      app.render();
+      return true;
+    }
+    case 'tour-back':
+      if (app.ui.tour && app.ui.tour.step > 0) {
+        app.ui.tour = { step: app.ui.tour.step - 1 };
+        app.render();
+      }
+      return true;
+    case 'tour-skip':
+      app.ui.tour = null;
+      app.render();
+      return true;
     case 'markdown-help-toggle':
       app.ui.notes.showMarkdownHelp = !app.ui.notes.showMarkdownHelp;
       app.render();
@@ -2225,12 +2313,119 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
     case 'cal-event-open-task':
       openTaskEditorById(app, id);
       return true;
+    case 'open-revision-plan':
+      app.ui.modal = 'revision-plan';
+      app.ui.calTray = null;
+      app.render();
+      return true;
+    case 'open-weekly-plan':
+      app.ui.modal = 'weekly-plan';
+      app.ui.weeklyEdit = null;
+      app.ui.calTray = null;
+      app.render();
+      return true;
+    case 'wp-add': {
+      const kind = ds.kind === 'busy' ? 'busy' : 'study';
+      app.ui.weeklyEdit = { id: null, day: 0, start: '16:00', end: '17:00', kind, title: '', subjectId: '' };
+      app.render();
+      return true;
+    }
+    case 'wp-slot': {
+      const day = Math.max(0, Math.min(6, Number(ds.day) || 0));
+      const grid = document.querySelector('.wp-grid') as HTMLElement | null;
+      const scale = Number(grid?.dataset.scale) || WP_SCALE;
+      const rect = target.getBoundingClientRect();
+      const y = event ? event.clientY - rect.top : 0;
+      let startMin = WP_GRID_START + Math.round((y / scale) / 15) * 15;
+      startMin = Math.max(WP_GRID_START, Math.min(WP_GRID_END - 60, startMin));
+      const endMin = Math.min(WP_GRID_END, startMin + 60);
+      app.ui.weeklyEdit = { id: null, day, start: hhmmFromMinutes(startMin), end: hhmmFromMinutes(endMin), kind: 'study', title: '', subjectId: '' };
+      app.render();
+      return true;
+    }
+    case 'wp-edit': {
+      const blockId = ds.wpId || id;
+      const block = loadWeeklyPlan().blocks.find((b) => b.id === blockId);
+      if (!block) return true;
+      app.ui.weeklyEdit = {
+        id: block.id,
+        day: block.day,
+        start: block.start,
+        end: block.end,
+        kind: block.kind,
+        title: block.kind === 'study' && block.title === 'Study' ? '' : block.title,
+        subjectId: block.subjectId || '',
+      };
+      app.render();
+      return true;
+    }
+    case 'wp-cancel':
+      app.ui.weeklyEdit = null;
+      app.render();
+      return true;
+    case 'wp-delete': {
+      const plan = loadWeeklyPlan();
+      const next = plan.blocks.filter((b) => b.id !== id);
+      if (next.length === plan.blocks.length) return true;
+      saveWeeklyPlan({ version: 1, blocks: next });
+      app.ui.weeklyEdit = null;
+      app.render();
+      app.toast('Block removed from your weekly plan.', 'info');
+      return true;
+    }
+    case 'wp-reset':
+      saveWeeklyPlan(defaultWeeklyPlan());
+      app.ui.weeklyEdit = null;
+      app.render();
+      app.toast('Weekly plan reset to school 08:00–17:00, Monday to Friday.', 'success');
+      return true;
+    case 'rev-preset': {
+      // Quick presets in the Edit revision timetable popup: change the radio buttons only,
+      // so the student can check the result and press Save.
+      const form = document.querySelector('form[data-form="revision-plan"]') as HTMLFormElement | null;
+      if (!form) return true;
+      const names = Array.from(new Set(Array.from(form.querySelectorAll<HTMLInputElement>('input[data-change="revision-priority"]')).map((el) => el.name)));
+      const ids = names.map((n) => n.replace(/^load-/, '')).filter(Boolean);
+      const current = readRevisionFormLoads(form);
+      // Subjects the student has paused stay paused; presets only change active subjects.
+      const activeIds = ids.filter((sid) => (current[sid] ?? defaultLoadFor(sid)) > 0);
+      const next: Record<string, number> = {};
+      if (ds.preset === 'weakest' && activeIds.length > 0) {
+        // More red and amber RAG ratings means the subject needs more time.
+        const scored = activeIds
+          .map((sid) => {
+            const counts = subjectRagCounts(app, sid);
+            return { id: sid, weak: counts.red * 3 + counts.amber };
+          })
+          .sort((a, b) => b.weak - a.weak);
+        const boosted = Math.max(1, Math.ceil(scored.length / 3));
+        scored.forEach((entry, i) => {
+          next[entry.id] = entry.weak === 0 ? 1 : i < boosted ? 3 : 2;
+        });
+      } else {
+        for (const sid of activeIds) next[sid] = 2;
+      }
+      for (const sid of activeIds) {
+        const value = String(next[sid] ?? 2);
+        const input = form.querySelector<HTMLInputElement>(`input[name="load-${sid}"][value="${value}"]`);
+        if (input) input.checked = true;
+      }
+      refreshRevisionPreview(form);
+      app.toast(
+        ds.preset === 'weakest'
+          ? 'Subjects with the most red and amber topics are set to High. Check the list, then save.'
+          : 'Active subjects are set to Normal. Check the list, then save.',
+        'info',
+      );
+      return true;
+    }
     case 'cal-tips-dismiss':
-      try { localStorage.setItem('keystone.calendar.tips.v1', '1'); } catch { /* ignore */ }
+      if (app.ui.modal === 'cal-tips') app.ui.modal = null;
       app.render();
       return true;
     case 'cal-tips-show':
-      try { localStorage.removeItem('keystone.calendar.tips.v1'); } catch { /* ignore */ }
+      app.ui.modal = 'cal-tips';
+      app.ui.calTray = null;
       app.render();
       return true;
     case 'tt-open': {
@@ -2245,6 +2440,11 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       app.ui.modal = 'settings';
       app.ui.settingsTab = 'timetable';
       app.ui.calTray = null;
+      app.render();
+      return true;
+    case 'open-timetable-import':
+      app.ui.modal = 'timetable-import';
+      app.ui.timetableNotice = null;
       app.render();
       return true;
     case 'tt-pick-calendar': {
@@ -2280,6 +2480,14 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
     }
     case 'rev-randomise': {
       const seed = Math.floor(Math.random() * 900000) + 1000;
+      const form = document.querySelector('form[data-form="revision-plan"]') as HTMLFormElement | null;
+      const seedInput = form?.querySelector<HTMLInputElement>('input[name="seed"]');
+      if (seedInput) {
+        // Inside the popup: shuffle the order when the student saves.
+        seedInput.value = String(seed);
+        app.toast('Subject order shuffled. Save the timetable to see the new order.', 'info');
+        return true;
+      }
       saveRevisionConfig(app, (c) => ({ ...c, seed }));
       app.toast('Revision plan shuffled. Each subject gets a new order.', 'success');
       app.render();
@@ -2344,7 +2552,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       setSpotifyError('');
       setSpotifyUrl(raw);
       playSpotify();
-      app.toast('Spotify player opened in the corner.', 'success');
+      app.toast('Spotify player ready.', 'success');
       app.render();
       return true;
     }
@@ -2361,6 +2569,55 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       app.render();
       return true;
     }
+    case 'music-spotify-show': {
+      showSpotify();
+      setSpotifyError('');
+      app.render();
+      return true;
+    }
+    case 'music-spotify-hide': {
+      hideSpotify();
+      app.render();
+      return true;
+    }
+    case 'music-spotify-collapse': {
+      toggleSpotifyCollapsed();
+      app.render();
+      return true;
+    }
+    case 'music-spotify-move': {
+      cycleSpotifyPosition();
+      app.render();
+      return true;
+    }
+
+    // ---------------- Coursework tracker ----------------
+    case 'coursework-toggle': {
+      const subjectId = ds.subject || app.ui.subjectPage.id || '';
+      if (!subjectId || !isCourseworkSubject(subjectId) || !id) return true;
+      const state = loadCoursework(subjectId);
+      const item = state.items.find((x) => x.id === id);
+      if (!item) return true;
+      item.done = !item.done;
+      saveCoursework(subjectId, state);
+      app.render();
+      return true;
+    }
+    case 'coursework-delete': {
+      const subjectId = ds.subject || app.ui.subjectPage.id || '';
+      if (!subjectId || !isCourseworkSubject(subjectId) || !id) return true;
+      const state = loadCoursework(subjectId);
+      const next = state.items.filter((x) => x.id !== id);
+      if (next.length === state.items.length) return true;
+      state.items = next;
+      saveCoursework(subjectId, state);
+      app.toast('Task removed from your coursework tracker.', 'info');
+      app.render();
+      return true;
+    }
+    case 'start-card-group':
+      startCardGroup(app, ds);
+      return true;
 
     // ---------------- Export the school timetable for Google Calendar ----------------
     case 'tt-export-ics': {
@@ -2389,6 +2646,8 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
     // ---------------- Menu, account, tutor ----------------
     case 'open-menu':
       app.ui.modal = 'menu';
+      // Opening the menu checks for new messages and friend requests, so the bell shows them at once.
+      if (app.ui.account) void import('./profileStore').then((m) => m.refreshSocial(app));
       app.render();
       return true;
     case 'tutor-knowledge':
@@ -2399,7 +2658,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       void signOut(app);
       return true;
     case 'cloud-sync-now':
-      void app.syncCloud(true);
+      void app.syncNow();
       return true;
     default:
       return false;
@@ -2428,8 +2687,14 @@ async function signOut(app: App): Promise<void> {
   clearAuthToken();
   clearAccountCache();
   setGuestMode(false);
+  // Stop the Android background inbox check: there is no signed-in account any more.
+  try {
+    const { syncNativeBackground } = await import('./notifications');
+    await syncNativeBackground();
+  } catch { /* ignore */ }
   const optedOut = app.ui.account?.settings.cloud_sync === false;
   app.ui.account = null;
+  resetAccountPanels(app);
   app.ui.modal = null;
   lastRagRow = null;
   if (synced) {
@@ -2442,7 +2707,7 @@ async function signOut(app: App): Promise<void> {
   }
   // Offline or the last sync failed: keep this device's copy, but mark it as belonging to a
   // signed-out account so the next account that signs in here starts clean instead of inheriting it.
-  saveCloudMeta({ ...before, serverUrl: before.serverUrl || '', connected: false, code: accountCode, cursor: 0, sessionToken: '' });
+  saveCloudMeta({ ...before, connected: false, code: accountCode, cursor: 0, sessionToken: '' });
   app.ui.cloudStatus = 'offline';
   app.ui.cloudMessage = '';
   app.ui.authGate = true;
@@ -2536,6 +2801,33 @@ export function handleStudyInput(app: App, el: HTMLInputElement | HTMLTextAreaEl
 }
 
 /** Change events (selects). Returns true when handled. */
+/** Read the priority radios in the Edit revision timetable popup as a loads map. */
+function readRevisionFormLoads(form: HTMLFormElement): Record<string, number> {
+  const loads: Record<string, number> = {};
+  const data = new FormData(form);
+  for (const [key, value] of data.entries()) {
+    if (!key.startsWith('load-')) continue;
+    const id = key.slice(5);
+    const n = Number(value);
+    if (id && (n === 0 || n === 1 || n === 2 || n === 3)) loads[id] = n;
+  }
+  return loads;
+}
+
+/** Live preview in the popup: how many blocks the chosen priorities will plan each day. */
+function refreshRevisionPreview(form: HTMLFormElement): void {
+  const loads = readRevisionFormLoads(form);
+  const auto = autoBlocksForLoads(loads, Object.keys(loads));
+  const school = document.getElementById('rev-auto-school');
+  const holiday = document.getElementById('rev-auto-holiday');
+  if (school) school.textContent = String(auto.school);
+  if (holiday) holiday.textContent = String(auto.holiday);
+  form.querySelectorAll<HTMLInputElement>('input[data-change="revision-priority"]').forEach((input) => {
+    const label = input.closest('.rev-priority-opt');
+    label?.classList.toggle('is-on', input.checked);
+  });
+}
+
 export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean {
   if (el.id === 'timetable-input' || el.id === 'settings-timetable-input') {
     void handleCalendarFile(app, el as HTMLInputElement);
@@ -2547,6 +2839,34 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
     app.render();
     return true;
   }
+  if (kind === 'ai-cards-subject') {
+    const d = app.ui.aiCards;
+    if (!d) return false;
+    const form = el.closest('form');
+    if (form) {
+      const value = (name: string) => (form.querySelector(`[name="${name}"]`) as HTMLInputElement | HTMLSelectElement | null)?.value || '';
+      d.subjectId = el.value || d.subjectId;
+      d.topic = value('topic').trim();
+      d.notes = value('notes').trim();
+      d.count = Math.max(1, Math.min(12, Number(value('count')) || d.count));
+      const style = value('style');
+      d.style = style === 'basic' || style === 'cloze' ? style : 'mixed';
+      d.paperId = '';
+      d.topicId = '';
+      d.subtopicId = '';
+      d.cards = [];
+      d.error = '';
+      const isScience = ['biology', 'chemistry', 'physics'].includes(d.subjectId);
+      const deck = activeDecks(app.ws).find((x) => x.subject_id === d.subjectId)
+        || (isScience && app.ws.profile?.science_route === 'combined' ? activeDecks(app.ws).find((x) => x.subject_id === 'combined-science') : undefined);
+      // No matching deck yet: leave it empty so the modal says a new deck will be created.
+      d.deckId = deck ? deck.id : '';
+    } else {
+      d.subjectId = el.value || d.subjectId;
+    }
+    app.render();
+    return true;
+  }
   if (kind === 'rev-block-subject') {
     const subjectId = el.value || '';
     app.ui.revBlockSubject = subjectId;
@@ -2555,6 +2875,11 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
     const info = app.catalog.find((s) => s.id === subjectId);
     const nameEl = document.querySelector('.cal-modal-summary strong');
     if (info && nameEl) nameEl.textContent = info.name;
+    return true;
+  }
+  if (kind === 'revision-priority') {
+    const form = el.closest('form') as HTMLFormElement | null;
+    if (form) refreshRevisionPreview(form);
     return true;
   }
   if (kind === 'papers-topic') {
@@ -2641,6 +2966,32 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
 /** Form submit events. Returns true when handled. */
 export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<boolean> {
   if (await handleKoForm(app, form)) return true;
+  if (form.dataset.form === 'coursework-add') {
+    const fd = new FormData(form);
+    const subjectId = String(fd.get('subject_id') || app.ui.subjectPage.id || '');
+    const title = String(fd.get('title') || '').trim().slice(0, 180);
+    if (!subjectId || !isCourseworkSubject(subjectId) || !title) {
+      app.toast('Write a task first.', 'error');
+      return true;
+    }
+    const rawComponent = String(fd.get('component') || 'c1');
+    const component: CourseworkComponent = rawComponent === 'c2' || rawComponent === 'general' ? rawComponent : 'c1';
+    const rawAo = String(fd.get('ao') || 'All');
+    const ao: CourseworkAo = rawAo === 'AO1' || rawAo === 'AO2' || rawAo === 'AO3' || rawAo === 'AO4' ? rawAo : 'All';
+    const state = loadCoursework(subjectId);
+    state.items.push({
+      id: newCourseworkItemId(),
+      title,
+      component,
+      ao,
+      due: String(fd.get('due') || '').slice(0, 10),
+      done: false,
+    });
+    saveCoursework(subjectId, state);
+    app.toast('Task added to your coursework tracker.', 'success');
+    app.render();
+    return true;
+  }
   if (form.dataset.form === 'profile-prefs') {
     return saveProfilePrefsFromForm(app, form);
   }
@@ -2822,28 +3173,70 @@ export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<
     revealTrayTask(newId);
     return true;
   }
-  if (form.dataset.form === 'revision-plan') {
+  if (form.dataset.form === 'weekly-block') {
     const data = new FormData(form);
-    const subjects = data.getAll('subjects').filter((v): v is string => typeof v === 'string' && v.length > 0);
-    if (subjects.length === 0) {
-      app.toast('Choose at least one subject for your revision plan.', 'error');
+    const id = String(data.get('id') || '');
+    const kind = String(data.get('kind')) === 'busy' ? 'busy' : 'study';
+    const day = Math.max(0, Math.min(6, Math.round(Number(data.get('day')) || 0)));
+    const start = String(data.get('start') || '').slice(0, 5);
+    const end = String(data.get('end') || '').slice(0, 5);
+    const title = String(data.get('title') || '').trim().slice(0, 40);
+    const subjectRaw = String(data.get('subject_id') || '');
+    if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end) || minutesOf(end) <= minutesOf(start)) {
+      app.toast('Choose a start and end time. The end time must be after the start.', 'error');
       return true;
     }
+    const plan = loadWeeklyPlan();
+    const block: WeeklyBlock = {
+      id: id || `wb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      day,
+      start,
+      end,
+      kind,
+      title: title || (kind === 'busy' ? 'Away' : 'Study'),
+      subjectId: kind === 'study' && subjectRaw ? subjectRaw.slice(0, 60) : null,
+    };
+    const blocks = id ? plan.blocks.map((b) => (b.id === id ? block : b)) : [...plan.blocks, block];
+    saveWeeklyPlan({ version: 1, blocks });
+    app.ui.weeklyEdit = null;
+    app.render();
+    app.toast(id ? 'Weekly block saved. It repeats every week.' : kind === 'busy' ? 'Away time added to your weekly plan.' : 'Study block added to your weekly plan.', 'success');
+    return true;
+  }
+  if (form.dataset.form === 'revision-plan') {
+    const data = new FormData(form);
     const fallback = defaultRevisionSubjects(subjectIds(app.ws.profile));
     const store = loadRevisionStore();
-    // Keep the per-subject loads and session lengths saved in Settings when the plan is rebuilt.
-    const cfg = normalizeRevisionConfig({
-      subjects,
-      schoolBlocks: Number(data.get('schoolBlocks')),
-      holidayBlocks: Number(data.get('holidayBlocks')),
-      seed: Number(data.get('seed')),
-      loads: store.config?.loads,
-      minutes: store.config?.minutes,
-    }, fallback);
+    const base = normalizeRevisionConfig(store.config, fallback);
+    // The popup lists every subject in the profile (plus any saved earlier).
+    const pool = Array.from(new Set([...fallback, ...base.subjects]));
+    const loads: Record<string, number> = { ...base.loads };
+    for (const sid of pool) {
+      const raw = Number(data.get(`load-${sid}`));
+      if (raw === 0 || raw === 1 || raw === 2 || raw === 3) loads[sid] = raw;
+    }
+    const activeIds = pool.filter((sid) => (loads[sid] ?? defaultLoadFor(sid)) > 0);
+    if (activeIds.length === 0) {
+      app.toast('Keep at least one subject at Light, Normal or High so Keystone has something to plan.', 'error');
+      return true;
+    }
+    const minutesRaw = Number(data.get('minutes'));
+    const minutes = SESSION_MINUTE_OPTIONS.includes(minutesRaw) ? minutesRaw : DEFAULT_SESSION_MINUTES;
+    const nextMinutes: Record<string, number> = { ...base.minutes };
+    for (const sid of pool) nextMinutes[sid] = minutes;
+    const cfg = normalizeRevisionConfig(
+      { ...base, subjects: pool.length ? pool : fallback, seed: Number(data.get('seed')), loads, minutes: nextMinutes },
+      fallback,
+    );
     store.config = cfg;
     saveRevisionStore(store);
+    app.ui.modal = null;
     app.render();
-    app.toast('Revision plan saved.', 'success');
+    const auto = autoBlocksForLoads(cfg.loads, cfg.subjects);
+    app.toast(
+      `Revision timetable saved. About ${auto.school} block${auto.school === 1 ? '' : 's'} on a school day and ${auto.holiday} on free days.`,
+      'success',
+    );
     return true;
   }
   if (form.dataset.form === 'revision-block') {

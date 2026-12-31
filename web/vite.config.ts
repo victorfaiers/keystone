@@ -73,6 +73,8 @@ export default defineConfig({
         // The app shell is served at /app/; the public welcome page is served at /.
         main: resolve(rootDir, 'index.html'),
         landing: resolve(rootDir, 'landing.html'),
+        terms: resolve(rootDir, 'terms.html'),
+        privacy: resolve(rootDir, 'privacy.html'),
       },
     },
   },

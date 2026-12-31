@@ -1,6 +1,7 @@
 import type { App } from '../app';
 import type { Subject } from '../types';
 import { esc, icon, matchesSearch, plural, tint } from '../ui';
+import type { OnboardingStep } from '../uistate';
 
 export const OPTION_CATEGORIES = [
   'Humanities & Social Sciences',
@@ -11,32 +12,37 @@ export const OPTION_CATEGORIES = [
   'Cambridge Nationals',
 ];
 
-const FEATURED_OPTIONS = [
-  'cambridge-national-it',
-  'cambridge-national-imedia',
-  'cambridge-national-enterprise-marketing',
-];
-
-const STEP_LABELS: { n: 1 | 2 | 3; label: string }[] = [
+const STEP_LABELS: { n: OnboardingStep; label: string }[] = [
   { n: 1, label: 'Basics' },
-  { n: 2, label: 'Your core' },
+  { n: 2, label: 'Core' },
   { n: 3, label: 'Options' },
+  { n: 4, label: 'Timetable' },
+  { n: 5, label: 'Review' },
 ];
 
-function steps(current: 1 | 2 | 3): string {
-  return `<ol class="ob-steps" aria-label="Setup progress">
-    ${STEP_LABELS.map((s) => `<li class="ob-step ${s.n === current ? 'is-current' : ''} ${s.n < current ? 'is-done' : ''}">
-      <span class="ob-step-num">${s.n < current ? icon('check') : s.n}</span>
-      <span>${s.label}</span>
+/** A new setup has five steps. Editing an existing profile only changes the first three. */
+export function onboardingStepCount(editing: boolean): number {
+  return editing ? 3 : 5;
+}
+
+function steps(app: App): string {
+  const d = app.ui.onboarding!;
+  const total = onboardingStepCount(d.editing);
+  const items = STEP_LABELS.filter((s) => s.n <= total);
+  return `<ol class="ob-steps ob-steps-${total}" aria-label="Setup progress">
+    ${items.map((s) => `<li class="ob-step ${s.n === d.step ? 'is-current' : ''} ${s.n < d.step ? 'is-done' : ''}" ${s.n === d.step ? 'aria-current="step"' : ''}>
+      <span class="ob-step-num">${s.n < d.step ? icon('check') : s.n}</span>
+      <span class="ob-step-label">${s.label}</span>
     </li>`).join('<li class="ob-step-line" aria-hidden="true"></li>')}
   </ol>`;
 }
 
 function stepOne(app: App): string {
   const d = app.ui.onboarding!;
+  const total = onboardingStepCount(d.editing);
   const years = ['Year 9', 'Year 10', 'Year 11', 'Year 12'];
   return `<div class="ob-pane">
-    <p class="eyebrow">Step 1 of 3</p>
+    <p class="eyebrow">Step 1 of ${total}</p>
     <h1 class="ob-title">Let's set up <em>your desk.</em></h1>
     <p class="ob-lede">A few details so Keystone can count down to your exams and pitch revision at the right level.</p>
 
@@ -51,16 +57,8 @@ function stepOne(app: App): string {
 
     <label class="field-label" for="ob-exam">When does your first exam start? <span class="field-hint">You can change this any time.</span></label>
     <input class="input input-lg" id="ob-exam" data-ob="exam_date" type="date" value="${esc(d.exam_date)}" />
-    <p class="field-help">${icon('calendar-days')} We use this for your countdown and weekly plan. Most summer GCSEs start in mid-May.</p>
-    ${d.error ? `<p class="form-error" role="alert">${icon('circle-alert')} ${esc(d.error)}</p>` : ''}
-    ${d.editing ? '' : `<div class="ob-sync-alt">
-      <span class="ob-sync-icon">${icon('cloud')}</span>
-      <div><strong>Already have an account?</strong><small>Log in and this device will fill itself with your subjects, cards and notes.</small></div>
-      <div class="head-actions" style="width:auto;gap:8px">
-        <button type="button" class="btn btn-secondary btn-sm" data-action="ob-sync">${icon('log-in')} Log in</button>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="auth-gate-sync">${icon('key-round')} Sync without an account</button>
-      </div>
-    </div>`}
+    <p class="field-help">${icon('calendar-days')} <span>We use this for your countdown and weekly plan. Most summer GCSEs start in mid-May.</span></p>
+    ${d.error ? `<p class="form-error" role="alert">${icon('circle-alert')} <span>${esc(d.error)}</span></p>` : ''}
   </div>`;
 }
 
@@ -79,8 +77,9 @@ function tierCard(field: 'maths_tier' | 'science_tier', value: 'foundation' | 'h
 
 function stepTwo(app: App): string {
   const d = app.ui.onboarding!;
+  const total = onboardingStepCount(d.editing);
   return `<div class="ob-pane">
-    <p class="eyebrow">Step 2 of 3</p>
+    <p class="eyebrow">Step 2 of ${total}</p>
     <h1 class="ob-title">Shape <em>your core.</em></h1>
     <p class="ob-lede">English Language is always included. Tell us which tiers and science route you are entered for.</p>
 
@@ -160,6 +159,7 @@ function optionCard(app: App, s: Subject, selected: boolean, full: boolean): str
 
 function stepThree(app: App): string {
   const d = app.ui.onboarding!;
+  const total = onboardingStepCount(d.editing);
   const options = app.catalog.filter((s) => !s.is_core);
   const full = d.options.length >= 6;
   const query = d.search.trim().toLowerCase();
@@ -182,21 +182,9 @@ function stepThree(app: App): string {
     : `<div class="option-grid">${visible.map((s) => optionCard(app, s, d.options.includes(s.id), full)).join('')}</div>`;
 
   return `<div class="ob-pane ob-pane-options">
-    <p class="eyebrow">Step 3 of 3</p>
+    <p class="eyebrow">Step 3 of ${total}</p>
     <h1 class="ob-title">Choose <em>your options.</em></h1>
     <p class="ob-lede">Pick what fills your option blocks. Most students choose 3 or 4 — you can choose up to 6 and change them later.</p>
-
-    <div class="featured-row">
-      <span class="featured-label">${icon('sparkles')} Vocational picks</span>
-      ${FEATURED_OPTIONS.map((id) => {
-        const s = options.find((o) => o.id === id);
-        if (!s) return '';
-        const selected = d.options.includes(id);
-        return `<button type="button" class="featured-chip ${selected ? 'is-selected' : ''}" data-action="ob-toggle-option" data-id="${id}" aria-pressed="${selected}" ${!selected && full ? 'disabled' : ''}>
-          ${icon(selected ? 'check' : 'plus')} ${esc(s.short_name)}
-        </button>`;
-      }).join('')}
-    </div>
 
     <div class="option-toolbar">
       <div class="search-field">
@@ -222,22 +210,109 @@ function stepThree(app: App): string {
         ${selectedChips.map((s) => `<button type="button" class="selected-chip" data-action="ob-toggle-option" data-id="${esc(s.id)}" title="Remove ${esc(s.name)}" style="--chip:${s.color}">
           <span class="chip-dot"></span>${esc(s.short_name)} ${icon('x')}
         </button>`).join('')}
-      </div>` : `<p class="selected-empty">Choose from the list above, or tap a vocational pick. You can also skip this and add options later.</p>`}
+      </div>` : `<p class="selected-empty">Choose from the list above. You can add or change options later in Settings.</p>`}
     </div>
-    ${d.error ? `<p class="form-error" role="alert">${icon('circle-alert')} ${esc(d.error)}</p>` : ''}
+    ${d.error ? `<p class="form-error" role="alert">${icon('circle-alert')} <span>${esc(d.error)}</span></p>` : ''}
+  </div>`;
+}
+
+function stepFour(app: App): string {
+  const d = app.ui.onboarding!;
+  const hasFile = Boolean(d.timetableText);
+  return `<div class="ob-pane">
+    <p class="eyebrow">Step 4 of 5 · Optional</p>
+    <h1 class="ob-title">Add your <em>school timetable.</em></h1>
+    <p class="ob-lede">Choose the calendar file your school exports. It can be an <code>.ics</code> file or the <code>.zip</code> file from Google Calendar — Keystone opens the zip for you. Lessons become timed blocks beside your revision. Not ready? Press Continue and add it later in Settings → Timetable.</p>
+
+    <div class="ob-upload ${hasFile ? 'has-file' : ''} ${d.timetableError ? 'has-error' : ''}">
+      <span class="ob-upload-icon">${icon(hasFile ? 'calendar-check' : 'calendar-days')}</span>
+      <div class="ob-upload-copy">
+        ${hasFile
+          ? `<strong>${esc(d.timetableName || 'school-calendar.ics')}</strong><small>${esc(d.timetableInfo)}</small>`
+          : `<strong>School calendar file</strong><small>No file chosen yet. Timed events become lessons; all-day events are ignored.</small>`}
+      </div>
+      <div class="ob-upload-actions">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="ob-pick-timetable">${icon('upload')} ${hasFile ? 'Choose another file' : 'Choose .ics or .zip file'}</button>
+        ${hasFile ? `<button type="button" class="btn btn-ghost btn-sm" data-action="ob-clear-timetable">${icon('x')} Remove</button>` : ''}
+        <input type="file" id="ob-timetable-input" accept=".ics,.ical,.zip,text/calendar,application/zip,application/x-zip-compressed" hidden />
+      </div>
+    </div>
+    ${d.timetableError ? `<p class="form-error" role="alert">${icon('circle-alert')} <span>${esc(d.timetableError)}</span></p>` : ''}
+
+    <div class="ob-tt-actions">
+      <button type="button" class="btn btn-secondary btn-sm" data-action="open-timetable-guide">${icon('circle-help')} How do I get my timetable?</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="open-weekly-plan">${icon('calendar-days')} Plan my week by hand</button>
+    </div>
+
+    <ul class="ob-points">
+      <li>${icon('check')} <span>Lesson names such as “Maths” or “Chemistry” link to your Keystone subjects.</span></li>
+      <li>${icon('check')} <span>You can replace, turn off or remove the timetable any time in Settings → Timetable.</span></li>
+      <li>${icon('check')} <span>No timetable? Set your school times, clubs and study blocks in Calendar → Edit weekly plan.</span></li>
+    </ul>
+  </div>`;
+}
+
+function reviewDate(value: string): string {
+  const date = new Date(`${value}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return value || 'Not set';
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function reviewRow(title: string, value: string, step: OnboardingStep): string {
+  return `<div class="ob-review-row">
+    <div class="ob-review-copy">
+      <span class="ob-review-label">${esc(title)}</span>
+      <div class="ob-review-value">${value}</div>
+    </div>
+    <button type="button" class="btn btn-ghost btn-sm" data-action="ob-goto" data-step="${step}">${icon('pencil')} Edit</button>
+  </div>`;
+}
+
+function stepFive(app: App): string {
+  const d = app.ui.onboarding!;
+  const optionNames = d.options
+    .map((id) => app.catalog.find((s) => s.id === id)?.short_name || id)
+    .map((name) => `<span class="ob-review-chip">${esc(name)}</span>`)
+    .join('');
+  const mathsTier = d.maths_tier === 'higher' ? 'Higher' : 'Foundation';
+  const scienceTier = d.science_tier === 'higher' ? 'Higher' : 'Foundation';
+  const route = d.science_route === 'triple' ? 'Triple Science' : 'Combined Science';
+  const timetableSummary = d.timetableText
+    ? `<strong>${esc(d.timetableName || 'school-calendar.ics')}</strong> · ${esc(d.timetableInfo)}`
+    : 'Not added yet — you can add it later in Settings → Timetable, or plan your week by hand in Calendar.';
+  return `<div class="ob-pane">
+    <p class="eyebrow">Step 5 of 5</p>
+    <h1 class="ob-title">Ready to <em>build your desk?</em></h1>
+    <p class="ob-lede">Check your setup below. Use Edit to change anything before Keystone builds your subjects, starter cards and revision plan.</p>
+
+    <div class="ob-review">
+      ${reviewRow('You', `${esc(d.name.trim() || 'Student')} · ${esc(d.year_group.trim() || 'Year 11')} · exams from ${esc(reviewDate(d.exam_date))}`, 1)}
+      ${reviewRow('Core', `${mathsTier} Maths · ${route} (${scienceTier} tier) · English Literature ${d.english_lit ? 'yes' : 'no'}`, 2)}
+      ${reviewRow('Options', optionNames || 'No options chosen yet — you can add them any time.', 3)}
+      ${reviewRow('School timetable', timetableSummary, 4)}
+    </div>
+    ${d.error ? `<p class="form-error" role="alert">${icon('circle-alert')} <span>${esc(d.error)}</span></p>` : ''}
   </div>`;
 }
 
 export function renderOnboarding(app: App): string {
   const d = app.ui.onboarding;
   if (!d) return '';
-  const isLast = d.step === 3;
+  const total = onboardingStepCount(d.editing);
+  const isLast = d.step === total;
   const backButton = d.step > 1
     ? `<button type="button" class="btn btn-ghost" data-action="ob-back">${icon('arrow-left')} Back</button>`
     : d.editing
       ? `<button type="button" class="btn btn-ghost" data-action="ob-cancel">Cancel</button>`
       : '<span></span>';
-  const nextLabel = isLast ? (d.editing ? 'Save my subjects' : 'Build my study desk') : 'Continue';
+  let nextLabel = 'Continue';
+  if (isLast) nextLabel = d.editing ? 'Save my subjects' : 'Build my study desk';
+  else if (d.step === 4 && d.timetableText) nextLabel = 'Import and continue';
+  const pane = d.step === 1 ? stepOne(app)
+    : d.step === 2 ? stepTwo(app)
+      : d.step === 3 ? stepThree(app)
+        : d.step === 4 ? stepFour(app)
+          : stepFive(app);
   return `<div class="onboarding">
     <aside class="ob-brand">
       <div class="brand brand-light">
@@ -259,16 +334,15 @@ export function renderOnboarding(app: App): string {
     </aside>
     <form class="ob-main" data-form="onboarding" novalidate>
       <header class="ob-top">
-        ${steps(d.step)}
+        ${steps(app)}
         ${d.editing ? `<button type="button" class="icon-btn" data-action="ob-cancel" aria-label="Cancel editing">${icon('x')}</button>` : ''}
       </header>
       <div class="ob-body">
-        ${d.step === 1 ? stepOne(app) : d.step === 2 ? stepTwo(app) : stepThree(app)}
+        ${pane}
       </div>
       <footer class="ob-actions">
         ${backButton}
         <div class="ob-actions-right">
-          ${!isLast && d.step === 1 ? `<button type="button" class="btn btn-text" data-action="ob-skip">Skip for now</button>` : ''}
           <button type="submit" class="btn btn-primary btn-lg" ${d.saving ? 'disabled' : ''}>
             ${d.saving ? `${icon('loader-circle', 'spin')} Saving…` : `${nextLabel} ${icon('arrow-right')}`}
           </button>

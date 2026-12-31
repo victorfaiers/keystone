@@ -3,7 +3,7 @@ name = "keystone-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Keystone sync server, P2P relay, AI proxy and static web host."
+description = "Keystone sync server, AI proxy and static web host."
 
 [lib]
 name = "keystone_server"
@@ -16,7 +16,7 @@ path = "src/main.rs"
 [dependencies]
 keystone-core.workspace = true
 axum = { version = "0.8", features = ["ws"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "signal", "sync", "time", "fs", "io-util"] }
 tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip", "trace"] }
 serde.workspace = true
 serde_json.workspace = true

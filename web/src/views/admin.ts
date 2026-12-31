@@ -1,19 +1,25 @@
 import type { App } from '../app';
-import type { AdminAccount, AdminCheck, FeedbackItem } from '../types';
+import type { AdminAccount, AdminCheck, AdminReport, FeedbackItem } from '../types';
 import type { AdminTab } from '../uistate';
 import { AI_PROVIDER_PRESETS, adminCan, adminTabAllowed, permissionLabel, providerKeyFor } from '../actions-admin';
 import { esc, fmtRelative, icon, plural } from '../ui';
 import { modalHeader } from './sync';
+import { adminEmailPanel } from './account';
+import { roleChip, roleInfo } from '../profileStore';
 
 const TABS: { id: AdminTab; label: string; icon: string; perm: string }[] = [
   { id: 'overview', label: 'Overview & health', icon: 'shield-check', perm: '' },
   { id: 'accounts', label: 'Accounts', icon: 'users', perm: 'accounts' },
   { id: 'backups', label: 'Backups', icon: 'database', perm: 'backups' },
   { id: 'ai', label: 'AI config', icon: 'sparkles', perm: 'ai' },
+  { id: 'email', label: 'Email', icon: 'mail', perm: 'server' },
   { id: 'feedback', label: 'Feedback', icon: 'message-square', perm: 'feedback' },
+  { id: 'reports', label: 'Reports', icon: 'flag', perm: 'accounts' },
   { id: 'server', label: 'Server', icon: 'server', perm: 'server' },
 ];
 
+// Must match the server's ADMIN_PERMISSIONS whitelist exactly: an unknown key would be dropped
+// and an empty list means "all permissions", so never send a key the server does not know.
 const ALL_PERMISSIONS = ['backups', 'accounts', 'health', 'ai', 'server', 'feedback'];
 
 function formatSize(bytes: number): string {
@@ -100,13 +106,13 @@ function accountCard(app: App, a: AdminAccount): string {
     ? `<span class="admin-owner-badge">${icon('shield-check')} Owner</span>`
     : a.role === 'admin'
       ? `<span class="admin-owner-badge is-admin">${icon('key-round')} Admin</span>`
-      : `<span class="admin-tag">User</span>`;
+      : roleChip(a.role);
   const tags = (a.tags || []).map((t) => `<span class="admin-tag ${t.toLowerCase() === 'owner' ? 'is-owner' : ''}">${esc(t)}</span>`).join('');
   const permText = isOwner
     ? 'All admin permissions'
     : a.role === 'admin'
       ? (a.permissions.includes('*') ? 'All admin permissions' : a.permissions.map(permissionLabel).join(', ') || 'No panel permissions')
-      : 'No admin access';
+      : `${roleInfo(a.role).label} · no admin access`;
   const busy = ui.busy === 'accounts';
   const editForm = editing
     ? `<form class="admin-edit-grid" data-form="admin-account">
@@ -114,8 +120,10 @@ function accountCard(app: App, a: AdminAccount): string {
         <div class="field"><label class="field-label" for="adm-user-${esc(a.id)}">Username</label><input class="input" id="adm-user-${esc(a.id)}" name="username" type="text" maxlength="40" value="${esc(a.username)}" ${busy ? 'disabled' : ''} /></div>
         <div class="field"><label class="field-label" for="adm-role-${esc(a.id)}">Role</label>
           ${isOwner ? `<input class="input" type="text" value="Owner (cannot be changed)" disabled />` : `<select class="select" id="adm-role-${esc(a.id)}" name="role" ${busy ? 'disabled' : ''}>
-            <option value="user" ${a.role === 'user' ? 'selected' : ''}>User</option>
-            <option value="admin" ${a.role === 'admin' ? 'selected' : ''}>Admin (can open this panel)</option>
+            <option value="free" ${a.role === 'free' ? 'selected' : ''}>Free Plan (default)</option>
+            <option value="pro" ${a.role === 'pro' ? 'selected' : ''}>PRO — 120 AI requests a day, longer answers</option>
+            <option value="vip" ${a.role === 'vip' ? 'selected' : ''}>VIP — unlimited AI requests</option>
+            <option value="admin" ${a.role === 'admin' ? 'selected' : ''}>Admin — can open this panel</option>
           </select>`}
         </div>
         <div class="field"><label class="field-label" for="adm-tags-${esc(a.id)}">Tags <small>comma separated</small></label><input class="input" id="adm-tags-${esc(a.id)}" name="tags" type="text" placeholder="Year 11, Prefect" value="${esc((a.tags || []).filter((t) => !(isOwner && t.toLowerCase() === 'owner')).join(', '))}" ${busy ? 'disabled' : ''} /></div>
@@ -134,9 +142,9 @@ function accountCard(app: App, a: AdminAccount): string {
         </div>
         <div class="admin-card-tags">${roleBadge}${tags}</div>
       </div>
-      <div class="admin-backup-meta">${icon('key-round')} ${esc(permText)}</div>
+      <div class="admin-backup-meta">${icon(a.role === 'vip' ? 'gem' : a.role === 'pro' ? 'star' : a.role === 'free' ? 'user-round' : 'key-round')} ${esc(permText)}</div>
       ${editing ? editForm : `<div class="admin-card-actions">
-        ${!a.deleted ? `<button type="button" class="btn btn-secondary btn-sm" data-action="admin-account-edit" data-id="${esc(a.id)}" ${busy ? 'disabled' : ''}>${icon('pencil')} Edit username, tags &amp; permissions</button>` : ''}
+        ${!a.deleted ? `<button type="button" class="btn btn-secondary btn-sm" data-action="admin-account-edit" data-id="${esc(a.id)}" ${busy ? 'disabled' : ''}>${icon('pencil')} Edit role, tags &amp; permissions</button>` : ''}
         ${a.deleted ? `<button type="button" class="btn btn-primary btn-sm" data-action="admin-account-restore" data-id="${esc(a.id)}" ${busy ? 'disabled' : ''}>${icon('rotate-ccw')} Restore account</button>` : ''}
         ${!isOwner && !isSelf ? `<button type="button" class="btn btn-ghost btn-sm danger-text" data-action="admin-account-delete" data-id="${esc(a.id)}" ${busy ? 'disabled' : ''}>${icon('trash-2')} Delete</button>` : ''}
       </div>`}
@@ -174,7 +182,7 @@ function accountsHtml(app: App): string {
       <h4 class="field-label" style="margin:0">Active accounts</h4>
       ${active.length ? active.map((a) => accountCard(app, a)).join('') : '<div class="empty-soft"><p>No active accounts yet.</p></div>'}
     </div>
-    <p class="field-help">${icon('info')} <span>Deleting an account from this panel signs it out everywhere and keeps it for 3 days so you can restore it above. After 3 days it is permanently removed with its stored work. Tags and usernames show in the app next to the account. The owner account cannot be deleted or demoted.</span></p>`;
+    <p class="field-help">${icon('info')} <span><strong>Plans:</strong> every new account starts on the Free Plan (15 AI requests a day). Give PRO (120 a day) or VIP (unlimited) to unlock more server AI. Admin opens this panel; Owner is the server founder. Plans also give a rank badge on the profile. Deleting an account signs it out everywhere and keeps it for 3 days so you can restore it above. The owner account cannot be deleted or demoted.</span></p>`;
 }
 
 // ----------------------------- backups -----------------------------
@@ -225,7 +233,7 @@ function aiHtml(app: App): string {
   return `<div class="admin-head">
       <div>
         <h3>${icon('sparkles')} AI config</h3>
-        <p>Set up the AI provider once. Every signed-in user gets the tutor, flashcards, hints and marking automatically.</p>
+        <p>Set up the AI provider for admin accounts. Normal accounts never see these settings: they add their own API key in Settings → AI, kept on their device.</p>
       </div>
       ${refreshButton(app)}
     </div>
@@ -233,7 +241,7 @@ function aiHtml(app: App): string {
       <span class="chat-status-dot ${ready ? 'is-online' : ''}"></span>
       <div>
         <strong>${ready ? `AI is on · ${esc(ui.ai?.provider || '')}${ui.ai?.model ? ` · ${esc(ui.ai.model)}` : ''}` : 'AI is not set up yet'}</strong>
-        <span>${ready ? 'Users never see these settings or the key. Changes apply straight away, with no restart.' : 'Pick a provider, paste its API key and save. The app then switches AI features on for everyone.'}</span>
+        <span>${ready ? 'Normal users never see these settings or the key. Admin accounts use this server AI when they have no own key saved. Changes apply straight away, with no restart.' : 'Pick a provider, paste its API key and save. Admin accounts can then use AI without their own key.'}</span>
       </div>
     </div>
     <form class="admin-ai-form settings-block" data-form="admin-ai-config">
@@ -260,9 +268,9 @@ function aiHtml(app: App): string {
       </div>
       <div class="admin-actions">
         <button type="submit" class="btn btn-primary btn-sm" ${busy ? 'disabled' : ''}>${icon(busy ? 'loader-circle' : 'check', busy ? 'spin' : '')} ${busy ? 'Saving…' : 'Save AI settings'}</button>
-        ${ready ? `<button type="button" class="btn btn-secondary btn-sm" data-action="ai-test">${icon('plug')} Test AI connection</button>` : ''}
+        ${ready ? `<button type="button" class="btn btn-secondary btn-sm" data-action="ai-server-test">${icon('plug')} Test server AI</button>` : ''}
       </div>
-      ${app.ui.aiTest.message ? `<div class="ai-test-result ${app.ui.aiTest.ok === true ? 'is-ok' : app.ui.aiTest.ok === false ? 'is-error' : ''}">${icon(app.ui.aiTest.ok === true ? 'circle-check' : app.ui.aiTest.ok === false ? 'circle-alert' : 'loader-circle')} <span>${esc(app.ui.aiTest.message)}</span></div>` : ''}
+      ${app.ui.aiServerTest?.message ? `<div class="ai-test-result ${app.ui.aiServerTest.ok === true ? 'is-ok' : app.ui.aiServerTest.ok === false ? 'is-error' : ''}">${icon(app.ui.aiServerTest.ok === true ? 'circle-check' : app.ui.aiServerTest.ok === false ? 'circle-alert' : 'loader-circle')} <span>${esc(app.ui.aiServerTest.message)}</span></div>` : ''}
       ${ui.aiSavedToFile ? '' : `<p class="field-help">${icon('info')} <span>This server has no AI settings file, so the settings last until the server restarts.</span></p>`}
     </form>`;
 }
@@ -301,6 +309,59 @@ function feedbackHtml(app: App): string {
       ${open.map(card).join('')}
       ${done.map(card).join('')}
       ${ui.feedback.length === 0 ? `<div class="empty-soft"><p>No feedback yet. Students can send ideas and bug reports from Help, Settings or the More menu.</p></div>` : ''}
+    </div>`;
+}
+
+// ----------------------------- reports -----------------------------
+
+function reportReasonLabel(reason: string): string {
+  switch (reason) {
+    case 'harassment': return 'Harassment or bullying';
+    case 'spam': return 'Spam or unwanted requests';
+    case 'inappropriate': return 'Inappropriate name, picture or bio';
+    case 'fake_account': return 'Fake account or impersonation';
+    default: return 'Something else';
+  }
+}
+
+function reportsHtml(app: App): string {
+  const ui = app.ui.admin;
+  const open = ui.reports.filter((r) => r.status === 'open');
+  const closed = ui.reports.filter((r) => r.status !== 'open');
+  const card = (r: AdminReport): string => {
+    const id = esc(r.id);
+    const statusTag = r.status === 'resolved'
+      ? '<span class="admin-tag">Resolved</span>'
+      : r.status === 'dismissed'
+        ? '<span class="admin-tag">Dismissed</span>'
+        : '<span class="admin-owner-badge is-admin">Open</span>';
+    return `<div class="admin-card">
+      <div class="admin-card-top">
+        <div class="admin-card-who">
+          <strong>${icon('flag')} ${esc(reportReasonLabel(r.reason))} ${statusTag}</strong>
+          <small>Reporter: ${esc(r.reporter_name || 'Unknown')} (@${esc(r.reporter_username || 'unknown')}) · Target: ${esc(r.target_name || 'Unknown')} (@${esc(r.target_username || 'unknown')}) · ${esc(fmtRelative(r.created_at))}</small>
+        </div>
+        <div class="admin-card-actions">
+          <button type="button" class="btn btn-secondary btn-sm" data-action="admin-report-status" data-id="${id}" data-status="resolved" ${r.status === 'resolved' ? 'disabled' : ''}>${icon('check')} Resolve</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="admin-report-status" data-id="${id}" data-status="dismissed" ${r.status === 'dismissed' ? 'disabled' : ''}>${icon('x')} Dismiss</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="admin-report-status" data-id="${id}" data-status="open" ${r.status === 'open' ? 'disabled' : ''}>${icon('rotate-ccw')} Reopen</button>
+        </div>
+      </div>
+      ${r.note ? `<div class="admin-feedback-msg">${esc(r.note)}</div>` : ''}
+      <p class="field-help">${icon('info')} <span>Reporter ID: <code>${esc(r.reporter)}</code> · Target ID: <code>${esc(r.target)}</code>. To stop contact, the student can block the account from their friends list. Blocking hides both profiles from each other and cancels the friendship.</span></p>
+    </div>`;
+  };
+  return `<div class="admin-head">
+      <div>
+        <h3>${icon('flag')} Safety reports</h3>
+        <p>${plural(open.length, 'open report')} · ${closed.length} handled. Students send these from the Friends panel: harassment, spam, inappropriate content, fake accounts or other.</p>
+      </div>
+      ${refreshButton(app)}
+    </div>
+    <div class="admin-list">
+      ${open.map(card).join('')}
+      ${closed.map(card).join('')}
+      ${ui.reports.length === 0 ? `<div class="empty-soft"><p>No reports yet. Students can report an account from Friends with the flag button.</p></div>` : ''}
     </div>`;
 }
 
@@ -352,7 +413,7 @@ export function renderAdminModal(app: App): string {
   const roleBadge = owner
     ? `<span class="admin-owner-badge">${icon('shield-check')} Owner</span>`
     : `<span class="admin-owner-badge is-admin">${icon('key-round')} Admin</span>`;
-  const content = tab === 'accounts' ? accountsHtml(app) : tab === 'backups' ? backupsHtml(app) : tab === 'ai' ? aiHtml(app) : tab === 'feedback' ? feedbackHtml(app) : tab === 'server' ? serverHtml(app) : overviewHtml(app);
+  const content = tab === 'accounts' ? accountsHtml(app) : tab === 'backups' ? backupsHtml(app) : tab === 'ai' ? aiHtml(app) : tab === 'email' ? adminEmailPanel(app) : tab === 'feedback' ? feedbackHtml(app) : tab === 'reports' ? reportsHtml(app) : tab === 'server' ? serverHtml(app) : overviewHtml(app);
   return `<div class="modal-backdrop" data-action="modal-backdrop">
     <div class="modal modal-xl" role="dialog" aria-modal="true" aria-label="Admin panel">
       ${modalHeader(`Admin · @${account.user.username || account.user.name || 'account'}`, 'Admin <em>panel.</em>')}

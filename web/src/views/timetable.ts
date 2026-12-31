@@ -4,11 +4,16 @@ import { esc, icon, plural, tint, todayKey } from '../ui';
 import { subtopicSelectHtml } from '../taskLinks';
 import { taskViewsFor } from '../taskSystem';
 import {
-  MAX_BLOCKS_PER_DAY, buildWeekPlan, dateFromKey, defaultRevisionSubjects, hhmmFromMinutes, loadCalendar,
-  loadRevisionStore, loadUserEvents, minutesOf, mondayOf, normalizeRevisionConfig, revisionLoad, weekdayIndex,
-  type RevisionBlock, type RevisionConfig, type RevisionOverride, type SchoolCalendar, type SchoolEvent, type UserEvent, type WeekPlan,
+  DEFAULT_SESSION_MINUTES, MAX_BLOCKS_PER_DAY, REVISION_LOAD_OPTIONS, SESSION_MINUTE_OPTIONS, buildWeekPlan, dateFromKey,
+  defaultRevisionSubjects, defaultWeeklyPlan, hhmmFromMinutes, loadCalendar, loadRevisionStore, loadUserEvents, loadWeeklyPlan, minutesOf, mondayOf,
+  normalizeRevisionConfig, revisionLoad, revisionMinutes, weekdayIndex, weeklyBlockTargets,
+  type RevisionBlock, type RevisionConfig, type RevisionOverride, type SchoolCalendar, type SchoolEvent, type UserEvent, type WeekPlan, type WeeklyBlock,
 } from '../revision';
+import type { WeeklyBlockDraft } from '../uistate';
 import { modalHeader } from './sync';
+import { timetableGuideHtml, timetableSetupHelpHtml } from '../timetableSetup';
+import { WP_GRID_END, WP_GRID_START, WP_SCALE } from '../weeklyPlanDrag';
+import '../styles/ux-timetable.css';
 
 const DAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const DAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -41,12 +46,13 @@ export function currentPlan(app: App, now = new Date()) {
   const store = loadRevisionStore();
   const calendar: SchoolCalendar | null = loadCalendar();
   const userEvents = loadUserEvents();
+  const weekly = loadWeeklyPlan();
   const fallback = defaultRevisionSubjects(subjectIds(app.ws.profile));
   const config: RevisionConfig = normalizeRevisionConfig(store.config, fallback);
   const weekOffset = app.ui.timetable.weekOffset;
   const mondayMs = mondayOf(now) + weekOffset * 7 * DAY_MS;
-  const plan: WeekPlan = buildWeekPlan(mondayMs, config, calendar, store.overrides, now, userEvents);
-  return { store, calendar, userEvents, config, plan };
+  const plan: WeekPlan = buildWeekPlan(mondayMs, config, calendar, store.overrides, now, userEvents, weekly);
+  return { store, calendar, userEvents, weekly, config, plan };
 }
 
 function fmtTimeRange(mins: number): string {
@@ -134,6 +140,22 @@ function eventsOnDay(app: App, events: SchoolEvent[], rangeStart: number): strin
     .join('');
 }
 
+/** Away time from the repeating weekly plan, drawn as a soft band behind lessons and blocks. */
+function awayOnDay(items: WeeklyBlock[], rangeStart: number): string {
+  if (items.length === 0) return '';
+  return items
+    .map((b) => {
+      const start = minutesOf(b.start);
+      const end = minutesOf(b.end);
+      const top = (Math.max(start, rangeStart) - rangeStart) * SCALE;
+      const span = Math.min(end, rangeStart + 24 * 60) - Math.max(start, rangeStart);
+      if (span <= 0) return '';
+      const height = Math.max(12, span * SCALE - 2);
+      return `<div class="cal-away" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px" title="${esc(b.title)} · ${esc(b.start)}–${esc(b.end)} · away time from your weekly plan"><span>${esc(b.title)} · ${esc(b.start)}–${esc(b.end)}</span></div>`;
+    })
+    .join('');
+}
+
 function blocksOnDay(app: App, blocks: RevisionBlock[], rangeStart: number): string {
   return blocks
     .map((b) => {
@@ -200,15 +222,11 @@ function weekBadge(plan: WeekPlan, calendar: SchoolCalendar | null): { text: str
 
 function tipsHtml(): string {
   return `<section class="cal-tips" aria-label="How to plan your week">
-    <div class="cal-tips-head">
-      <span class="cal-tips-icon">${icon('lightbulb')}</span>
-      <strong>Plan by hand</strong>
-      <button type="button" class="cal-tips-close" data-action="cal-tips-dismiss">Got it</button>
-    </div>
     <ol class="cal-tips-list">
-      <li><span class="cal-tips-num">1</span><p><strong>Click free time</strong> to add a task or event.</p></li>
-      <li><span class="cal-tips-num">2</span><p><strong>Drag a task</strong> onto a block to link it, or free time to book it. On a phone, tap a task first.</p></li>
-      <li><span class="cal-tips-num">3</span><p><strong>Click a block</strong> to edit it or add a new task for that block.</p></li>
+      <li><span class="cal-tips-num">1</span><p><strong>Click or tap free time</strong> to add a task or event.</p></li>
+      <li><span class="cal-tips-num">2</span><p><strong>Drag a task</strong> onto a block to link it, or onto free time to book it. On a phone, tap a task first.</p></li>
+      <li><span class="cal-tips-num">3</span><p><strong>Click or tap a revision block</strong> to change its subject, link a task or mark it done.</p></li>
+      <li><span class="cal-tips-num">4</span><p><strong>Change your priorities</strong> any time with <strong>Edit revision timetable</strong>: Light, Normal, High or Paused decides how many blocks fill each day and which subjects get them.</p></li>
     </ol>
   </section>`;
 }
@@ -285,7 +303,7 @@ export function renderTimetable(app: App): string {
   const offset = app.ui.timetable.weekOffset;
   const todayDate = todayKey();
   const badge = weekBadge(plan, calendar);
-  const notice = app.ui.timetableNotice;
+  const notice = app.ui.timetableNotice || { message: '', ok: null };
 
   const first = dateFromKey(plan.days[0].date);
   const last = dateFromKey(plan.days[6].date);
@@ -337,28 +355,16 @@ export function renderTimetable(app: App): string {
     const free = day.noLessons;
     return `<div class="cal-col ${isToday ? 'is-today' : ''} ${weekend ? 'is-weekend' : ''} ${free ? 'is-free-day' : ''}" style="height:${gridHeight}px" data-action="cal-slot" data-date="${day.date}" data-range-start="${rangeStart}" data-scale="${SCALE}" title="Click to add a task or event">
       ${free ? '<span class="cal-free">No lessons</span>' : ''}
+      ${awayOnDay(day.away, rangeStart)}
       ${eventsOnDay(app, day.events, rangeStart)}
       ${blocksOnDay(app, day.blocks, rangeStart)}
       ${userEventsOnDay(app, day.userEvents, rangeStart)}
     </div>`;
   }).join('');
 
-  // ----- school calendar status / import card -----
+  // ----- school calendar status card (shown only when a saved timetable is turned off) -----
   let calendarCard = '';
-  if (!calendar) {
-    calendarCard = `<div class="cal-setup panel">
-      <span class="cal-setup-icon">${icon('upload')}</span>
-      <div class="cal-setup-copy">
-        <p class="eyebrow">School timetable</p>
-        <h2>Add your school timetable <span class="cal-setup-optional">optional</span></h2>
-        <p>Import your school <code>.ics</code> file to show lessons beside your blocks. You can plan without it.</p>
-        <div class="cal-setup-actions">
-          <button type="button" class="btn btn-primary btn-sm" data-action="tt-pick-calendar">${icon('upload')} Choose .ics file</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-action="open-timetable-settings">${icon('settings')} Timetable settings</button>
-        </div>
-      </div>
-    </div>`;
-  } else if (!calendar.enabled) {
+  if (calendar && !calendar.enabled) {
     calendarCard = `<div class="cal-setup panel">
       <span class="cal-setup-icon">${icon('calendar')}</span>
       <div class="cal-setup-copy">
@@ -374,113 +380,32 @@ export function renderTimetable(app: App): string {
   }
 
   const blockCountText = (n: number) => `${n} ${n === 1 ? 'block' : 'blocks'} a day`;
+  const targets = weeklyBlockTargets(config);
   const weekMeta = calendarActive
     ? plan.kind === 'school'
-      ? `${plural(plan.lessonCount, 'lesson')} · ${blockCountText(config.schoolBlocks)} after school`
-      : `No lessons · ${blockCountText(config.holidayBlocks)} from 10:00`
-    : `${blockCountText(config.schoolBlocks)} on weekdays · ${config.holidayBlocks} at weekends`;
+      ? `${plural(plan.lessonCount, 'lesson')} · ${blockCountText(targets.school)} after school`
+      : `No lessons · ${blockCountText(targets.holiday)} from 10:00`
+    : `${blockCountText(targets.school)} on weekdays · ${targets.holiday} at weekends`;
 
-  // ----- revision plan form -----
-  const pool = profilePool(app, config.subjects);
-  const subjectChecks = pool
-    .map((id) => {
-      const info = subjectInfo(app.catalog, id);
-      const checked = config.subjects.includes(id);
-      return `<label class="cal-subject-check ${checked ? 'is-checked' : ''}" style="--c:${info.color};--ct:${tint(info.color, 0.12)}">
-        <input type="checkbox" name="subjects" value="${esc(id)}" ${checked ? 'checked' : ''} />
-        <span class="cal-subject-dot"></span>
-        <span>${esc(info.name)}</span>
-      </label>`;
-    })
-    .join('');
-
-  const planForm = `<form class="cal-plan panel" data-form="revision-plan">
-    <div class="cal-panel-head">
-      <div>
-        <p class="eyebrow">Auto plan</p>
-        <h2>Revision plan</h2>
-      </div>
-    </div>
-    <p class="field-help">Keystone spreads your subjects across the week. Paused subjects and session lengths come from Settings → Timetable.</p>
-    <div class="field">
-      <span class="field-label">Subjects</span>
-      ${pool.length ? `<div class="cal-subjects">${subjectChecks}</div>` : `<p class="field-help">Add subjects to your profile first.</p>`}
-    </div>
-    <div class="form-grid-2">
-      <div class="field">
-        <label class="field-label" for="rev-school-blocks">Blocks on a school day</label>
-        <input class="input" id="rev-school-blocks" name="schoolBlocks" type="number" min="0" max="${MAX_BLOCKS_PER_DAY}" step="1" value="${config.schoolBlocks}" />
-      </div>
-      <div class="field">
-        <label class="field-label" for="rev-holiday-blocks">Blocks on a free day</label>
-        <input class="input" id="rev-holiday-blocks" name="holidayBlocks" type="number" min="0" max="${MAX_BLOCKS_PER_DAY}" step="1" value="${config.holidayBlocks}" />
-      </div>
-    </div>
-    <p class="field-help">School blocks start after the last lesson. Free-day blocks start at 10:00.</p>
-    <input type="hidden" name="seed" value="${config.seed}" />
-    <div class="cal-plan-actions">
-      <button type="button" class="btn btn-secondary btn-sm" data-action="rev-randomise">${icon('refresh-cw')} Shuffle subjects</button>
-      <span class="actions-spacer"></span>
-      <button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save plan</button>
-    </div>
-  </form>`;
-
-  // ----- sessions list -----
-  const sessionDays = plan.days.map((day) => {
-    const rows = day.blocks.map((b) => {
-      const info = subjectInfo(app.catalog, b.subjectId);
-      const color = app.catalog.some((s) => s.id === b.subjectId) ? info.color : '#2743e3';
-      const link = blockLink(app, b);
-      return `<div class="cal-session ${b.done ? 'is-done' : ''}" style="--c:${color}">
-        <span class="cal-session-dot"></span>
-        <div class="cal-session-main">
-          <div class="cal-session-line">
-            <strong>${esc(info.name)}</strong>
-            <span class="cal-session-time">${esc(b.start)}–${esc(b.end)}</span>
-            ${b.done ? `<span class="cal-done-tag">${icon('check')} Done</span>` : ''}
-          </div>
-          <small class="${link.text ? '' : 'is-empty'}">${link.text ? esc(link.text) : 'No task or subtopic linked yet'}</small>
-        </div>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="rev-edit-block" data-id="${esc(b.id)}">${icon('pencil')} Edit</button>
-      </div>`;
-    }).join('');
-    if (!rows) return '';
-    const d = dateFromKey(day.date);
-    const label = `${DAY_LONG[day.weekday]} ${d.getDate()} ${d.toLocaleDateString('en-GB', { month: 'short' })}`;
-    return `<div class="cal-session-day">
-      <h4>${esc(label)} <small>${plural(day.blocks.length, 'block')}</small></h4>
-      ${rows}
-    </div>`;
-  }).filter(Boolean).join('');
-
-  const sessions = `<section class="cal-sessions panel">
-    <div class="cal-panel-head">
-      <div>
-        <p class="eyebrow">This week</p>
-        <h2>Revision blocks</h2>
-      </div>
-      <span class="cal-pill">${plural(plan.blockCount, 'block')} · ${durationText(plan.days.reduce((sum, day) => sum + day.blocks.reduce((n, b) => n + (b.endMin - b.startMin), 0), 0))}</span>
-    </div>
-    ${sessionDays || `<div class="empty-state compact">${icon('calendar-days')}<h3>No revision blocks this week</h3><p>Choose a subject and blocks per day in the revision plan.</p></div>`}
-  </section>`;
-
-  const tipsShown = !tipsDismissed();
+  const totalBlockMinutes = plan.days.reduce((sum, day) => sum + day.blocks.reduce((n, b) => n + (b.endMin - b.startMin), 0), 0);
 
   return `<div class="view timetable-view cal-view">
     <header class="view-head cal-head">
       <div>
         <p class="eyebrow">Calendar</p>
         <h1 class="view-title">Your week</h1>
-        <p class="view-sub">Lessons, revision and your own plan. Click a free time to add a task or event.</p>
+        <p class="view-sub">Lessons, revision and your own plan. Click or tap a free time to add a task or event.</p>
       </div>
       <div class="head-actions">
-        <button type="button" class="btn btn-primary" data-action="cal-new-event">${icon('calendar-plus')} Add event</button>
+        <button type="button" class="btn btn-primary" data-action="open-revision-plan">${icon('sliders-horizontal')} Edit revision timetable</button>
+        <button type="button" class="btn btn-secondary" data-action="open-weekly-plan">${icon('calendar-clock')} Weekly plan</button>
+        <button type="button" class="btn btn-secondary" data-action="cal-new-event">${icon('calendar-plus')} Add event</button>
         ${offset !== 0 ? `<button type="button" class="btn btn-secondary" data-action="tt-today">${icon('target')} This week</button>` : ''}
-        <button type="button" class="btn btn-secondary cal-settings-btn" data-action="open-timetable-settings" title="Timetable settings" aria-label="Timetable settings">${icon('settings')} <span>Timetable</span></button>
+        <button type="button" class="btn btn-secondary cal-settings-btn" data-action="open-timetable-settings" title="School timetable settings" aria-label="School timetable settings">${icon('settings')} <span>Timetable</span></button>
       </div>
     </header>
 
-    <input type="file" id="timetable-input" accept=".ics,.ical,text/calendar" hidden />
+    <input type="file" id="timetable-input" accept=".ics,.ical,.zip,text/calendar,application/zip,application/x-zip-compressed" hidden />
 
     ${notice.message ? `<div class="ai-test-result cal-notice ${notice.ok === true ? 'is-ok' : notice.ok === false ? 'is-error' : ''}">${icon(notice.ok === true ? 'circle-check' : notice.ok === false ? 'circle-alert' : 'info')} <span>${esc(notice.message)}</span></div>` : ''}
 
@@ -498,8 +423,6 @@ export function renderTimetable(app: App): string {
       <button type="button" class="tt-nav" data-action="tt-week" data-delta="1" aria-label="Next week">${icon('chevron-right')}</button>
     </div>
 
-    ${tipsShown ? tipsHtml() : ''}
-
     <div class="cal-grid-wrap panel">
       <div class="cal-grid cal-grid-head">
         <div class="cal-corner" aria-hidden="true"></div>
@@ -514,12 +437,8 @@ export function renderTimetable(app: App): string {
       <span><i class="cal-legend-swatch is-lesson"></i> School</span>
       <span><i class="cal-legend-swatch is-revision"></i> Revision block</span>
       <span><i class="cal-legend-swatch is-mine"></i> Your event or task</span>
-      <button type="button" class="cal-legend-tips" data-action="${tipsShown ? 'cal-tips-dismiss' : 'cal-tips-show'}">${icon('circle-help')} ${tipsShown ? 'Hide tips' : 'How to plan'}</button>
-    </div>
-
-    <div class="cal-lower">
-      ${sessions}
-      ${planForm}
+      <span class="cal-legend-count">${icon('calendar-days')} ${plural(plan.blockCount, 'revision block')} this week · ${durationText(totalBlockMinutes)}</span>
+      <button type="button" class="cal-legend-tips" data-action="cal-tips-show">${icon('circle-help')} How to plan</button>
     </div>
 
     <p class="tt-footnote">${icon('info')} <span>Synced to your account. Import your school calendar again when it changes.</span></p>
@@ -695,6 +614,288 @@ export function renderCalendarEventModal(app: App): string {
   return `<div class="modal-backdrop" data-action="modal-backdrop">
     <div class="modal" role="dialog" aria-modal="true" aria-label="${booked ? 'Edit booked task time' : existing ? 'Edit event' : 'New event'}">
       ${header}${body}
+    </div>
+  </div>`;
+}
+
+/** Popup for the revision timetable: subject priorities, block length and quick presets. */
+export function renderRevisionPlanModal(app: App): string {
+  const { config } = currentPlan(app);
+  const fallback = defaultRevisionSubjects(subjectIds(app.ws.profile));
+  // Show every subject in the profile, including paused ones, so they can be switched back on.
+  const pool = Array.from(new Set([...fallback, ...config.subjects]));
+  const targets = weeklyBlockTargets(config);
+  // One shared block length: the most common saved length, or 20 minutes.
+  const minuteCounts = new Map<number, number>();
+  for (const id of pool) {
+    const m = revisionMinutes(config, id);
+    minuteCounts.set(m, (minuteCounts.get(m) || 0) + 1);
+  }
+  let minutes = DEFAULT_SESSION_MINUTES;
+  let bestCount = -1;
+  for (const [m, n] of minuteCounts) {
+    if (n > bestCount) {
+      bestCount = n;
+      minutes = m;
+    }
+  }
+  const rows = pool
+    .map((id) => {
+      const info = subjectInfo(app.catalog, id);
+      const load = revisionLoad(config, id);
+      const pausedByDefault = id === 'art-graphic-communication' && config.loads?.[id] === undefined;
+      return `<div class="rev-priority-row" style="--c:${info.color};--ct:${tint(info.color, 0.12)}">
+        <span class="rev-priority-subject"><span class="rev-priority-dot"></span><span>${esc(info.short_name || info.name)}${pausedByDefault ? ' <small>(paused by default)</small>' : ''}</span></span>
+        <div class="rev-priority-opts" role="radiogroup" aria-label="${esc(info.name)} priority">
+          ${REVISION_LOAD_OPTIONS.map((o) => `<label class="rev-priority-opt rev-priority-${o.value} ${load === o.value ? 'is-on' : ''}" title="${esc(o.hint)}">
+            <input type="radio" name="load-${esc(id)}" value="${o.value}" data-change="revision-priority" ${load === o.value ? 'checked' : ''} />
+            <span>${esc(o.label)}</span>
+          </label>`).join('')}
+        </div>
+      </div>`;
+    })
+    .join('');
+  return `<div class="modal-backdrop" data-action="modal-backdrop">
+    <div class="modal rev-plan-modal" role="dialog" aria-modal="true" aria-label="Edit revision timetable">
+      ${modalHeader('Calendar', 'Edit revision <em>timetable.</em>')}
+      <div class="modal-body">
+        <form class="modal-form" data-form="revision-plan">
+          <input type="hidden" name="seed" value="${config.seed}" />
+          <p class="field-help">Choose how much each subject matters. Keystone fills your calendar to match: <strong>Light</strong> gets a small share, <strong>Normal</strong> a steady one and <strong>High</strong> the most. <strong>Paused</strong> subjects leave the timetable and Smart Mix — flashcards still open by hand.</p>
+          <div class="rev-auto-note" id="rev-auto-note" aria-live="polite">
+            ${icon('sparkles')} <span>About <strong id="rev-auto-school">${targets.school}</strong> block${targets.school === 1 ? '' : 's'} on a school day and <strong id="rev-auto-holiday">${targets.holiday}</strong> on free days.</span>
+          </div>
+          <div class="rev-presets">
+            <span class="field-label">Quick start</span>
+            <div class="rev-preset-actions">
+              <button type="button" class="chip" data-action="rev-preset" data-preset="normal">${icon('sliders-horizontal')} All Normal</button>
+              <button type="button" class="chip" data-action="rev-preset" data-preset="weakest">${icon('target')} Boost weakest</button>
+              <button type="button" class="chip" data-action="rev-randomise">${icon('refresh-cw')} Shuffle order</button>
+            </div>
+          </div>
+          <div class="field">
+            <span class="field-label">Subject priorities</span>
+            <div class="rev-priority-list">${rows || '<p class="field-help">Add subjects to your profile first.</p>'}</div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="rev-block-minutes">Length of one revision block</label>
+            <select class="select" id="rev-block-minutes" name="minutes">
+              ${SESSION_MINUTE_OPTIONS.map((m) => `<option value="${m}" ${m === minutes ? 'selected' : ''}>${m} minutes</option>`).join('')}
+            </select>
+            <p class="field-help">Every subject uses this block length. School-day blocks start after lessons; free-day blocks start at 10:00.</p>
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-action="open-timetable-settings">${icon('settings')} School timetable settings</button>
+            <span class="actions-spacer"></span>
+            <button type="button" class="btn btn-ghost" data-action="close-modal">Cancel</button>
+            <button type="submit" class="btn btn-primary">${icon('check')} Save revision timetable</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>`;
+}
+
+/** Small popup with the "how to plan your week" tips (kept off the calendar page so it stays calm). */
+export function renderCalendarTipsModal(app: App): string {
+  return `<div class="modal-backdrop" data-action="modal-backdrop">
+    <div class="modal modal-sm cal-tips-modal" role="dialog" aria-modal="true" aria-label="How to plan your week">
+      ${modalHeader('Calendar', 'How to plan <em>your week.</em>')}
+      <div class="modal-body">
+        ${tipsHtml()}
+        <div class="modal-actions">
+          <span class="actions-spacer"></span>
+          <button type="button" class="btn btn-primary" data-action="close-modal" data-autofocus>${icon('check')} Got it</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/** Popup for importing or replacing the school timetable from an .ics or Google Calendar .zip file (opened from Settings → Timetable). */
+export function renderTimetableImportModal(app: App): string {
+  const cal = loadCalendar();
+  const notice = app.ui.timetableNotice || { message: '', ok: null };
+  const noticeClass = notice.message ? (notice.ok === false ? 'form-error' : 'field-help') : '';
+  return `<div class="modal-backdrop" data-action="modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Import school timetable">
+      ${modalHeader('Settings · Timetable', 'Import your <em>school timetable.</em>')}
+      <div class="modal-body">
+        <p class="settings-copy">Choose the calendar file your school exports. It can be an <code>.ics</code> file or the <code>.zip</code> file from Google Calendar — Keystone opens the zip for you. Timed events become lessons; all-day events are ignored, and lesson names such as “Maths” or “Chemistry” link to your Keystone subjects.</p>
+        ${cal ? `<div class="settings-note">${icon('calendar')} <span>Current timetable: <strong>${esc(cal.fileName)}</strong> · ${plural(cal.events.length, 'event')}. Importing a new file replaces it.</span></div>` : ''}
+        <div class="tt-import-drop">
+          <span class="tt-import-icon">${icon('upload')}</span>
+          <div class="tt-import-copy"><strong>School calendar file</strong><small>An <code>.ics</code> file or a Google Calendar <code>.zip</code> export</small></div>
+          <button type="button" class="btn btn-primary btn-sm" data-action="tt-pick-calendar" data-autofocus>${icon('upload')} Choose .ics or .zip file</button>
+          <input type="file" id="settings-timetable-input" accept=".ics,.ical,.zip,text/calendar,application/zip,application/x-zip-compressed" hidden />
+        </div>
+        ${notice.message ? `<p class="${noticeClass}" role="${notice.ok === false ? 'alert' : 'status'}">${icon(notice.ok === false ? 'circle-alert' : 'circle-check')} ${esc(notice.message)}</p>` : ''}
+        ${timetableSetupHelpHtml()}
+        <div class="modal-actions">
+          <span class="actions-spacer"></span>
+          <button type="button" class="btn btn-ghost" data-action="open-timetable-settings">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/** Popup shown when the wizard timetable step continues without a file: how to get the timetable and where to add it later. */
+export function renderTimetableGuideModal(app: App): string {
+  const onboarding = Boolean(app.ui.onboarding);
+  return `<div class="modal-backdrop" data-action="modal-backdrop">
+    <div class="modal modal-lg tt-guide-modal" role="dialog" aria-modal="true" aria-label="How to get your school timetable">
+      ${modalHeader('School timetable', 'Get your <em>school timetable.</em>')}
+      <div class="modal-body">
+        ${onboarding
+          ? `<div class="settings-note tt-guide-later">${icon('info')} <span><strong>No timetable added yet.</strong> You can add it later in <strong>Settings → Timetable</strong>. To add it now, follow the steps below. Keystone opens the <code>.zip</code> file from Google Calendar for you — you do not need to unzip it.</span></div>`
+          : `<p class="modal-lede">Follow these steps in Google Calendar on a computer, then choose the downloaded <code>.zip</code> or <code>.ics</code> file.</p>`}
+        ${timetableGuideHtml(true)}
+        <div class="modal-actions">
+          ${onboarding
+            ? `<button type="button" class="btn btn-ghost" data-action="close-modal">Back</button><span class="actions-spacer"></span><button type="button" class="btn btn-secondary" data-action="ob-timetable-later">Continue without a timetable</button><button type="button" class="btn btn-primary" data-action="ob-pick-timetable">${icon('upload')} Choose a file</button>`
+            : `<span class="actions-spacer"></span><button type="button" class="btn btn-primary" data-action="close-modal">Close</button>`}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/** Popup for picking one calendar when a Google Calendar .zip export holds several. */
+export function renderCalendarPickModal(app: App): string {
+  const pick = app.ui.calendarPick;
+  if (!pick) return '';
+  return `<div class="modal-backdrop" data-action="modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="Pick your school calendar">
+      ${modalHeader('School timetable', 'Pick your <em>school calendar.</em>')}
+      <div class="modal-body">
+        <p class="modal-lede">This zip file holds ${pick.choices.length} calendars. Choose the one with your lessons. Timed events become lessons; all-day events are ignored.</p>
+        <div class="cal-pick-list">
+          ${pick.choices.map((c, i) => `<button type="button" class="cal-pick-row" data-action="calendar-pick" data-index="${i}">
+            <span class="cal-pick-icon">${icon('calendar-days')}</span>
+            <span class="cal-pick-copy"><strong>${esc(c.name)}</strong><small>${plural(c.events, 'timed event')}</small></span>
+            ${icon('arrow-right')}
+          </button>`).join('')}
+        </div>
+        <div class="modal-actions">
+          <span class="actions-spacer"></span>
+          <button type="button" class="btn btn-ghost" data-action="calendar-pick-cancel">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+// ----------------------------- weekly plan editor -----------------------------
+
+const WP_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+function wpBlockHtml(app: App, b: WeeklyBlock): string {
+  const start = minutesOf(b.start);
+  const end = minutesOf(b.end);
+  const from = Math.max(start, WP_GRID_START);
+  const to = Math.min(end, WP_GRID_END);
+  if (to <= from) return '';
+  const top = (from - WP_GRID_START) * WP_SCALE + 1;
+  const height = Math.max(18, (to - from) * WP_SCALE - 2);
+  const study = b.kind === 'study';
+  const subject = study && b.subjectId ? app.catalog.find((s) => s.id === b.subjectId) : undefined;
+  const known = Boolean(subject);
+  const color = known && subject ? subject.color : study ? '#0f766e' : '#64748b';
+  const back = known && subject ? tint(subject.color, 0.14) : study ? 'color-mix(in srgb, #0f766e 16%, transparent)' : 'color-mix(in srgb, #64748b 16%, transparent)';
+  const label = study ? (known && subject ? subject.short_name || subject.name : b.title || 'Study') : b.title;
+  const sub = study ? (known && subject && b.title && b.title !== 'Study' ? b.title : `${b.start}–${b.end}`) : `${b.start}–${b.end}`;
+  return `<button type="button" class="wp-block ${study ? 'is-study' : 'is-busy'} ${height < 30 ? 'is-tiny' : ''}" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;--wp-c:${color};--wp-ct:${back}" data-action="wp-edit" data-wp-id="${esc(b.id)}" title="${esc(label)} · ${esc(b.start)}–${esc(b.end)} · drag to move, drag the bottom edge to change the length">
+    <strong>${esc(label)}</strong><small>${esc(sub)}</small>
+    <span class="wp-resize" data-wp-resize aria-hidden="true"></span>
+  </button>`;
+}
+
+function wpFormHtml(app: App, d: WeeklyBlockDraft): string {
+  const subjects = defaultRevisionSubjects(subjectIds(app.ws.profile));
+  const isNew = !d.id;
+  return `<form class="wp-form" data-form="weekly-block">
+    <div class="wp-form-head"><h4>${isNew ? 'New block' : 'Edit block'}</h4><button type="button" class="icon-btn subtle" data-action="wp-cancel" aria-label="Close block editor">${icon('x')}</button></div>
+    <input type="hidden" name="id" value="${esc(d.id || '')}" />
+    <div class="wp-kind-row" role="radiogroup" aria-label="Block type">
+      <label class="wp-kind-opt ${d.kind === 'study' ? 'is-on' : ''}"><input type="radio" name="kind" value="study" ${d.kind === 'study' ? 'checked' : ''} /> ${icon('brain-circuit')} Study block</label>
+      <label class="wp-kind-opt ${d.kind === 'busy' ? 'is-on' : ''}"><input type="radio" name="kind" value="busy" ${d.kind === 'busy' ? 'checked' : ''} /> ${icon('users')} Away time</label>
+    </div>
+    <div class="form-grid-2">
+      <div class="field"><label class="field-label" for="wp-day">Day</label><select class="select" id="wp-day" name="day">${WP_DAYS.map((day, i) => `<option value="${i}" ${i === d.day ? 'selected' : ''}>${DAY_LONG[i]}</option>`).join('')}</select></div>
+      <div class="field"><label class="field-label" for="wp-title">Name</label><input class="input" id="wp-title" name="title" type="text" maxlength="40" value="${esc(d.title)}" placeholder="School, Club, or a study note" autocomplete="off" /></div>
+      <div class="field"><label class="field-label" for="wp-start">Start</label><input class="input" id="wp-start" name="start" type="time" step="300" value="${esc(d.start)}" required /></div>
+      <div class="field"><label class="field-label" for="wp-end">End</label><input class="input" id="wp-end" name="end" type="time" step="300" value="${esc(d.end)}" required /></div>
+    </div>
+    <div class="field"><label class="field-label" for="wp-subject">Subject <span class="field-hint">study blocks only, optional</span></label>
+      <select class="select" id="wp-subject" name="subject_id"><option value="">Let Keystone choose</option>${subjects.map((id) => {
+        const info = subjectInfo(app.catalog, id);
+        return `<option value="${esc(id)}" ${d.subjectId === id ? 'selected' : ''}>${esc(info.short_name || info.name)}</option>`;
+      }).join('')}</select>
+    </div>
+    <p class="field-help">${icon('info')} <span>Away time is never used for study blocks. A study block keeps its time every week; pick a subject to fix it, or let Keystone choose from your revision priorities.</span></p>
+    <div class="wp-form-actions">
+      ${d.id ? `<button type="button" class="btn btn-ghost btn-sm danger-text" data-action="wp-delete" data-id="${esc(d.id)}">${icon('trash-2')} Remove</button>` : ''}
+      <span class="actions-spacer"></span>
+      <button type="submit" class="btn btn-primary btn-sm">${icon('check')} Save block</button>
+    </div>
+  </form>`;
+}
+
+/** Popup for editing the repeating weekly plan: away time and study blocks, Monday to Sunday. */
+export function renderWeeklyPlanModal(app: App): string {
+  const plan = loadWeeklyPlan();
+  const edit = app.ui.weeklyEdit;
+  const awayCount = plan.blocks.filter((b) => b.kind === 'busy').length;
+  const studyCount = plan.blocks.filter((b) => b.kind === 'study').length;
+  const gridHeight = (WP_GRID_END - WP_GRID_START) * WP_SCALE;
+  const hourMarks: string[] = [];
+  for (let m = WP_GRID_START; m <= WP_GRID_END; m += 60) {
+    hourMarks.push(`<span style="top:${((m - WP_GRID_START) * WP_SCALE).toFixed(1)}px">${fmtTimeRange(m)}</span>`);
+  }
+  const cols = Array.from({ length: 7 }, (_, day) => `<div class="wp-col" data-action="wp-slot" data-day="${day}" style="height:${gridHeight}px" title="Click to add a study block on ${DAY_LONG[day]}">
+      ${plan.blocks.filter((b) => b.day === day).map((b) => wpBlockHtml(app, b)).join('')}
+    </div>`).join('');
+  return `<div class="modal-backdrop" data-action="modal-backdrop">
+    <div class="modal modal-xl weekly-plan-modal" role="dialog" aria-modal="true" aria-label="Edit weekly plan">
+      ${modalHeader('Calendar', 'Edit <em>weekly plan.</em>')}
+      <div class="modal-body">
+        <p class="modal-lede">Plan your normal week once. Away time (school, clubs, work) is kept free of study blocks, and your study blocks repeat every week. Keystone fills any spare time from your revision priorities.</p>
+        <div class="wp-toolbar">
+          <button type="button" class="btn btn-primary btn-sm" data-action="wp-add" data-kind="study">${icon('plus')} Study block</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="wp-add" data-kind="busy">${icon('plus')} Away time</button>
+          <span class="wp-count">${plural(awayCount, 'away block')} · ${plural(studyCount, 'study block')}</span>
+          <span class="actions-spacer"></span>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="wp-reset">${icon('rotate-ccw')} Reset to 8:00–17:00 school week</button>
+        </div>
+        <div class="wp-editor">
+          <div class="wp-grid-wrap">
+            <div class="wp-grid" data-scale="${WP_SCALE}">
+              <div class="wp-corner" aria-hidden="true"></div>
+              ${WP_DAYS.map((d) => `<div class="wp-day-head">${d}</div>`).join('')}
+              <div class="wp-ruler" style="height:${gridHeight}px" aria-hidden="true">${hourMarks.join('')}</div>
+              ${cols}
+            </div>
+          </div>
+          <aside class="wp-side" aria-live="polite">
+            ${edit ? wpFormHtml(app, edit) : `<div class="wp-side-help">
+              <h4>${icon('mouse-pointer-click')} Move things around</h4>
+              <ul>
+                <li><strong>Drag a block</strong> to another day or time. It snaps to 15 minutes.</li>
+                <li><strong>Drag the bottom edge</strong> of a block to make it longer or shorter.</li>
+                <li><strong>Click a block</strong> to change its day, times, name or subject, or to remove it.</li>
+                <li><strong>Click empty time</strong> to add a study block there.</li>
+              </ul>
+              <p class="field-help">${icon('info')} <span>Your away time starts as <strong>School, 08:00–17:00, Monday to Friday</strong>. Change the end time to your real school day, or remove it if you do not need it. A school timetable from an .ics file still shows its lessons too.</span></p>
+              <p class="field-help">${icon('calendar-days')} <span>Things here repeat every week. One-off events and booked tasks live on the calendar week view instead.</span></p>
+            </div>`}
+          </aside>
+        </div>
+        <div class="modal-actions">
+          <span class="actions-spacer"></span>
+          <button type="button" class="btn btn-primary" data-action="close-modal">Done</button>
+        </div>
+      </div>
     </div>
   </div>`;
 }

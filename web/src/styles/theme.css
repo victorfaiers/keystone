@@ -1,0 +1,424 @@
+/* ==========================================================================
+   Keystone — theme repairs and new UI (loaded last)
+   Dark is the default look. These rules keep selection states, the setup
+   wizard and the timetable import popup readable in every theme.
+   ========================================================================== */
+
+/* ----------------------------- selected states in dark ----------------------------- */
+/* Light mode uses the dark ink colour as a fill for active chips. In dark mode ink is
+   light, so those controls turned into bright white blocks. Use the accent instead. */
+html[data-theme='dark'] .chip.is-active,
+html[data-theme='dark'] .chip.chip-active,
+html[data-theme='dark'] .settings-nav-item.is-active,
+html[data-theme='dark'] .pq-paper-tabs .seg-tab.is-active,
+html[data-theme='dark'] .pq-marks {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-color: var(--accent);
+}
+html[data-theme='dark'] .chip.is-active b { color: inherit; }
+html[data-theme='dark'] .chip.is-active .lucide,
+html[data-theme='dark'] .settings-nav-item.is-active .lucide,
+html[data-theme='dark'] .pq-paper-tabs .seg-tab.is-active .lucide {
+  color: var(--accent-contrast);
+}
+html[data-theme='dark'] .seg-tab.is-active .seg-count { background: var(--accent); color: var(--accent-contrast); }
+html[data-theme='dark'] .seg-tab.is-active { background: var(--card-2); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+
+/* Calm, clearly selected pills: soft accent fill instead of a heavy dark block. */
+html[data-theme='dark'] .filter-chip.is-active,
+html[data-theme='dark'] .choice-chip.is-selected,
+html[data-theme='dark'] .profile-tag-chip.is-selected,
+html[data-theme='dark'] .social-tab.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+html[data-theme='dark'] .social-tab.is-active .count-pill { background: var(--accent); color: var(--accent-contrast); }
+html[data-theme='dark'] .chat-bubble-row.is-me .chat-bubble {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--ink);
+}
+
+/* Switch knobs and radio buttons must stay visible on dark surfaces. */
+html[data-theme='dark'] .toggle { background: color-mix(in srgb, var(--ink) 22%, transparent); }
+html[data-theme='dark'] .toggle span { background: #f4f7f9; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5); }
+html[data-theme='dark'] .toggle.is-on { background: var(--accent); }
+html[data-theme='dark'] .toggle.is-on span { background: var(--accent-contrast); }
+html[data-theme='dark'] .choice-radio { background: var(--card-2); border-color: var(--line-strong); }
+html[data-theme='dark'] .choice-card.is-selected .choice-radio { background: var(--accent); border-color: var(--accent); }
+html[data-theme='dark'] .choice-card.is-selected .choice-radio::after { background: var(--accent-contrast); }
+html[data-theme='dark'] .choice-card.is-selected .choice-icon { background: var(--accent-soft); color: var(--accent-strong); }
+html[data-theme='dark'] .option-card.is-selected .option-check { background: var(--accent); color: var(--accent-contrast); }
+html[data-theme='dark'] .option-check { background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink-soft); }
+html[data-theme='dark'] .option-card:hover:not(:disabled),
+html[data-theme='dark'] .choice-card:hover,
+html[data-theme='dark'] .switch-card:hover { background: var(--card-2); border-color: var(--line-strong); }
+html[data-theme='dark'] .featured-chip { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+html[data-theme='dark'] .featured-chip:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+html[data-theme='dark'] .featured-chip.is-selected { background: var(--accent); color: var(--accent-contrast); border-color: var(--accent); }
+html[data-theme='dark'] .selected-tray.has-items { border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+
+/* Small dark-theme repairs for badges and switches. */
+html[data-theme='dark'] .badge-card.is-rank { border-color: #5c4a23; background: linear-gradient(160deg, #3b2f16, var(--card) 75%); }
+html[data-theme='dark'] .role-chip.role-admin { border-color: #2c4a60; }
+html[data-theme='dark'] .tt-switch { background: #374554; }
+html[data-theme='dark'] .tt-switch.is-on { background: var(--green); }
+html[data-theme='dark'] .option-icon { filter: brightness(1.22) saturate(1.05); }
+html[data-theme='dark'] .ob-section-icon { filter: brightness(1.25); }
+
+html[data-theme='dark'] .rag-tag-triple { background: #2f2246; color: #d3bdf0; }
+html[data-theme='dark'] .rag-tag-higher { background: #3a2c12; color: #f0c274; }
+html[data-theme='dark'] .rag-tag-required-practical { background: #133228; color: #7fdcb8; }
+html[data-theme='dark'] .rag-tag-exam-skill { background: #1f2a55; color: #b8c4ff; }
+html[data-theme='dark'] .cal-week-note.is-holiday { background: var(--green-soft); }
+html[data-theme='dark'] .mini-icon.flame { background: #3a2416; color: #ffb27a; }
+html[data-theme='dark'] .ob-brand { background: radial-gradient(90% 70% at 10% 0%, color-mix(in srgb, var(--lime) 18%, transparent), transparent 55%), radial-gradient(70% 60% at 100% 100%, #163b2d, transparent 65%), linear-gradient(160deg, #10352a 0%, #0a1d17 100%); }
+
+.field-label small { margin-left: 6px; }
+
+/* ----------------------------- setup wizard ----------------------------- */
+
+.ob-steps { gap: 6px; row-gap: 6px; }
+.ob-step { gap: 5px; }
+.ob-step-num { width: 22px; height: 22px; font-size: 10.5px; }
+.ob-steps-5 .ob-step-line { width: 9px; }
+.ob-step-label { white-space: nowrap; font-size: 11.5px; }
+.ob-top { padding-bottom: 2px; }
+
+/* Optional file upload card (step 4: school timetable) */
+.ob-upload {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px;
+  border-radius: var(--r-lg);
+  border: 1.5px dashed var(--line-strong);
+  background: var(--card);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.ob-upload.has-file { border-style: solid; border-color: var(--accent); background: var(--accent-soft); }
+.ob-upload.has-error { border-color: var(--red); background: var(--red-soft); }
+.ob-upload-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.ob-upload-icon .lucide { width: 20px; height: 20px; }
+.ob-upload-copy { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 180px; line-height: 1.35; }
+.ob-upload-copy strong { font-size: 14px; color: var(--ink); overflow-wrap: break-word; }
+.ob-upload-copy small { font-size: 12px; color: var(--muted); overflow-wrap: break-word; }
+.ob-upload-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.ob-points { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 8px; }
+.ob-points li { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.5; color: var(--ink-soft); }
+.ob-points li .lucide { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--accent); }
+
+/* Optional own AI key form (step 5) */
+.ob-form { display: flex; flex-direction: column; gap: 4px; max-width: 560px; }
+.ob-form .field-label { margin-top: 10px; }
+.ob-form .field-label:first-child { margin-top: 0; }
+.ob-form .input, .ob-form .select { width: 100%; }
+.ob-ai-note { margin-top: 12px; max-width: 620px; }
+
+/* Review (step 6) */
+.ob-review { display: grid; gap: 9px; }
+.ob-review-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--card);
+}
+.ob-review-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.ob-review-label {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.ob-review-value { font-size: 13px; line-height: 1.5; color: var(--ink-soft); overflow-wrap: break-word; }
+.ob-review-value strong { color: var(--ink); }
+.ob-review-chip {
+  display: inline-flex;
+  align-items: center;
+  margin: 2px 4px 2px 0;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.ob-review-row .btn { flex: none; }
+
+/* ----------------------------- timetable import popup ----------------------------- */
+.tt-import-drop {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px;
+  margin: 12px 0;
+  border-radius: var(--r-lg);
+  border: 1.5px dashed var(--line-strong);
+  background: var(--card-2);
+}
+.tt-import-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+.tt-import-icon .lucide { width: 19px; height: 19px; }
+.tt-import-copy { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 150px; line-height: 1.35; }
+.tt-import-copy strong { font-size: 13.5px; color: var(--ink); }
+.tt-import-copy small { font-size: 11.5px; color: var(--muted); }
+.tt-import-drop .btn { flex: none; }
+.settings-copy { font-size: 13.5px; line-height: 1.6; color: var(--ink-soft); margin-bottom: 10px; }
+
+/* Settings: own AI key block */
+.ai-own-form { margin-top: 10px; }
+.ai-own-block .ai-own-note { margin: 10px 0 0; }
+.ai-own-block .ai-test-result { margin-top: 10px; }
+.ai-own-block .form-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+/* ----------------------------- small screens ----------------------------- */
+/* On narrow phones the top bar row ran off the screen and cut the profile button.
+   Drop the streak chip there (the home page still shows it) so every control fits. */
+@media (max-width: 440px) {
+  .topbar-actions { gap: 5px; }
+  .topbar-streak { display: none; }
+  .topbar .search-trigger { min-width: 0; }
+  .topbar-avatar { width: 30px; height: 30px; }
+  .topbar-brand { gap: 7px; min-width: 0; }
+  .topbar-brand strong { font-size: 14px; }
+}
+
+@media (max-width: 760px) {
+  .ob-top { padding: 16px 16px 0; }
+  .ob-body { padding: 16px 16px 14px; }
+  .ob-actions { padding: 12px 16px calc(14px + env(safe-area-inset-bottom, 0px)); flex-wrap: wrap; }
+  .ob-actions-right { flex-wrap: wrap; justify-content: flex-end; }
+  .ob-steps { gap: 5px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+  .ob-steps::-webkit-scrollbar { display: none; }
+  .ob-steps-5 .ob-step-line, .ob-step-line { width: 8px; flex: none; }
+  .ob-step { flex: none; }
+  .ob-step-label { font-size: 11px; }
+  .ob-upload { padding: 12px; }
+  .ob-upload-actions { width: 100%; }
+  .ob-upload-actions .btn { flex: 1 1 auto; }
+  .ob-review-row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .ob-review-row .btn { align-self: flex-start; }
+  .tt-import-drop .btn { width: 100%; justify-content: center; }
+}
+@media (max-width: 480px) {
+  /* Keep only the current step label so the progress row stays calm and never wraps oddly. */
+  .ob-steps-5 .ob-step:not(.is-current) .ob-step-label { display: none; }
+  .ob-step-line { width: 10px; }
+}
+
+/* ---------- dark mode: text on accent, success, warning and danger fills ----------
+   In dark mode these fills are pastel, so white text on them is too light to read.
+   Use the dark accent ink instead (about 7:1 or better on every fill). */
+html[data-theme='dark'] .btn-danger,
+html[data-theme='dark'] .rag-subject-red.has-red,
+html[data-theme='dark'] .rag-btn-red.is-active,
+html[data-theme='dark'] .rag-btn-amber.is-active,
+html[data-theme='dark'] .rag-btn-green.is-active,
+html[data-theme='dark'] .pq-mark-full.is-active,
+html[data-theme='dark'] .pq-mark-partial.is-active,
+html[data-theme='dark'] .pq-mark-none.is-active,
+html[data-theme='dark'] .pomo-btn-primary,
+html[data-theme='dark'] .tt-week-badge,
+html[data-theme='dark'] .sheet-avatar,
+html[data-theme='dark'] .sheet-item.is-active .sheet-item-icon,
+html[data-theme='dark'] .knowledge-toggle.is-on b,
+html[data-theme='dark'] .mobile-nav-item .nav-badge,
+html[data-theme='dark'] .cal-tips-num,
+html[data-theme='dark'] .cal-drop-pin span,
+html[data-theme='dark'] .cal-tray-icon,
+html[data-theme='dark'] .cal-tray-picked,
+html[data-theme='dark'] .notify-dot,
+html[data-theme='dark'] .friend-rank.is-top,
+html[data-theme='dark'] .friend-rank.is-top-3,
+html[data-theme='dark'] .coach-step-num,
+html[data-theme='dark'] .sync-status-card.status-error .sync-status-icon,
+html[data-theme='dark'] .vault-result.is-error .vault-result-icon,
+html[data-theme='dark'] .study-choice.is-wrong .study-choice-key,
+html[data-theme='dark'] .pq-point-check input:checked + .pq-point-tick,
+html[data-theme='dark'] .cover-point-check input:checked + .cover-tick,
+html[data-theme='dark'] .match-item.is-correct .match-key,
+html[data-theme='dark'] .match-item.is-wrong .match-key {
+  color: var(--accent-contrast);
+}
+
+/* ---------- inline prose wraps as one sentence ----------
+   .field-help used flex for its icon. Every bare inline part (text runs, code, strong)
+   then became its own flex item, so sentences broke around .ics and Settings → … .
+   A block paragraph with an inline icon wraps naturally everywhere. */
+.field-help {
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: break-word;
+}
+.field-help > .lucide {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin: 0 5px 0 0;
+  vertical-align: -2px;
+  flex: none;
+}
+.field-help strong, .settings-note strong, .modal-note strong { color: var(--ink-soft); font-weight: 700; }
+.field-help code, .settings-note code, .modal-note code, .form-error code, .cal-setup-help code, .tt-guide code, .settings-copy code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Setup wizard: 5 steps and the two timetable helper buttons. */
+.ob-steps-5 .ob-step-line { width: 14px; }
+.ob-tt-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+
+/* Profile: separate Edit profile from Edit subjects & tiers. */
+.profile-subject-edit { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.profile-subject-edit .field-help { flex: 1 1 220px; }
+
+/* ---------- school timetable guide (pictures + links) ---------- */
+.tt-guide-later { margin-bottom: 2px; }
+.tt-guide { display: flex; flex-direction: column; gap: 14px; }
+.tt-guide-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
+.tt-guide-step { display: flex; gap: 12px; align-items: flex-start; }
+.tt-guide-num { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--accent-contrast); display: grid; place-items: center; font-size: 12px; font-weight: 800; flex: none; margin-top: 1px; }
+.tt-guide-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.tt-guide-copy > strong { font-size: 14px; font-weight: 750; color: var(--ink); }
+.tt-guide-copy p { margin: 0; font-size: 13px; line-height: 1.55; color: var(--ink-soft); overflow-wrap: break-word; }
+.tt-guide-copy a { color: var(--accent-strong); font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
+.tt-guide-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.tt-art { margin: 6px 0 2px; display: flex; flex-direction: column; gap: 5px; max-width: 430px; }
+.tt-art figcaption { font-size: 12px; line-height: 1.45; color: var(--muted); }
+.tt-art-window { border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden; background: #fff; color: #0b1b2b; box-shadow: 0 10px 22px -18px rgba(10, 20, 30, 0.55); }
+.tt-art-window-narrow { max-width: 236px; }
+.tt-art-bar { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border-bottom: 1px solid #e3e8ed; background: #f1f4f7; }
+.tt-art-dots { display: inline-flex; gap: 4px; }
+.tt-art-dots i { width: 7px; height: 7px; border-radius: 50%; background: #c3ccd6; }
+.tt-art-url { flex: 1; background: #fff; border: 1px solid #e3e8ed; border-radius: 6px; padding: 2px 8px; font-size: 10.5px; color: #5f6b7a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tt-art-body { padding: 14px; display: flex; align-items: center; gap: 10px; }
+.tt-art-open-copy { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
+.tt-art-open-copy strong { font-size: 12.5px; color: #0b1b2b; }
+.tt-art-open-copy small { font-size: 10.5px; color: #5f6b7a; }
+.tt-art-cal-logo { width: 32px; height: 32px; border-radius: 8px; background: #fff; border: 1px solid #d7dde3; color: #1a73e8; display: grid; place-items: center; font-weight: 800; font-size: 12px; flex: none; box-shadow: inset 0 3px 0 #1a73e8; padding-top: 4px; }
+.tt-art-btn { display: inline-flex; align-items: center; gap: 4px; padding: 5px 10px; border-radius: 7px; font-weight: 700; font-size: 11px; flex: none; margin-left: auto; white-space: nowrap; }
+.tt-art-btn.is-ghost { border: 1px solid #1a73e8; color: #1a73e8; background: #fff; }
+.tt-art-btn.is-picked { background: #1a73e8; color: #fff; position: relative; padding-right: 22px; }
+.tt-art-cursor { position: absolute; right: -7px; bottom: -8px; color: #0b1b2b; background: #fff; border-radius: 50%; width: 17px; height: 17px; display: grid; place-items: center; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
+.tt-art .lucide { width: 13px; height: 13px; }
+.tt-art-cursor .lucide, .tt-art-pin .lucide { width: 10px; height: 10px; }
+.tt-art-accounts { flex-direction: column; align-items: stretch; gap: 6px; }
+.tt-art-accounts-title { font-size: 11px; font-weight: 700; color: #5f6b7a; }
+.tt-art-account-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; border: 1px solid #e3e8ed; background: #f7f9fb; }
+.tt-art-account-row > span:nth-child(2) { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
+.tt-art-account-row strong { font-size: 11px; color: #0b1b2b; }
+.tt-art-account-row small { font-size: 9.5px; color: #5f6b7a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tt-art-account-row.is-other { opacity: 0.65; }
+.tt-art-account-row.is-picked { border-color: #1a73e8; box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.2); background: #fff; }
+.tt-art-avatar { width: 22px; height: 22px; border-radius: 50%; background: #1a73e8; color: #fff; display: grid; place-items: center; font-size: 10px; font-weight: 800; flex: none; }
+.tt-art-account-row.is-other .tt-art-avatar { background: #94a3b8; }
+.tt-art-pin { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; font-size: 9.5px; font-weight: 800; color: #1a73e8; background: rgba(26, 115, 232, 0.12); border-radius: 99px; padding: 2px 6px; white-space: nowrap; }
+.tt-art-side { padding: 10px; background: #fff; display: flex; flex-direction: column; gap: 4px; }
+.tt-art-side-head { display: flex; justify-content: space-between; align-items: center; font-size: 11px; font-weight: 750; color: #0b1b2b; padding: 2px 4px 5px; }
+.tt-art-side-head i { font-style: normal; color: #5f6b7a; }
+.tt-art-cal-row { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 6px; font-size: 11px; color: #29323d; position: relative; }
+.tt-art-cal-row.is-dim { opacity: 0.45; }
+.tt-art-swatch { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.tt-art-swatch.is-school { background: #1a73e8; }
+.tt-art-swatch.is-home { background: #34a853; }
+.tt-art-swatch.is-bday { background: #fbbc04; }
+.tt-art-kebab { margin-left: auto; background: #1a73e8; color: #fff; border-radius: 50%; width: 17px; height: 17px; display: grid; place-items: center; font-size: 12px; line-height: 1; flex: none; }
+.tt-art-menu { margin: 0 0 4px 20px; padding: 6px 9px; border-radius: 8px; border: 1px solid #1a73e8; background: #fff; color: #0b1b2b; font-size: 10.5px; font-weight: 700; box-shadow: 0 6px 14px -8px rgba(0, 0, 0, 0.4); }
+.tt-art-settings { display: grid; grid-template-columns: 104px 1fr; min-height: 94px; }
+.tt-art-settings-nav { display: flex; flex-direction: column; gap: 2px; padding: 9px 8px; background: #f1f4f7; border-right: 1px solid #e3e8ed; font-size: 10px; color: #5f6b7a; }
+.tt-art-settings-nav span { padding: 4px 6px; border-radius: 5px; white-space: nowrap; }
+.tt-art-settings-nav span.is-picked { background: rgba(26, 115, 232, 0.14); color: #1a73e8; font-weight: 800; }
+.tt-art-settings-main { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: #fff; color: #0b1b2b; }
+.tt-art-settings-main > strong { font-size: 11.5px; }
+.tt-art-export-row { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.tt-art-export-copy { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
+.tt-art-export-copy b { font-size: 11px; }
+.tt-art-export-copy small { font-size: 9.5px; color: #5f6b7a; }
+
+/* ---------- weekly plan editor ---------- */
+.cal-away { position: absolute; left: 1px; right: 1px; border-radius: 6px; background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--muted) 11%, transparent) 0 6px, color-mix(in srgb, var(--muted) 5%, transparent) 6px 12px); border: 1px dashed color-mix(in srgb, var(--muted) 32%, transparent); pointer-events: none; overflow: hidden; }
+.cal-away span { display: block; padding: 1px 4px; font-size: 8.6px; font-weight: 700; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wp-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wp-count { font-size: 12px; color: var(--muted); font-weight: 600; }
+.wp-editor { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 14px; align-items: start; }
+.wp-grid-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); padding: 8px 10px 10px; }
+.wp-grid { display: grid; grid-template-columns: 40px repeat(7, minmax(66px, 1fr)); min-width: 540px; column-gap: 3px; }
+.wp-corner { height: 24px; }
+.wp-day-head { height: 24px; display: flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 800; color: var(--ink-soft); }
+.wp-ruler { position: relative; }
+.wp-ruler span { position: absolute; right: 4px; transform: translateY(-50%); font-size: 9.5px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wp-col { position: relative; border-radius: 7px; background-color: color-mix(in srgb, var(--card-2) 55%, transparent); background-image: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px 42px); cursor: copy; }
+.wp-col.is-drop { background-color: var(--accent-soft); }
+.wp-block { position: absolute; left: 2px; right: 2px; z-index: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 3px 5px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--wp-c) 45%, transparent); background: var(--wp-ct); color: var(--ink); text-align: left; cursor: grab; touch-action: none; overflow: hidden; font-family: inherit; }
+.wp-block:active { cursor: grabbing; }
+.wp-block strong { font-size: 10px; font-weight: 800; line-height: 1.15; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wp-block small { font-size: 8.8px; font-weight: 600; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.wp-block.is-busy { border-style: dashed; color: var(--ink-soft); }
+.wp-block.is-tiny { padding: 1px 5px; justify-content: center; }
+.wp-block.is-tiny small { display: none; }
+.wp-block.is-dragging-source { opacity: 0.25; }
+.wp-block:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wp-resize { position: absolute; left: 0; right: 0; bottom: 0; height: 8px; cursor: ns-resize; touch-action: none; }
+.wp-resize::after { content: ''; position: absolute; left: 50%; bottom: 2px; width: 18px; height: 2px; border-radius: 2px; background: color-mix(in srgb, var(--wp-c) 60%, transparent); transform: translateX(-50%); opacity: 0; transition: opacity 0.12s; }
+.wp-block:hover .wp-resize::after, .wp-block:focus-visible .wp-resize::after { opacity: 1; }
+.wp-drag-ghost { opacity: 0.92; box-shadow: 0 12px 26px -12px rgba(0, 0, 0, 0.55); cursor: grabbing; }
+.wp-side { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card-2); padding: 12px; min-width: 0; }
+.wp-side-help h4, .wp-form-head h4 { margin: 0; font-size: 13px; font-weight: 800; display: flex; align-items: center; gap: 6px; color: var(--ink); }
+.wp-side-help h4 .lucide { width: 15px; height: 15px; color: var(--accent); }
+.wp-side-help ul { margin: 8px 0 10px; padding-left: 17px; display: grid; gap: 5px; font-size: 12px; line-height: 1.45; color: var(--ink-soft); }
+.wp-side-help .field-help { margin-top: 8px; }
+.wp-form { display: flex; flex-direction: column; gap: 9px; }
+.wp-form-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wp-kind-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.wp-kind-opt { display: flex; align-items: center; gap: 5px; padding: 6px 8px; border-radius: 9px; border: 1px solid var(--line-strong); background: var(--card); font-size: 11.5px; font-weight: 700; color: var(--ink-soft); cursor: pointer; }
+.wp-kind-opt input { width: 14px; height: 14px; margin: 0; }
+.wp-kind-opt.is-on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
+.wp-form .field-label { font-size: 11.5px; }
+.wp-form .input, .wp-form .select { padding: 6px 8px; font-size: 12.5px; min-height: 32px; }
+.wp-form-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+/* Calendar picker for a multi-calendar .zip export. */
+.cal-pick-list { display: flex; flex-direction: column; gap: 7px; }
+.cal-pick-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--card); text-align: left; cursor: pointer; color: var(--ink); font-family: inherit; }
+.cal-pick-row:hover { border-color: var(--accent); background: var(--accent-soft); }
+.cal-pick-icon { width: 32px; height: 32px; border-radius: 9px; background: var(--accent-soft); color: var(--accent-strong); display: grid; place-items: center; flex: none; }
+.cal-pick-icon .lucide { width: 16px; height: 16px; }
+.cal-pick-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cal-pick-copy strong { font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
+.cal-pick-copy small { font-size: 11.5px; color: var(--muted); }
+.cal-pick-row > .lucide { width: 16px; height: 16px; color: var(--muted); flex: none; }
+
+@media (max-width: 900px) {
+  .wp-editor { grid-template-columns: 1fr; }
+  .wp-side { order: 2; }
+}

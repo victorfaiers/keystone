@@ -49,7 +49,7 @@
 .vault-subject.is-active { background: var(--cobalt-soft); color: var(--cobalt-deep); }
 .vault-subject-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vault-subject small { font-size: 10.5px; font-weight: 750; color: var(--faint); background: rgba(15, 27, 45, 0.05); border-radius: 99px; padding: 1px 6px; flex: none; }
-.vault-subject.is-active small { background: #fff; color: var(--cobalt-deep); }
+.vault-subject.is-active small { background: var(--card); color: var(--cobalt-deep); }
 
 .vault-list-col {
   display: flex; flex-direction: column; gap: 7px; padding: 10px; border-radius: 18px; border: 1px solid var(--line);
@@ -256,7 +256,7 @@
 .pomo-target.has-target { background: var(--cobalt-soft); border-color: rgba(39, 67, 227, 0.2); }
 .pomo-target-label { display: inline-flex; align-items: center; gap: 4px; width: 100%; font-size: 10px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
 .pomo-target-label .lucide { width: 12px; height: 12px; }
-.pomo-target strong { font-size: 13px; font-weight: 750; color: var(--ink); overflow-wrap: anywhere; }
+.pomo-target strong { font-size: 13px; font-weight: 750; color: var(--ink); overflow-wrap: break-word; }
 .pomo-target small { font-size: 11.5px; color: var(--muted); }
 .pomo-target .icon-btn { margin-left: auto; width: 26px; height: 26px; }
 .pomo-target-empty { color: var(--muted); }

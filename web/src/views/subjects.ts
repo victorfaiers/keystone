@@ -6,6 +6,7 @@ import { taskViewsFor } from '../taskSystem';
 import { esc, icon, matchesSearch, plural, tint } from '../ui';
 import { OPTION_CATEGORIES } from './onboarding';
 import { notesForSubject } from './notes';
+import { isCourseworkSubject } from '../coursework';
 import { sectionTabs } from './sectionTabs';
 
 function subjectCard(app: App, id: string, openTasks: number): string {
@@ -15,12 +16,13 @@ function subjectCard(app: App, id: string, openTasks: number): string {
   const tier = tierFor(app.ws.profile, id);
   const notes = notesForSubject(app, id).length;
   const cnat = s.qualification === 'Cambridge National';
+  const combined = app.ws.profile?.science_route === 'combined' && ['biology', 'chemistry', 'physics'].includes(id);
   return `<article class="subject-detail-card subject-card-clean" style="--subj:${s.color};--subj-tint:${tint(s.color, 0.11)}">
     <div class="sdc-head">
       <span class="sdc-icon">${icon(s.icon)}</span>
       <div class="sdc-title">
         <h2>${esc(s.name)}</h2>
-        <p>${cnat ? 'Cambridge National' : 'GCSE'}${tier ? ` · ${tier}` : ''}</p>
+        <p>${cnat ? 'Cambridge National' : 'GCSE'}${tier ? ` · ${tier}` : ''}${combined ? ' · Combined Science' : ''}</p>
       </div>
     </div>
     <div class="sdc-stats">
@@ -32,7 +34,7 @@ function subjectCard(app: App, id: string, openTasks: number): string {
     </div>
     <div class="sdc-actions">
       <button type="button" class="btn btn-primary btn-sm" data-action="open-subject-page" data-id="${esc(s.id)}">${icon('arrow-right')} Open subject</button>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="study-start-subject" data-id="${esc(s.id)}">${icon('timer')} Study</button>
+      ${isCourseworkSubject(id) ? '' : `<button type="button" class="btn btn-secondary btn-sm" data-action="study-start-subject" data-id="${esc(s.id)}">${icon('timer')} Study</button>`}
     </div>
   </article>`;
 }
@@ -83,10 +85,7 @@ export function renderSubjects(app: App): string {
       <div>
         <p class="eyebrow">Subjects</p>
         <h1 class="view-title">Subjects</h1>
-        <p class="view-sub">${plural(ids.length, 'subject')} · ${profile.science_route === 'triple' ? 'Triple Science' : 'Combined Science'} · Maths ${profile.maths_tier === 'higher' ? 'Higher' : 'Foundation'}</p>
-      </div>
-      <div class="head-actions">
-        <button type="button" class="btn btn-secondary" data-action="edit-subjects">${icon('sliders-horizontal')} Edit subjects &amp; tiers</button>
+        <p class="view-sub">${plural(ids.length, 'subject')} · ${profile.science_route === 'triple' ? 'Triple Science' : 'Combined Science (Biology, Chemistry and Physics are shown separately)'} · Maths ${profile.maths_tier === 'higher' ? 'Higher' : 'Foundation'}</p>
       </div>
     </header>
 
@@ -111,5 +110,8 @@ export function renderSubjects(app: App): string {
         ? `<div class="empty-state compact">${icon('search')}<h3>No subjects match that search</h3><p>Try a different word or category.</p></div>`
         : `<div class="explore-grid">${filtered.map((s) => exploreCard(app, s, ids, profile.options.length)).join('')}</div>`}
     </details>
+    <div class="subjects-foot">
+      <button type="button" class="subjects-edit-link" data-action="edit-subjects">${icon('sliders-horizontal')} Edit subjects &amp; tiers</button>
+    </div>
   </div>`;
 }

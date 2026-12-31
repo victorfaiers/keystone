@@ -5,6 +5,7 @@ import '@fontsource-variable/fraunces/index.css';
 import '@fontsource-variable/fraunces/wght-italic.css';
 import '@fontsource-variable/manrope/index.css';
 import './styles/landing.css';
+import { deviceLabel, detectDevice, initPwa, installSteps, pwaInfo } from './pwa';
 
 interface DownloadItem {
   kind: string;
@@ -64,12 +65,13 @@ function formatDateTime(ms: number): string {
 }
 
 function detectPlatform(): 'android' | 'windows' | 'web' {
-  const ua = navigator.userAgent || '';
-  if (/android/i.test(ua)) return 'android';
-  if (/windows/i.test(ua)) return 'windows';
-  if (/iphone|ipad|ipod/i.test(ua)) return 'web';
+  const device = detectDevice();
+  if (device === 'android') return 'android';
+  if (device === 'windows') return 'windows';
   return 'web';
 }
+
+let lastDownloads: { items: DownloadItem[]; releasesUrl: string; version: string } | null = null;
 
 // ----------------------------- downloads -----------------------------
 
@@ -115,14 +117,35 @@ function downloadCard(kind: 'android' | 'windows', item: DownloadItem | undefine
 
 function webCard(recommended: boolean, version = ''): string {
   const rec = recommended ? '<span class="dl-rec">Recommended for this device</span>' : '';
-  return `<article class="dl-card dl-card-live${recommended ? ' is-rec' : ''}">
+  const info = pwaInfo();
+  const badge = info.mode === 'installed' ? 'Installed app' : info.mode === 'app' ? 'App' : 'Installable · works offline';
+  const head = info.device === 'iphone' || info.device === 'ipad' ? 'iPhone & iPad · web app' : 'Web app · installs on any device';
+  const steps = installSteps();
+  let installBlock = '';
+  if (info.mode === 'installed') {
+    installBlock = `<p class="dl-help">Keystone is installed on this ${escapeHtml(deviceLabel(info.device))}. It opens full screen and works offline.</p>`;
+  } else if (info.mode === 'app') {
+    installBlock = '';
+  } else if (info.ios) {
+    installBlock = `<div class="dl-install">
+      <p class="dl-install-title"><strong>Add to Home Screen on ${escapeHtml(info.device === 'ipad' ? 'iPad' : 'iPhone')}</strong></p>
+      <ol>${steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
+    </div>`;
+  } else {
+    installBlock = `<div class="dl-install">
+      <button type="button" class="dl-btn dl-btn-ghost" data-pwa-install>${ICON.download} Install Keystone app</button>
+      ${info.canInstall ? '' : `<p class="dl-help">If the install box does not open, use your browser menu: <strong>Install app</strong> or <strong>Add to Home screen</strong>.</p>`}
+    </div>`;
+  }
+  return `<article class="dl-card dl-card-live${recommended ? ' is-rec' : ''}" data-pwa-card>
     <div class="dl-icon" aria-hidden="true">${ICON.globe}</div>
-    <div class="dl-head"><h3>Web app</h3><span class="dl-badge">No install</span></div>
+    <div class="dl-head"><h3>${head}</h3><span class="dl-badge">${badge}</span></div>
     ${rec}
     <p class="dl-file">keystone · on this website</p>
-    <p class="dl-meta">${version ? `Version ${escapeHtml(version)} · ` : ''}Works on school PCs, Windows, Mac, iPad and Android browsers</p>
-    <a class="dl-btn" href="/app/">Already have an account? Log in ${ICON.arrow}</a>
-    <p class="dl-help">No account? <a class="auth-link" href="/app/?guest=1&sync=1">Sync without an account</a> with one code on all your devices, or work on this device only. You can install it from the browser menu too.</p>
+    <p class="dl-meta">${version ? `Version ${escapeHtml(version)} · ` : ''}Works on iPhone, iPad, Android, Windows, Mac and school PCs · no app store needed</p>
+    <a class="dl-btn" href="/app/?auth=register">Get started ${ICON.arrow}</a>
+    ${installBlock}
+    <p class="dl-help">Already have an account? <a class="auth-link" href="/app/?auth=login">Log in</a>. No account? <a class="auth-link" href="/app/?guest=1">Try it without an account</a> — it opens a blank home page straight away and saves your work on this device. Opens offline after the first visit.</p>
   </article>`;
 }
 
@@ -156,10 +179,12 @@ async function loadDownloads(): Promise<void> {
     const res = await fetch('/api/downloads', { cache: 'no-store' });
     if (!res.ok) throw new Error(`Downloads returned ${res.status}`);
     const data = (await res.json()) as DownloadsPayload;
-    renderDownloads(Array.isArray(data.items) ? data.items : [], data.releasesUrl || '', data.version || '');
+    lastDownloads = { items: Array.isArray(data.items) ? data.items : [], releasesUrl: data.releasesUrl || '', version: data.version || '' };
+    renderDownloads(lastDownloads.items, lastDownloads.releasesUrl, lastDownloads.version);
   } catch {
     // Static preview without the server: still show the web app card.
     const grid = document.getElementById('download-grid');
+    lastDownloads = { items: [], releasesUrl: '', version: '' };
     if (grid) {
       grid.innerHTML = [
         downloadCard('android', undefined, detectPlatform() === 'android', ''),
@@ -390,6 +415,11 @@ function initHeader(): void {
 function boot(): void {
   initHeader();
   initAccountUi();
+  initPwa();
+  // When the browser offers an install prompt (or the app gets installed), refresh the web card.
+  window.addEventListener('keystone:pwa', () => {
+    if (lastDownloads) renderDownloads(lastDownloads.items, lastDownloads.releasesUrl, lastDownloads.version);
+  });
   void loadDownloads();
   void loadAccount();
 }
