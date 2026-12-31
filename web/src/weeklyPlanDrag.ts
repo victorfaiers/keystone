@@ -45,6 +45,8 @@ export function bindWeeklyPlanDrag(app: App): void {
   };
 
   document.addEventListener('pointerdown', (event) => {
+    // A new press is a new gesture: allow the click that follows it.
+    suppressClickUntil = 0;
     if (event.button !== undefined && event.button !== 0) return;
     if (app.ui.modal !== 'weekly-plan') return;
     const el = event.target as HTMLElement | null;
