@@ -1,6 +1,6 @@
 {
   "name": "keystone",
-  "version": "0.1.50",
+  "version": "0.1.51",
   "private": true,
   "description": "Keystone: offline-first GCSE study workspace built in Rust.",
   "scripts": {

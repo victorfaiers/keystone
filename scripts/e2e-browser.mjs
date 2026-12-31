@@ -422,7 +422,7 @@ async function main() {
       wizard: Boolean(document.querySelector('.onboarding')),
       tab: document.querySelector('.settings-nav-item.is-active')?.textContent.trim() || '',
     }));
-    check('Edit profile opens the profile editor and not the setup wizard', editProfileState.focused === 'profile-name-input' && !editProfileState.wizard && editProfileState.tab === 'Profile', JSON.stringify(editProfileState));
+    check('Edit profile opens the profile editor and not the setup wizard', editProfileState.focused === 'profile-name-input' && !editProfileState.wizard && /^Profile/.test(editProfileState.tab), JSON.stringify(editProfileState));
     await page.fill('#profile-name-input', 'Wizard Renamed');
     await page.click('form[data-form="profile-identity"] button[type="submit"]');
     await page.waitForFunction(() => {
@@ -1069,7 +1069,7 @@ async function main() {
     await page.click('[data-action="open-timetable-import"]');
     await page.waitForSelector('.modal #settings-timetable-input', { state: 'attached' });
     const importModal = await page.evaluate(() => (document.querySelector('.modal')?.textContent.replace(/\s+/g, ' ').trim() || '').slice(0, 400));
-    check('timetable import popup explains the file in one short note', /Import your school timetable/i.test(importModal) && /Choose .ics or .zip file/i.test(importModal), importModal.slice(0, 90));
+    check('timetable import popup explains the file in one short note', /Import your school timetable/i.test(importModal) && /Choose the calendar file/i.test(importModal) && /\.ics/.test(importModal) && /\.zip/.test(importModal), importModal.slice(0, 90));
     await page.setInputFiles('#settings-timetable-input', { name: 'school-calendar.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics, 'utf8') });
     await page.waitForSelector('.tt-switch.is-on');
     const afterImport = await page.evaluate(() => {
