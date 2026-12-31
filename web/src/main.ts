@@ -18,6 +18,7 @@ import './styles/social.css';
 // Theme repairs and new wizard / popup styles load last so they win over earlier sheets.
 import './styles/theme.css';
 import './styles/account.css';
+import './styles/motion.css';
 import { App } from './app';
 import { setMusicChangeListener } from './music';
 import { isMobileShell } from './core';

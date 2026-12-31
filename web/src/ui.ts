@@ -186,6 +186,11 @@ export function icon(name: string, cls = ''): string {
   return `<i data-lucide="${esc(name)}" class="${cls}"></i>`;
 }
 
+/** The Keystone logo. One mark for the favicon, app icons, website and every app screen. */
+export function brandMark(cls = ''): string {
+  return `<svg class="ks-logo-mark${cls ? ` ${cls}` : ''}" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect width="64" height="64" rx="16" fill="#15304b"/><path d="M16.5 51V33a15.5 15.5 0 0 1 31 0v18" fill="none" stroke="#f6f1e4" stroke-width="6.5" stroke-linecap="round"/><path d="M32 8.5 39.5 16 32 23.5 24.5 16Z" fill="#ffd166" stroke="#15304b" stroke-width="3" stroke-linejoin="round"/></svg>`;
+}
+
 // ----------------------------- markdown -----------------------------
 
 marked.setOptions({ gfm: true, breaks: true });

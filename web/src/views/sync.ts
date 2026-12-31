@@ -1,7 +1,7 @@
 import type { App } from '../app';
 import { getCloudMeta, isOnline } from '../core';
 import type { VaultPlan } from '../types';
-import { esc, fmtRelative, icon, initials, plural } from '../ui';
+import { brandMark, esc, fmtRelative, icon, initials, plural } from '../ui';
 import { avatarContent, localProfile, roleChip } from '../profileStore';
 import { browserCanPickFolder, getVaultInfo, isMobileShell, isTauri, vaultEmbedded } from '../vault';
 
@@ -350,7 +350,7 @@ export function renderAuthGate(app: App): string {
     <div class="auth-shell">
       <section class="auth-hero">
         <div class="auth-gate-brand">
-          <span class="auth-gate-mark">${icon('layers')}</span>
+          <span class="auth-gate-mark">${brandMark()}</span>
           <span><strong>Keystone</strong><small>GCSE STUDY DESK</small></span>
         </div>
         <p class="eyebrow">Plan · Revise · Remember</p>
@@ -366,7 +366,7 @@ export function renderAuthGate(app: App): string {
       <section class="auth-panel">
         <div class="auth-gate-card">
           <div class="auth-gate-brand auth-gate-brand-compact">
-            <span class="auth-gate-mark">${icon('layers')}</span>
+            <span class="auth-gate-mark">${brandMark()}</span>
             <span><strong>Keystone</strong><small>GCSE STUDY DESK</small></span>
           </div>
           <p class="eyebrow">${mode === 'verify' ? 'Security check' : mode === 'forgot' || mode === 'reset' ? 'Account recovery' : register ? 'Get started' : 'Log in'}</p>

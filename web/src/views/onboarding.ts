@@ -1,6 +1,6 @@
 import type { App } from '../app';
 import type { Subject } from '../types';
-import { esc, icon, matchesSearch, plural, tint } from '../ui';
+import { brandMark, esc, icon, matchesSearch, plural, tint } from '../ui';
 import type { OnboardingStep } from '../uistate';
 
 export const OPTION_CATEGORIES = [
@@ -316,7 +316,7 @@ export function renderOnboarding(app: App): string {
   return `<div class="onboarding">
     <aside class="ob-brand">
       <div class="brand brand-light">
-        <span class="brand-mark">${icon('layers')}</span>
+        <span class="brand-mark">${brandMark()}</span>
         <span class="brand-text"><strong>Keystone</strong><small>GCSE STUDY DESK</small></span>
       </div>
       <div class="ob-brand-copy">

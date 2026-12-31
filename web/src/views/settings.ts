@@ -1,7 +1,7 @@
 import type { App } from '../app';
 import { isOnline, listLocalBackups } from '../core';
 import { subjectIds, subjectInfo } from '../derive';
-import { esc, examCountdown, fmtDateKeyLong, fmtRelative, icon, initials, plural, tint } from '../ui';
+import { brandMark, esc, examCountdown, fmtDateKeyLong, fmtRelative, icon, initials, plural, tint } from '../ui';
 import { REVISION_LOAD_OPTIONS, SESSION_MINUTE_OPTIONS, defaultRevisionSubjects, loadCalendar, loadRevisionStore, normalizeRevisionConfig, revisionLoad, revisionMinutes } from '../revision';
 import { defaultBoardFor } from '../examSchemes';
 import { ACCENTS, loadPrefs } from '../examStore';
@@ -248,7 +248,6 @@ function aiPanel(app: App): string {
 }
 
 function dataPanel(app: App): string {
-  const server = app.serverInfo;
   const check = app.ui.updateCheck;
   const mobile = isMobileShell();
   const appShell = isTauri();
@@ -282,7 +281,6 @@ function dataPanel(app: App): string {
     </div>
     <div class="version-grid">
       <div class="version-card"><span class="version-label">Keystone app</span><strong>v${esc(app.version)}</strong><small>Rust core + WebAssembly · ${online ? 'offline mode ready' : 'offline mode active'}</small></div>
-      ${accountIsAdmin ? `<div class="version-card"><span class="version-label">Keystone server</span><strong>${server ? `v${esc(server.version)}` : 'Not reachable'}</strong><small>${server ? `Healthy · ${server.ai_configured ? `AI ready (${esc(server.ai_provider || 'AI')})` : 'AI not set up'} · ${esc(server.sync)}` : online ? 'Served as static files, or the server is offline.' : 'Offline — syncing resumes when you reconnect.'}</small></div>` : ''}
       <div class="version-card"><span class="version-label">Your workspace</span><strong>${plural(app.ws.cards.filter((c) => !c.deleted).length, 'card')}</strong><small>${plural(app.ws.notes.filter((n) => !n.deleted).length, 'note')} · ${plural(app.ws.tasks.filter((t) => !t.deleted).length, 'task')}</small></div>
     </div>
     ${accountIsAdmin || appShell ? `<div class="update-row">
@@ -296,7 +294,7 @@ function dataPanel(app: App): string {
     ${appShell && updatesOk ? `<div class="ai-test-result is-ok">${icon('circle-check')} <span>${esc(updatesOk)}</span></div>` : ''}
     ${accountIsAdmin && check.message && !appShell ? `<div class="ai-test-result ${check.ok === true ? 'is-ok' : check.ok === false ? 'is-error' : ''}">${icon(check.ok === true ? 'circle-check' : check.ok === false ? 'circle-alert' : 'info')} <span>${esc(check.message)}</span></div>` : ''}
     <div class="settings-block student-backup-block">
-      <div class="settings-block-head"><h3>${icon('archive')} Student backup</h3><span>One file · study data + profile + settings</span></div>
+      <div class="settings-block-head"><h3>${icon('archive')} Backup</h3><span>One file · study data + profile + settings</span></div>
       <p class="field-help">Save everything in one file: subjects, cards, notes, tasks, review history, calendar, revision plan, practice mistakes, streaks, profile picture, bio, tags, badges, privacy switches, theme and notification settings. Restore it on a new phone, laptop or browser to pick up where you left off. Your AI API key is never written into a backup.</p>
       <div class="head-actions backup-actions" style="width:auto">
         <button type="button" class="btn btn-primary" data-action="account-backup">${icon('download')} Save backup file</button>
@@ -381,7 +379,7 @@ function aboutPanel(app: App): string {
   ];
   return `<div class="settings-section">
     <div class="about-hero">
-      <span class="about-logo">${icon('layers')}</span>
+      <span class="about-logo">${brandMark()}</span>
       <div>
         <h3>Keystone <small>v${esc(app.version)}</small></h3>
         <p>A calm, offline-first GCSE revision tool. Built in Rust: one core for the web (WebAssembly), the Windows and Android app (Tauri), and the sync server (Axum).</p>

@@ -13,7 +13,7 @@ import type {
   SyncRecord, VaultPlan, Workspace,
 } from './types';
 import {
-  dateKey, esc, fmtRelative, generateSyncCode, greeting, icon, initials, loadJson, parseTags, plural, renderMarkdown, saveJson, todayKey, uid,
+  brandMark, dateKey, esc, fmtRelative, generateSyncCode, greeting, icon, initials, loadJson, parseTags, plural, renderMarkdown, saveJson, todayKey, uid,
 } from './ui';
 import type { FocusState, NoteDraft, PomodoroMode, UIState } from './uistate';
 import { profileToDraft } from './uistate';
@@ -140,7 +140,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.51';
+  version = '0.1.52';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -164,6 +164,7 @@ export class App {
   private ticker: number | null = null;
   private lastRoute: Route | null = null;
   private lastModalKey = '';
+  private lastStudyViewKey = '';
   private keyBuffer = '';
   private keyBufferAt = 0;
   /** Android only: true while an overlay entry is pushed on the browser history stack. */
@@ -772,6 +773,15 @@ export class App {
     const gridLeft = oldGrid?.scrollLeft ?? 0;
     const oldTrayList = document.querySelector('.cal-tray-list') as HTMLElement | null;
     const trayListTop = oldTrayList?.scrollTop ?? 0;
+    // Keep scroll positions while a dialog re-renders, so setting changes and card reveals do not jump.
+    const oldStudyStage = document.querySelector('.study-stage') as HTMLElement | null;
+    const studyScrollTop = oldStudyStage?.scrollTop ?? 0;
+    const studyViewKey = this.ui.study ? `${this.ui.study.modeLabel}:${this.ui.study.index}:${this.ui.study.queue.length}` : '';
+    const oldModalBody = document.querySelector('.modal-body') as HTMLElement | null;
+    const modalScrollTop = oldModalBody?.scrollTop ?? 0;
+    const oldSettingsContent = document.querySelector('.settings-content') as HTMLElement | null;
+    const settingsScrollTop = oldSettingsContent?.scrollTop ?? 0;
+    const oldSettingsTab = document.querySelector('.settings-nav-item.is-active')?.getAttribute('data-tab') || '';
     const sameRoute = this.lastRoute === this.ui.route && !this.ui.onboarding;
     const active = document.activeElement as HTMLElement | null;
     const activeId = active?.id || '';
@@ -784,7 +794,8 @@ export class App {
     this.overlayWasOpen = overlayOpen;
     // Re-rendering inside the same open dialog must not replay its entrance animation.
     const modalKey = this.ui.modal || (this.ui.study ? 'study' : '');
-    this.root.classList.toggle('ks-modal-stable', modalKey !== '' && modalKey === this.lastModalKey);
+    const stableOverlay = modalKey !== '' && modalKey === this.lastModalKey;
+    this.root.classList.toggle('ks-modal-stable', stableOverlay);
     this.lastModalKey = modalKey;
 
     if (this.ui.onboarding) {
@@ -823,6 +834,16 @@ export class App {
     if (newGrid && oldGrid && gridLeft > 0) newGrid.scrollLeft = gridLeft;
     const newTrayList = document.querySelector('.cal-tray-list') as HTMLElement | null;
     if (newTrayList && oldTrayList) newTrayList.scrollTop = trayListTop;
+    const newStudyStage = document.querySelector('.study-stage') as HTMLElement | null;
+    if (newStudyStage) {
+      newStudyStage.scrollTop = studyViewKey && studyViewKey === this.lastStudyViewKey ? studyScrollTop : 0;
+    }
+    this.lastStudyViewKey = studyViewKey;
+    const newModalBody = document.querySelector('.modal-body') as HTMLElement | null;
+    if (newModalBody && stableOverlay && oldModalBody) newModalBody.scrollTop = modalScrollTop;
+    const newSettingsContent = document.querySelector('.settings-content') as HTMLElement | null;
+    const newSettingsTab = document.querySelector('.settings-nav-item.is-active')?.getAttribute('data-tab') || '';
+    if (newSettingsContent && oldSettingsContent && newSettingsTab && newSettingsTab === oldSettingsTab) newSettingsContent.scrollTop = settingsScrollTop;
 
     if (!this.ui.onboarding && this.ui.route === 'tutor' && !this.ui.modal && (this.ui.tutor.messages.length > 0 || this.ui.tutor.loading)) {
       const chat = document.querySelector('#tutor-messages') as HTMLElement | null;
@@ -1179,7 +1200,7 @@ export class App {
     return `<div class="app-shell" style="--paper-dots:1">
       <aside class="sidebar">
         <button type="button" class="brand brand-button" data-action="go" data-route="home" aria-label="Keystone home">
-          <span class="brand-mark">${icon('layers')}</span>
+          <span class="brand-mark">${brandMark()}</span>
           <span class="brand-text"><strong>Keystone</strong><small>GCSE STUDY DESK</small></span>
         </button>
         <nav class="nav" aria-label="Main navigation">${sideNav}</nav>
@@ -1194,7 +1215,7 @@ export class App {
 
       <div class="main-wrap">
         <header class="topbar">
-          <button type="button" class="topbar-brand" data-action="go" data-route="home"><span class="brand-mark">${icon('layers')}</span><strong>Keystone</strong></button>
+          <button type="button" class="topbar-brand" data-action="go" data-route="home"><span class="brand-mark">${brandMark()}</span><strong>Keystone</strong></button>
           <button type="button" class="search-trigger" data-action="open-palette">
             ${icon('search')}<span class="search-trigger-text">Search…</span><kbd>Ctrl K</kbd>
           </button>
@@ -1271,7 +1292,7 @@ export class App {
     return `<div class="app-shell android-shell" style="--paper-dots:1">
       <header class="android-appbar">
         ${isRoot
-          ? `<span class="android-brand" aria-hidden="true"><span class="brand-mark">${icon('layers')}</span></span>`
+          ? `<span class="android-brand" aria-hidden="true"><span class="brand-mark">${brandMark()}</span></span>`
           : `<button type="button" class="android-back" data-action="android-back" aria-label="Go back">${icon('arrow-left')}</button>`}
         <div class="android-appbar-title"><strong>${esc(title)}</strong></div>
         <div class="android-appbar-actions">
