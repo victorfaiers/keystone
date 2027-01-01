@@ -125,7 +125,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.55';
+  version = '0.1.56';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
