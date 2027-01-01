@@ -14,6 +14,7 @@ import { modalHeader } from './sync';
 import { timetableGuideHtml, timetableSetupHelpHtml } from '../timetableSetup';
 import { WP_GRID_END, WP_GRID_START, WP_SCALE } from '../weeklyPlanDrag';
 import { getTimetableView, type TimetableView } from '../timetableView';
+import { teCatOf } from '../timetableEditor';
 import '../styles/ux-timetable.css';
 import '../styles/timetable-list.css';
 
@@ -153,7 +154,8 @@ function awayOnDay(items: WeeklyBlock[], rangeStart: number): string {
       const span = Math.min(end, rangeStart + 24 * 60) - Math.max(start, rangeStart);
       if (span <= 0) return '';
       const height = Math.max(12, span * SCALE - 2);
-      return `<div class="cal-away" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px" title="${esc(b.title)} · ${esc(b.start)}–${esc(b.end)} · away time from your weekly plan"><span>${esc(b.title)} · ${esc(b.start)}–${esc(b.end)}</span></div>`;
+      const cat = teCatOf(b);
+      return `<div class="cal-away cat-${cat}" style="top:${top.toFixed(1)}px;height:${height.toFixed(1)}px" title="${esc(b.title)} · ${esc(b.start)}–${esc(b.end)} · ${cat === 'school' ? 'at school' : cat === 'club' ? 'at club' : cat === 'homework' ? 'homework time' : cat === 'eating' ? 'meal time' : cat === 'out' ? 'out' : 'busy'} · from your timetable"><span>${esc(b.title)} · ${esc(b.start)}–${esc(b.end)}</span></div>`;
     })
     .join('');
 }
@@ -401,14 +403,16 @@ function listDayHtml(app: App, day: WeekDayPlan, index: number, todayDate: strin
   for (const ab of day.away) {
     const genericSchool = ab.title.trim().toLowerCase() === 'school';
     if (day.events.length > 0 && genericSchool) continue;
+    const abCat = teCatOf(ab);
+    const abMeta = abCat === 'school' ? 'At school' : abCat === 'club' ? 'At club' : abCat === 'homework' ? 'Homework' : abCat === 'eating' ? 'Meal' : abCat === 'out' ? 'Out' : 'Busy';
     rows.push({
       start: minutesOf(ab.start),
       order: 3,
-      html: `<div class="cal-list-item is-away">
+      html: `<div class="cal-list-item is-away cat-${abCat}">
         ${timeCell(ab.start, ab.end)}
         <span class="cal-list-body">
           <span class="cal-list-title">${esc(ab.title)}</span>
-          <span class="cal-list-meta">${ab.kind === 'study' ? 'Study time' : 'Away time'} · weekly plan</span>
+          <span class="cal-list-meta">${abMeta} · timetable</span>
         </span>
       </div>`,
     });
@@ -425,7 +429,7 @@ function listDayHtml(app: App, day: WeekDayPlan, index: number, todayDate: strin
   const dateLabel = d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
   const dayName = isToday ? 'Today' : DAY_LONG[index] || dateLabel;
   const daySmall = isToday ? dateLabel : `${d.getDate()} ${d.toLocaleDateString('en-GB', { month: 'short' })}`;
-  const emptyHtml = `<p class="cal-list-empty">${icon('calendar')} <span>${weekend || day.noLessons ? 'Free day — nothing scheduled.' : 'Nothing planned yet. Tap <strong>Add event</strong> to put something in this day.'}</span></p>`;
+  const emptyHtml = `<p class="cal-list-empty">${icon('calendar')} <span>${weekend || day.noLessons ? 'Free day — nothing scheduled.' : 'Nothing planned yet. Tap the <strong>+</strong> button to put something in this day.'}</span></p>`;
 
   return `<section class="cal-list-day ${isToday ? 'is-today' : ''} ${weekend ? 'is-weekend' : ''} ${contentCount === 0 ? 'is-empty' : ''}" aria-label="${esc(DAY_LONG[index] || '')} ${esc(daySmall)}">
     <header class="cal-list-day-head">
@@ -547,11 +551,8 @@ export function renderTimetable(app: App): string {
         <p class="view-sub">Lessons, revision and your own plan. Click or tap a free time to add a task or event.</p>
       </div>
       <div class="head-actions">
-        <button type="button" class="btn btn-primary" data-action="open-revision-plan">${icon('sliders-horizontal')} Edit revision timetable</button>
-        <button type="button" class="btn btn-secondary" data-action="open-weekly-plan">${icon('calendar-clock')} Weekly plan</button>
-        <button type="button" class="btn btn-secondary" data-action="cal-new-event">${icon('calendar-plus')} Add event</button>
         ${offset !== 0 ? `<button type="button" class="btn btn-secondary" data-action="tt-today">${icon('target')} This week</button>` : ''}
-        <button type="button" class="btn btn-secondary cal-settings-btn" data-action="open-timetable-settings" title="School timetable settings" aria-label="School timetable settings">${icon('settings')} <span>Timetable</span></button>
+        <button type="button" class="btn btn-secondary" data-action="open-timetable-editor">${icon('calendar-clock')} Timetable editor</button>
       </div>
     </header>
 
@@ -571,6 +572,10 @@ export function renderTimetable(app: App): string {
         </div>
       </div>
       <button type="button" class="tt-nav" data-action="tt-week" data-delta="1" aria-label="Next week">${icon('chevron-right')}</button>
+      <div class="tt-week-actions">
+        <button type="button" class="icon-btn bordered cal-add-btn" data-action="cal-new-event" aria-label="Add event" title="Add event">${icon('plus')}</button>
+        <button type="button" class="icon-btn bordered cal-settings-btn" data-action="open-timetable-settings" aria-label="Timetable settings" title="Timetable settings">${icon('settings')}</button>
+      </div>
     </div>
 
     <div class="cal-viewbar">
@@ -578,7 +583,7 @@ export function renderTimetable(app: App): string {
         <button type="button" role="tab" aria-selected="${view === 'week'}" class="seg-tab ${view === 'week' ? 'is-active' : ''}" data-action="timetable-view" data-view="week">${icon('calendar-days')} Week</button>
         <button type="button" role="tab" aria-selected="${view === 'list'}" class="seg-tab ${view === 'list' ? 'is-active' : ''}" data-action="timetable-view" data-view="list">${icon('list')} List</button>
       </div>
-      <span class="cal-view-hint">${icon('info')} <span>${view === 'list' ? 'Tap a lesson, block or event to open it.' : 'Switch to List for bigger text on a phone.'}</span></span>
+      ${view === 'list' ? `<span class="cal-view-hint">${icon('info')} <span>Tap a lesson, block or event to open it.</span></span>` : ''}
     </div>
 
     ${view === 'list'

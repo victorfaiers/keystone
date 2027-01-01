@@ -65,9 +65,12 @@ import { applyTheme, loadActiveAttempt, loadPrefs, localDateInput } from './exam
 import { syncAppIcon } from './appIcon';
 import { pomoTargetText } from './views/pomodoro';
 import { renderCalendarEventModal, renderCalendarPickModal, renderCalendarTipsModal, renderRevisionBlockModal, renderRevisionPlanModal, renderTimetable, renderTimetableGuideModal, renderTimetableImportModal, renderWeeklyPlanModal } from './views/timetable';
+import { renderTimetableEditor } from './views/timetableEditor';
+import { renderAiQuiz } from './views/aiQuiz';
 import { bindWeeklyPlanDrag } from './weeklyPlanDrag';
+import { bindTimetableEditorDrag } from './timetableEditorDrag';
 import { bindTour, maybeStartTour, mountTour, renderTour } from './tour';
-import { renderMoreMenu } from './views/more';
+import { renderSideMenu } from './views/more';
 import { renderPlanMenu, renderStudyMenu, renderPracticeMenu, renderMorePage } from './views/menus';
 import { renderResearch } from './views/research';
 import { renderExamWeek } from './views/examweek';
@@ -86,7 +89,7 @@ import { studyStats } from './studyStats';
 import { badgeCount, checkStudyBlocks, initNotifications, notificationsOnResume, notifyUpdateAvailable } from './notifications';
 import { profileBoot, profileOnReconnect } from './actions-profile';
 
-const ROUTES: Route[] = ['home', 'plan', 'timer', 'study', 'practice', 'more', 'timetable', 'subjects', 'subject', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'coach', 'notes', 'tasks', 'focus', 'videos', 'answers', 'social', 'research', 'examweek', 'pastpapers'];
+const ROUTES: Route[] = ['home', 'plan', 'timer', 'study', 'practice', 'more', 'timetable', 'subjects', 'subject', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'coach', 'notes', 'tasks', 'focus', 'videos', 'answers', 'social', 'research', 'examweek', 'pastpapers', 'quiz'];
 
 const CORE_NAV: { route: Route; label: string; icon: string }[] = [
   { route: 'home', label: 'Home', icon: 'house' },
@@ -622,6 +625,14 @@ export class App {
       timetableNotice: { message: '', ok: null },
       calendarPick: null,
       weeklyEdit: null,
+      sideMenu: false,
+      menuOpen: {},
+      teSelection: null,
+      teSubjectPick: null,
+      quiz: {
+        phase: 'setup', subjectId: '', topic: '', count: 5, difficulty: 'mixed', questions: [], index: 0,
+        answer: '', hintShown: false, results: [], error: '', ownKey: false,
+      },
       tour: null,
       newVersion: '',
       account: null,
@@ -728,7 +739,12 @@ export class App {
       if (target.tagName === 'A') event.preventDefault();
       if (action === 'modal-backdrop' && event.target !== target) return;
       if (action === 'palette-backdrop' && event.target !== target) return;
-      if (target.tagName === 'A' || action === 'modal-backdrop' || action === 'palette-backdrop') event.preventDefault();
+      if (action === 'side-menu-backdrop' && event.target !== target) return;
+      if (target.tagName === 'A' || action === 'modal-backdrop' || action === 'palette-backdrop' || action === 'side-menu-backdrop') event.preventDefault();
+      // Any choice inside the side menu closes it, also when a study handler runs first.
+      if (this.ui.sideMenu && !['side-menu-toggle', 'open-more-menu', 'side-menu-close', 'side-menu-backdrop'].includes(action)) {
+        this.ui.sideMenu = false;
+      }
       if (handleStudyAction(this, action, target, event)) return;
       void handleAction(this, action, target, event);
     });
@@ -766,6 +782,7 @@ export class App {
     bindTour(this);
     // Calendar: drag a task from the tray onto a revision block or a free time.
     bindWeeklyPlanDrag(this);
+    bindTimetableEditorDrag(this);
     document.addEventListener('dragstart', (event) => { calendarDragStart(event); });
     document.addEventListener('dragover', (event) => { calendarDragOver(event); });
     document.addEventListener('drop', (event) => { if (calendarDrop(this, event)) event.preventDefault(); });
@@ -819,7 +836,7 @@ export class App {
     if (openedNow && active && active !== document.body) this.focusReturnSelector = focusSelectorFor(active);
     this.overlayWasOpen = overlayOpen;
     // Re-rendering inside the same open dialog must not replay its entrance animation.
-    const modalKey = this.ui.modal || (this.ui.study ? 'study' : '');
+    const modalKey = this.ui.modal || (this.ui.study ? 'study' : '') || (this.ui.sideMenu ? 'side-menu' : '');
     const stableOverlay = modalKey !== '' && modalKey === this.lastModalKey;
     this.root.classList.toggle('ks-modal-stable', stableOverlay);
     this.lastModalKey = modalKey;
@@ -847,7 +864,7 @@ export class App {
       const view = this.renderActiveView();
       // Only a real page change gets the soft entrance; re-renders on the same page stay instant.
       this.root.classList.toggle('ks-route-enter', this.lastRoute !== null && this.lastRoute !== this.ui.route);
-      this.root.innerHTML = `${this.renderShell(view)}${renderStudyOverlay(this)}${renderCoverCheckOverlay(this)}${this.renderModal()}${this.ui.modal === 'palette' ? renderPalette(this) : ''}${renderTour(this)}<div class="toasts" id="toast-root">${this.toastItemsHtml()}</div>`;
+      this.root.innerHTML = `${this.renderShell(view)}${renderStudyOverlay(this)}${renderCoverCheckOverlay(this)}${renderSideMenu(this)}${this.renderModal()}${this.ui.modal === 'palette' ? renderPalette(this) : ''}${renderTour(this)}<div class="toasts" id="toast-root">${this.toastItemsHtml()}</div>`;
       this.lastRoute = this.ui.route;
     }
     mountIcons();
@@ -912,7 +929,7 @@ export class App {
   /** Android: keep a history entry while an overlay is open, so hardware Back closes it. */
   private syncAndroidHistory(): void {
     if (!isAndroidPlatform() || typeof history === 'undefined') return;
-    const overlayOpen = Boolean(this.ui.modal || this.ui.study || this.ui.cover || this.ui.calTray);
+    const overlayOpen = Boolean(this.ui.modal || this.ui.study || this.ui.cover || this.ui.calTray || this.ui.sideMenu);
     if (overlayOpen && !this.androidOverlayEntry) {
       try {
         history.pushState({ ksOverlay: true }, '', window.location.hash || `#/${this.ui.route}`);
@@ -932,7 +949,9 @@ export class App {
 
   /** Close the top-most overlay (used by Android Back). */
   private closeAndroidOverlay(): void {
-    if (this.ui.study) {
+    if (this.ui.sideMenu) {
+      this.ui.sideMenu = false;
+    } else if (this.ui.study) {
       this.ui.study = null;
     } else if (this.ui.modal) {
       this.ui.modal = null;
@@ -1018,6 +1037,8 @@ export class App {
         return renderExamWeek(this);
       case 'pastpapers':
         return renderPastPapers(this);
+      case 'quiz':
+        return renderAiQuiz(this);
       case 'rag':
         return renderRag(this);
       case 'knowledge':
@@ -1098,9 +1119,10 @@ export class App {
       case 'calendar-pick':
         return renderCalendarPickModal(this);
       case 'weekly-plan':
-        return renderWeeklyPlanModal(this);
+      case 'timetable-editor':
+        return renderTimetableEditor(this);
       case 'menu':
-        return renderMoreMenu(this);
+        return renderSideMenu(this);
       case 'paper-import':
         return renderPaperImportModal(this);
       case 'app-update':
@@ -1218,7 +1240,7 @@ export class App {
     const navActive = (route: Route) => this.ui.route === route
       || (route === 'plan' && ['timetable', 'tasks', 'rag', 'examweek'].includes(this.ui.route))
       || (route === 'study' && ['subject', 'subjects', 'knowledge', 'recall', 'videos', 'answers', 'notes'].includes(this.ui.route))
-      || (route === 'practice' && ['papers', 'progress', 'pastpapers'].includes(this.ui.route))
+      || (route === 'practice' && ['papers', 'progress', 'pastpapers', 'quiz'].includes(this.ui.route))
       || (route === 'more' && ['tutor', 'coach', 'social', 'research'].includes(this.ui.route));
     const taskBadge = taskBuckets(this.ws, todayKey()).todayCount;
     const socialCache = loadSocialCache();
@@ -1232,12 +1254,14 @@ export class App {
         ${group.label ? `<p class="nav-group-label">${esc(group.label)}</p>` : ''}
         ${group.items.map((item) => {
           const active = navActive(item.route);
-          return `<button type="button" class="nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}<span>${esc(item.label)}</span>${navBadge(item.route)}</button>`;
+          const action = item.route === 'more' ? 'open-more-menu' : 'go';
+          return `<button type="button" class="nav-item ${active ? 'is-active' : ''}" data-action="${action}" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}<span>${esc(item.label)}</span>${navBadge(item.route)}</button>`;
         }).join('')}
       </div>`).join('');
     const mobileNav = MOBILE_NAV.map((item) => {
       const active = navActive(item.route);
-      return `<button type="button" class="mobile-nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}${navBadge(item.route)}<span>${esc(item.label)}</span></button>`;
+      const action = item.route === 'more' ? 'open-more-menu' : 'go';
+      return `<button type="button" class="mobile-nav-item ${active ? 'is-active' : ''}" data-action="${action}" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}${navBadge(item.route)}<span>${esc(item.label)}</span></button>`;
     }).join('');
 
     if (isAndroidPlatform()) return this.renderAndroidShell(view, mobileNav);
@@ -1271,7 +1295,7 @@ export class App {
             <button type="button" class="topbar-date" data-action="go" data-route="timetable" aria-label="Open calendar" title="Open calendar">${icon('calendar-days')} <span>${esc(dateKey(Date.now()) === todayKey() ? new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date()) : '')}</span></button>
             <button type="button" class="icon-btn bordered mobile-sync-btn" data-action="open-sync" data-sync-pill-icon aria-label="Sync status">${icon(this.syncPillIconName())}</button>
             ${this.bellButtonHtml()}
-            <button type="button" class="icon-btn bordered desktop-menu-btn" data-action="go" data-route="more" aria-label="More pages" title="More pages">${icon('menu')}</button>
+            <button type="button" class="icon-btn bordered desktop-menu-btn" data-action="open-more-menu" data-route="more" aria-label="More pages" title="More pages">${icon('menu')}</button>
             <button type="button" class="topbar-avatar" data-action="open-settings" aria-label="Open settings">${avatarContent(profile.name, profileAvatar(this))}</button>
           </div>
         </header>
@@ -1327,6 +1351,8 @@ export class App {
         return 'Exam week';
       case 'pastpapers':
         return 'Past papers';
+      case 'quiz':
+        return 'AI quiz';
       case 'coach':
         return 'Study coach';
       case 'videos':
@@ -1383,14 +1409,30 @@ export class App {
     }
   }
 
+  /** Open the side menu (all pages) from More or the top-bar menu button. */
+  openSideMenu(): void {
+    this.ui.sideMenu = true;
+    this.ui.modal = null;
+    this.ui.teSelection = null;
+    this.ui.teSubjectPick = null;
+    this.focusAfter = '.side-menu .side-menu-item';
+    this.render();
+  }
+
   go(route: Route): void {
     if (route === 'focus') route = 'timer';
+    // More opens the side menu instead of a separate page.
+    if (route === 'more') {
+      this.openSideMenu();
+      return;
+    }
     if (!ROUTES.includes(route)) return;
     const previousRoute = this.ui.route;
     if (route === 'papers' || this.ui.route === 'papers') this.clearFinishedPaperResults();
     if (route !== 'timetable') this.ui.calTray = null;
     this.ui.route = route;
     this.ui.modal = null;
+    this.ui.sideMenu = false;
     this.persistUi();
     try {
       const hash = `#/${route}`;
@@ -1575,6 +1617,10 @@ export class App {
 
   closeModal(): void {
     this.ui.modal = null;
+    this.ui.sideMenu = false;
+    this.ui.teSelection = null;
+    this.ui.teSubjectPick = null;
+    this.ui.weeklyEdit = null;
     this.ui.subjectModalId = null;
     this.ui.cardDraft = null;
     this.ui.deckDraft = null;

@@ -210,7 +210,19 @@ function personalisationPanel(_app: App): string {
           ${([['comfortable', 'Comfortable'], ['compact', 'Compact']] as const).map(([v, l]) => `<button type="button" class="choice-chip ${prefs.density === v ? 'is-selected' : ''}" data-action="pref-set" data-pref="density" data-value="${v}" aria-pressed="${prefs.density === v}">${l}</button>`).join('')}
         </div>
       </div>
-      <label class="prefs-toggle"><input type="checkbox" ${prefs.reduceMotion ? 'checked' : ''} data-action="pref-set" data-pref="reduceMotion" data-value="${prefs.reduceMotion ? '0' : '1'}" /><span><strong>Reduce motion</strong> — turn off animations and smooth scrolling</span></label>
+      <div class="prefs-group">
+        <span class="field-label">Animations</span>
+        <div class="chip-row" role="group" aria-label="Animations">
+          ${([['full', 'Full'], ['subtle', 'Subtle'], ['off', 'Off']] as const).map(([v, l]) => `<button type="button" class="choice-chip ${(prefs.motion || 'full') === v ? 'is-selected' : ''}" data-action="pref-set" data-pref="motion" data-value="${v}" aria-pressed="${(prefs.motion || 'full') === v}">${l}</button>`).join('')}
+        </div>
+        <p class="field-help">${icon('zap')} <span><strong>Full</strong> adds quick page and menu motion. <strong>Subtle</strong> keeps only short fades. <strong>Off</strong> turns every animation off. Each one only moves and fades elements, so it stays fast.</span></p>
+      </div>
+    </div>
+    <div class="settings-block pers-block pers-a11y-block">
+      <div class="settings-block-head"><h3>${icon('accessibility')} Reading &amp; accessibility</h3><span>${prefs.contrastText || prefs.underlineLinks ? 'On' : 'Standard'}</span></div>
+      <label class="prefs-toggle"><input type="checkbox" ${prefs.contrastText ? 'checked' : ''} data-action="pref-set" data-pref="contrastText" data-value="${prefs.contrastText ? '0' : '1'}" /><span><strong>Stronger text contrast</strong> — brighter secondary text in dark mode and darker secondary text in light mode</span></label>
+      <label class="prefs-toggle"><input type="checkbox" ${prefs.underlineLinks ? 'checked' : ''} data-action="pref-set" data-pref="underlineLinks" data-value="${prefs.underlineLinks ? '0' : '1'}" /><span><strong>Underline links</strong> — links are easy to find without colour</span></label>
+      <p class="field-help">${icon('info')} <span>Dark mode text never uses black on a dark surface. Text size, the readable font, high contrast theme and colour-blind mode are above and below.</span></p>
     </div>
     <div class="settings-block pers-block pers-cb-block">
       <div class="settings-block-head"><h3>${icon('eye')} Colour-blind mode</h3><span>${colourBlind ? 'On' : 'Off'}</span></div>
@@ -320,14 +332,13 @@ function timetablePanel(app: App): string {
         : `<p class="field-help">${icon('info')} <span>Import your school calendar above first. Then you can export a clean copy for your home Google account here.</span></p>`}
     </div>
     <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('calendar-clock')} Weekly plan</h3><span>Repeats every week</span></div>
-      <p class="field-help">${icon('info')} <span>Plan your normal week on a Monday-to-Sunday grid: school times, clubs and other away time, and study blocks you can drag to another day or time. Away time starts as <strong>08:00–17:00, Monday to Friday</strong>. Useful if you do not have a school calendar file.</span></p>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="open-weekly-plan">${icon('calendar-clock')} Edit weekly plan</button>
-    </div>
-    <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('calendar-days')} Revision timetable</h3><span>On the Calendar</span></div>
-      <p class="field-help">${icon('info')} <span>Choose how much each subject matters — <strong>Light</strong>, <strong>Normal</strong>, <strong>High</strong> or <strong>Paused</strong>. Keystone then works out how many revision blocks fill each day and which subjects get the most. Paused subjects stop appearing in Smart Mix and the timetable; flashcards still open by hand.</span></p>
-      <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="timetable">${icon('calendar-days')} Edit revision timetable</button>
+      <div class="settings-block-head"><h3>${icon('calendar-clock')} Timetable editor</h3><span>Repeats every week</span></div>
+      <p class="field-help">${icon('info')} <span>Open the <strong>Timetable editor</strong> on the Calendar to drag in study, homework, out, eating and other blocks. Highlight an area to mark it as at school, at a club or free to study. Free-to-study areas fill with 20-minute study blocks, and you can set when you wake up and get back from school.</span></p>
+      <div class="tt-settings-actions">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="open-timetable-editor">${icon('calendar-clock')} Open Timetable editor</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="open-revision-plan">${icon('sliders-horizontal')} Subject priorities</button>
+      </div>
+      <p class="field-help">${icon('info')} <span><strong>Subject priorities</strong> choose how much each subject matters — Light, Normal, High or Paused. Keystone uses them to fill spare study time.</span></p>
     </div>
     <div class="settings-block">
       <div class="settings-block-head"><h3>${icon('heart')} Exam week mode</h3><span>Calm plan</span></div>

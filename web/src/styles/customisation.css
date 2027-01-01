@@ -59,9 +59,9 @@ html[data-density='compact'] .data-card,
 html[data-density='compact'] .handoff-card { padding: 12px 14px; }
 html[data-density='compact'] .view-section { margin-bottom: 14px; }
 html[data-density='compact'] .field-help { margin-top: 2px; }
-html[data-motion='reduce'] *,
-html[data-motion='reduce'] *::before,
-html[data-motion='reduce'] *::after {
+html[data-motion='off'] *,
+html[data-motion='off'] *::before,
+html[data-motion='off'] *::after {
   animation-duration: 0.001ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;

@@ -14,20 +14,44 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 
+// Serialize directly into the reply string. Building a `json!` Value first would copy
+// the whole workspace into an intermediate JSON tree on every command.
+#[derive(serde::Serialize)]
+struct OkWithState<'a> {
+    ok: bool,
+    data: Value,
+    state: &'a Workspace,
+}
+
+#[derive(serde::Serialize)]
+struct OkData {
+    ok: bool,
+    data: Value,
+}
+
+#[derive(serde::Serialize)]
+struct ErrReply<'a> {
+    ok: bool,
+    error: &'a str,
+}
+
 fn envelope_ok(ws: Option<&Workspace>, data: Value) -> String {
-    match ws {
-        Some(ws) => json!({ "ok": true, "data": data, "state": ws }).to_string(),
-        None => json!({ "ok": true, "data": data }).to_string(),
-    }
+    let encoded = match ws {
+        Some(ws) => serde_json::to_string(&OkWithState { ok: true, data, state: ws }),
+        None => serde_json::to_string(&OkData { ok: true, data }),
+    };
+    encoded.unwrap_or_else(|e| envelope_err(&format!("Could not encode reply: {e}")))
 }
 
 fn envelope_err(message: &str) -> String {
-    json!({ "ok": false, "error": message }).to_string()
+    serde_json::to_string(&ErrReply { ok: false, error: message })
+        .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"Could not encode error.\"}".to_string())
 }
 
 fn parse_value<T: serde::de::DeserializeOwned>(value: Option<&Value>, what: &str) -> Result<T, String> {
     let value = value.ok_or_else(|| format!("Missing {what}."))?;
-    serde_json::from_value::<T>(value.clone()).map_err(|e| format!("Invalid {what}: {e}"))
+    // Borrow the JSON value instead of cloning it first.
+    T::deserialize(value).map_err(|e| format!("Invalid {what}: {e}"))
 }
 
 fn opt_string(args: &Value, key: &str) -> Option<String> {
@@ -86,8 +110,8 @@ impl Engine {
     fn dispatch(&mut self, cmd: &str, args: &Value, now: u64) -> Result<(Value, bool), String> {
         match cmd {
             "complete_onboarding" | "update_profile" => {
-                let raw = args.get("input").cloned().unwrap_or_else(|| args.clone());
-                let input: OnboardingInput = parse_value(Some(&raw), "profile input")?;
+                let raw = args.get("input").unwrap_or(args);
+                let input: OnboardingInput = parse_value(Some(raw), "profile input")?;
                 let profile = self.ws.complete_onboarding(&input, now)?;
                 Ok((json!({ "profile": profile }), true))
             }
@@ -270,7 +294,7 @@ impl Engine {
 
 #[wasm_bindgen(js_name = catalogJson)]
 pub fn catalog_json() -> String {
-    serde_json::to_string(&keystone_core::catalog()).unwrap_or_else(|_| "[]".to_string())
+    serde_json::to_string(keystone_core::catalog_ref()).unwrap_or_else(|_| "[]".to_string())
 }
 
 #[wasm_bindgen(js_name = appVersion)]

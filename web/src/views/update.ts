@@ -31,7 +31,7 @@ export function renderAppUpdateModal(app: App): string {
         </div>
         <p class="field-help">${icon('info')} <span>${isMobileShell()
           ? 'Android may ask you to allow installs from Keystone. If it does, allow it in Settings, then press Update now again. The installer opens by itself when the download ends.'
-          : 'The Windows installer opens when the download ends. Keystone closes so the installer can replace the app files. Open Keystone again when it finishes.'}</span></p>
+          : 'Keystone downloads the update, closes by itself and installs it in the background. The new version opens again on its own when it is ready. Your work is saved first.'}</span></p>
       </div>
     </div>
   </div>`;

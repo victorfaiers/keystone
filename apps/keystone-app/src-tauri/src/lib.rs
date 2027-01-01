@@ -175,11 +175,17 @@ async fn install_android_update(app: tauri::AppHandle, url: String) -> Result<()
 }
 
 /// Windows in-app updater: download the newest installer from GitHub or the Keystone
-/// server, open it once Keystone has closed, and quit so the installer can replace the app.
+/// server, then run a small helper that waits for Keystone to close, installs the
+/// update silently and starts Keystone again. Waiting for the app to really exit
+/// stops the locked-file race that made the first update or uninstall fail.
 #[tauri::command]
 async fn install_windows_update(app: tauri::AppHandle, url: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        // Do not flash a console window while the download and helper run.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
         let trimmed = url.trim().to_string();
         if !trimmed.starts_with("https://") {
             return Err("The update link is not valid.".to_string());
@@ -187,34 +193,89 @@ async fn install_windows_update(app: tauri::AppHandle, url: String) -> Result<()
         tauri::async_runtime::spawn_blocking(move || {
             let dir = std::env::temp_dir().join("keystone-update");
             std::fs::create_dir_all(&dir).map_err(|e| format!("Could not prepare the update folder: {e}"))?;
-            let exe = dir.join("Keystone-update-setup.exe");
-            let _ = std::fs::remove_file(&exe);
+            let installer = dir.join("Keystone-update-setup.exe");
+            let _ = std::fs::remove_file(&installer);
             let quote = |s: &str| s.replace('\'', "''");
-            let exe_text = quote(&exe.display().to_string());
+            let installer_text = quote(&installer.display().to_string());
             let download = format!(
                 "$ProgressPreference = 'SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing",
                 quote(&trimmed),
-                exe_text,
+                installer_text,
             );
             let out = std::process::Command::new("powershell")
                 .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &download])
+                .creation_flags(CREATE_NO_WINDOW)
                 .output()
                 .map_err(|e| format!("Could not start the update download: {e}"))?;
-            let small = std::fs::metadata(&exe).map(|m| m.len() < 500_000).unwrap_or(true);
+            let small = std::fs::metadata(&installer).map(|m| m.len() < 500_000).unwrap_or(true);
             if !out.status.success() || small {
                 let detail = String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect::<String>();
+                let _ = std::fs::remove_file(&installer);
                 return Err(if detail.is_empty() {
                     "Could not download the update.".to_string()
                 } else {
                     format!("Could not download the update: {detail}")
                 });
             }
-            // Run the installer from a short helper after Keystone has closed.
-            let run = format!("Start-Sleep -Milliseconds 1200; Start-Process -FilePath '{exe_text}'");
-            std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &run])
+            let app_exe = std::env::current_exe()
+                .map_err(|e| format!("Could not find the Keystone app file: {e}"))?;
+            let pid = std::process::id();
+            // The helper receives every path as a separate PowerShell argument, so spaces
+            // and quotes in folder names cannot break the command.
+            let helper = dir.join("apply-update.ps1");
+            let script = r#"param([int]$ProcessId, [string]$Installer, [string]$AppExe)
+$ErrorActionPreference = 'SilentlyContinue'
+
+# 1. Wait until the running Keystone process has fully closed, so no file is locked.
+$deadline = (Get-Date).AddSeconds(40)
+while ((Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) {
+  Start-Sleep -Milliseconds 200
+}
+Start-Sleep -Milliseconds 800
+
+# 2. Run the NSIS installer silently and wait for it to finish. Retry once if the first
+#    attempt fails because a file was still being released by Windows.
+$install = Start-Process -FilePath $Installer -ArgumentList '/S' -PassThru -Wait
+if (-not $install -or $install.ExitCode -ne 0) {
+  Start-Sleep -Milliseconds 1500
+  $install = Start-Process -FilePath $Installer -ArgumentList '/S' -PassThru -Wait
+}
+Start-Sleep -Milliseconds 500
+
+# 3. Open the updated app again. Prefer the installed copy, then the original file.
+$candidates = @(
+  (Join-Path $env:LOCALAPPDATA 'Keystone\Keystone.exe'),
+  (Join-Path $env:LOCALAPPDATA 'Keystone\keystone-app.exe'),
+  (Join-Path $env:LOCALAPPDATA 'keystone-app\Keystone.exe'),
+  (Join-Path $env:LOCALAPPDATA 'keystone-app\keystone-app.exe'),
+  $AppExe
+)
+$target = $AppExe
+foreach ($candidate in $candidates) {
+  if ($candidate -and (Test-Path -LiteralPath $candidate)) { $target = $candidate; break }
+}
+if ($target -and (Test-Path -LiteralPath $target)) { Start-Process -FilePath $target }
+
+# 4. Clean up the downloaded installer after a successful update.
+if ($install -and $install.ExitCode -eq 0) { Remove-Item -LiteralPath $Installer -Force }
+"#;
+            std::fs::write(&helper, script).map_err(|e| format!("Could not prepare the update helper: {e}"))?;
+            let mut helper_cmd = std::process::Command::new("powershell");
+            helper_cmd
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"])
+                .arg(&helper)
+                .arg("-ProcessId")
+                .arg(pid.to_string())
+                .arg("-Installer")
+                .arg(&installer)
+                .arg("-AppExe")
+                .arg(&app_exe)
+                .creation_flags(CREATE_NO_WINDOW);
+            helper_cmd
                 .spawn()
-                .map_err(|e| format!("Could not open the installer: {e}"))?;
+                .map_err(|e| format!("Could not start the update helper: {e}"))?;
+            // Let the page settle for a moment before Keystone closes.
+            std::thread::sleep(std::time::Duration::from_millis(250));
             app.exit(0);
             Ok(())
         })

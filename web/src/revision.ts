@@ -101,6 +101,9 @@ export interface RevisionStore {
 /** Kind of block in the repeating weekly plan. */
 export type WeeklyKind = 'busy' | 'study';
 
+/** What a timetable block is for. Study and homework are the 20-minute block types. */
+export type WeeklyCategory = 'school' | 'club' | 'study' | 'homework' | 'out' | 'eating' | 'other';
+
 /** One block in the repeating weekly plan (Monday to Sunday). */
 export interface WeeklyBlock {
   id: string;
@@ -115,12 +118,18 @@ export interface WeeklyBlock {
   title: string;
   /** Study blocks: a fixed subject id, or null to let Keystone pick. */
   subjectId?: string | null;
+  /** Timetable editor category (school, club, study, homework, out, eating, other). */
+  cat?: WeeklyCategory;
 }
 
 /** Repeating weekly plan: away times and study blocks, the same every week. */
 export interface WeeklyPlan {
   version: 1;
   blocks: WeeklyBlock[];
+  /** When the student wakes up (HH:MM). Sets where the timetable editor grid starts. */
+  wake?: string;
+  /** When the student gets back from school (HH:MM). Sets the end of weekday school blocks. */
+  home?: string;
 }
 
 export interface RevisionBlock {
@@ -1007,12 +1016,29 @@ function normalizeWeeklyBlock(raw: Partial<WeeklyBlock> | null | undefined, fall
   const end = typeof raw.end === 'string' ? raw.end.slice(0, 5) : '';
   if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) return null;
   if (minutesOf(end) <= minutesOf(start)) return null;
-  const kind: WeeklyKind = raw.kind === 'study' ? 'study' : 'busy';
   const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim().slice(0, 60) : fallbackId;
   if (!id) return null;
-  const subjectId = kind === 'study' && typeof raw.subjectId === 'string' && raw.subjectId.trim() ? raw.subjectId.trim().slice(0, 60) : null;
   const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 40) : '';
-  return { id, day, start, end, kind, title: title || (kind === 'busy' ? 'Away' : 'Study'), subjectId };
+  const rawCat = typeof raw.cat === 'string' ? raw.cat : '';
+  const validCats: WeeklyCategory[] = ['school', 'club', 'study', 'homework', 'out', 'eating', 'other'];
+  let cat: WeeklyCategory;
+  if (validCats.includes(rawCat as WeeklyCategory)) cat = rawCat as WeeklyCategory;
+  else if (raw.kind === 'study') cat = 'study';
+  else {
+    const lower = title.toLowerCase();
+    cat = lower.includes('school') ? 'school' : lower.includes('club') ? 'club' : lower.includes('lunch') || lower.includes('dinner') || lower.includes('eat') ? 'eating' : lower.includes('homework') ? 'homework' : 'other';
+  }
+  // Study and homework are planned blocks. Homework still keeps revision blocks out of its time,
+  // so only plain study uses the study kind; the rest count as busy time.
+  const kind: WeeklyKind = cat === 'study' ? 'study' : 'busy';
+  const subjectId = (cat === 'study' || cat === 'homework') && typeof raw.subjectId === 'string' && raw.subjectId.trim() ? raw.subjectId.trim().slice(0, 60) : null;
+  const fallbackTitle = cat === 'study' ? 'Study' : cat === 'school' ? 'School' : cat === 'club' ? 'Club' : cat === 'homework' ? 'Homework' : cat === 'eating' ? 'Eating' : 'Away';
+  return { id, day, start, end, kind, title: title || fallbackTitle, subjectId, cat };
+}
+
+function cleanClock(raw: unknown, fallback: string): string {
+  const text = typeof raw === 'string' ? raw.slice(0, 5) : '';
+  return /^\d{2}:\d{2}$/.test(text) && minutesOf(text) <= 23 * 60 + 55 ? text : fallback;
 }
 
 /** The starting weekly plan: at school 08:00–17:00, Monday to Friday. */
@@ -1020,8 +1046,10 @@ export function defaultWeeklyPlan(): WeeklyPlan {
   return {
     version: 1,
     blocks: [0, 1, 2, 3, 4].map((day) => ({
-      id: `school-${day}`, day, start: '08:00', end: '17:00', kind: 'busy' as const, title: 'School', subjectId: null,
+      id: `school-${day}`, day, start: '08:00', end: '17:00', kind: 'busy' as const, title: 'School', subjectId: null, cat: 'school' as const,
     })),
+    wake: '07:00',
+    home: '17:00',
   };
 }
 
@@ -1029,14 +1057,14 @@ export function normalizeWeeklyPlan(input: Partial<WeeklyPlan> | null | undefine
   if (!input || typeof input !== 'object' || !Array.isArray(input.blocks)) return null;
   const seen = new Set<string>();
   const blocks: WeeklyBlock[] = [];
-  for (let i = 0; i < input.blocks.length && blocks.length < 80; i += 1) {
+  for (let i = 0; i < input.blocks.length && blocks.length < 400; i += 1) {
     const block = normalizeWeeklyBlock(input.blocks[i] as Partial<WeeklyBlock>, `wb-${i}`);
     if (!block || seen.has(block.id)) continue;
     seen.add(block.id);
     blocks.push(block);
   }
   blocks.sort((a, b) => a.day - b.day || minutesOf(a.start) - minutesOf(b.start) || minutesOf(a.end) - minutesOf(b.end));
-  return { version: 1, blocks };
+  return { version: 1, blocks, wake: cleanClock(input.wake, '07:00'), home: cleanClock(input.home, '17:00') };
 }
 
 /** Read the repeating weekly plan: saved blocks, or the default school week 08:00–17:00. */
@@ -1069,7 +1097,7 @@ export function loadWeeklyPlan(): WeeklyPlan {
 
 /** Save the repeating weekly plan. It syncs like the calendar and the revision plan. */
 export function saveWeeklyPlan(plan: WeeklyPlan): WeeklyPlan {
-  const clean = normalizeWeeklyPlan(plan) ?? { version: 1, blocks: [] };
+  const clean = normalizeWeeklyPlan(plan) ?? { version: 1, blocks: [], wake: '07:00', home: '17:00' };
   mirrorStore(WEEKLY_PLAN_KEY, clean);
   putDoc(WEEKLY_PLAN_DOC, 'weekly-plan', clean);
   weeklyCache = clean;
@@ -1375,7 +1403,7 @@ export function buildWeekPlan(
     for (const wb of weeklyStudy[i]) {
       const startMin = minutesOf(wb.start);
       const endMin = minutesOf(wb.end);
-      if (startMin >= endMin || startMin < 6 * 60) continue;
+      if (startMin >= endMin || startMin < 0) continue;
       if (overlapsEvents(startMin, endMin, busyEvents)) continue;
       if (blocks.some((b) => startMin < b.endMin && endMin > b.startMin)) continue;
       const fixed = wb.subjectId && (subjects.includes(wb.subjectId) || config.subjects.includes(wb.subjectId)) ? wb.subjectId : '';

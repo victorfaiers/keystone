@@ -241,13 +241,13 @@ function stepFour(app: App): string {
 
     <div class="ob-tt-actions">
       <button type="button" class="btn btn-secondary btn-sm" data-action="open-timetable-guide">${icon('circle-help')} How do I get my timetable?</button>
-      <button type="button" class="btn btn-ghost btn-sm" data-action="open-weekly-plan">${icon('calendar-days')} Plan my week by hand</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="open-timetable-editor">${icon('calendar-days')} Plan my week by hand</button>
     </div>
 
     <ul class="ob-points">
       <li>${icon('check')} <span>Lesson names such as “Maths” or “Chemistry” link to your Keystone subjects.</span></li>
       <li>${icon('check')} <span>You can replace, turn off or remove the timetable any time in Settings → Timetable.</span></li>
-      <li>${icon('check')} <span>No timetable? Set your school times, clubs and study blocks in Calendar → Edit weekly plan.</span></li>
+      <li>${icon('check')} <span>No timetable? Set your school times, clubs and study blocks in Calendar → Timetable editor.</span></li>
     </ul>
   </div>`;
 }

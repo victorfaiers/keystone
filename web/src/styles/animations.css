@@ -1,0 +1,313 @@
+/* ==========================================================================
+   Keystone — fast motion, interaction and reading accessibility
+   Loaded last so it wins over earlier sheets.
+
+   Rules for every animation here:
+   - Animate only transform and opacity (compositor only, no layout work).
+   - Keep durations short (120–220ms), so navigation never feels slower.
+   - The student's motion setting (html[data-motion]) picks the level:
+       full   — quick page, menu and interaction motion
+       subtle — short fades only, no sliding or scaling
+       off    — no motion at all
+   - The system "reduce motion" setting always wins.
+   ========================================================================== */
+
+:root {
+  --ks-ease: cubic-bezier(0.22, 0.8, 0.3, 1);
+  --ks-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ks-fast: 140ms;
+  --ks-mid: 190ms;
+}
+
+/* ----------------------------- page transitions ----------------------------- */
+
+@keyframes ksPageIn {
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.994); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ksFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ksStaggerIn {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ksPopIn {
+  from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.975); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ksDrawerIn {
+  from { opacity: 0; transform: translate3d(28px, 0, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ksBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ksToastIn {
+  from { opacity: 0; transform: translate3d(0, 12px, 0) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ksCheckPop {
+  0% { transform: scale(0.8); }
+  60% { transform: scale(1.08); }
+  100% { transform: scale(1); }
+}
+
+/* A real page change only: the class is added by App.render on route changes. */
+html[data-motion='full'] .ks-route-enter .view:not(.timetable-view):not(.quiz-view) {
+  animation: ksPageIn 220ms var(--ks-ease) both;
+}
+html[data-motion='subtle'] .ks-route-enter .view {
+  animation: ksFadeIn 120ms ease-out both;
+}
+
+/* Menu and card children rise in a quick stagger (full motion only). */
+html[data-motion='full'] .ks-route-enter .menu-grid > *,
+html[data-motion='full'] .ks-route-enter .menu-links > *,
+html[data-motion='full'] .ks-route-enter .more-section-card {
+  animation: ksStaggerIn 230ms var(--ks-ease) both;
+}
+html[data-motion='full'] .ks-route-enter .menu-grid > *:nth-child(2),
+html[data-motion='full'] .ks-route-enter .menu-links > *:nth-child(2),
+html[data-motion='full'] .ks-route-enter .more-section-card:nth-child(2) { animation-delay: 24ms; }
+html[data-motion='full'] .ks-route-enter .menu-grid > *:nth-child(3),
+html[data-motion='full'] .ks-route-enter .menu-links > *:nth-child(3),
+html[data-motion='full'] .ks-route-enter .more-section-card:nth-child(3) { animation-delay: 48ms; }
+html[data-motion='full'] .ks-route-enter .menu-links > *:nth-child(4),
+html[data-motion='full'] .ks-route-enter .more-section-card:nth-child(4) { animation-delay: 72ms; }
+html[data-motion='full'] .ks-route-enter .menu-links > *:nth-child(n + 5),
+html[data-motion='full'] .ks-route-enter .more-section-card:nth-child(n + 5) { animation-delay: 90ms; }
+
+/* ----------------------------- modals, sheets and side menu ----------------------------- */
+
+html[data-motion='full'] .modal-backdrop,
+html[data-motion='full'] .sheet-backdrop,
+html[data-motion='full'] .side-menu-backdrop,
+html[data-motion='full'] .palette-backdrop {
+  animation: ksBackdropIn 140ms ease-out both;
+}
+html[data-motion='full'] .modal-backdrop .modal:not(.sheet-backdrop .modal) {
+  animation: ksPopIn 180ms var(--ks-ease) both;
+}
+html[data-motion='full'] .more-sheet {
+  animation: ksPopIn 190ms var(--ks-ease) both;
+}
+html[data-motion='subtle'] .modal-backdrop,
+html[data-motion='subtle'] .sheet-backdrop,
+html[data-motion='subtle'] .side-menu-backdrop,
+html[data-motion='subtle'] .palette-backdrop,
+html[data-motion='subtle'] .modal,
+html[data-motion='subtle'] .more-sheet {
+  animation: ksFadeIn 110ms ease-out both;
+}
+html[data-motion='full'] .toast {
+  animation: ksToastIn 180ms var(--ks-ease) both;
+}
+/* Re-rendering inside the same dialog must not replay its entrance. */
+.ks-modal-stable .modal-backdrop,
+.ks-modal-stable .modal,
+.ks-modal-stable .more-sheet,
+.ks-modal-stable .side-menu-backdrop,
+.ks-modal-stable .side-menu,
+.ks-modal-stable .toast { animation: none !important; }
+
+/* ----------------------------- interactions ----------------------------- */
+
+/* Buttons and icon buttons: a small lift on hover, a press on click. */
+html[data-motion='full'] .btn,
+html[data-motion='full'] .icon-btn,
+html[data-motion='full'] .tt-nav,
+html[data-motion='full'] .link-btn,
+html[data-motion='full'] .cal-fab-add,
+html[data-motion='full'] .seg-tab,
+html[data-motion='full'] .choice-chip,
+html[data-motion='full'] .chip {
+  transition: transform var(--ks-fast) var(--ks-ease), background-color var(--ks-fast) ease, border-color var(--ks-fast) ease, color var(--ks-fast) ease, opacity var(--ks-fast) ease;
+}
+html[data-motion='full'] .btn:not(:disabled):hover,
+html[data-motion='full'] .icon-btn:not(:disabled):hover,
+html[data-motion='full'] .tt-nav:hover,
+html[data-motion='full'] .cal-fab-add:hover { transform: translateY(-1px); }
+html[data-motion='full'] .btn:not(:disabled):active,
+html[data-motion='full'] .icon-btn:not(:disabled):active,
+html[data-motion='full'] .tt-nav:active,
+html[data-motion='full'] .cal-fab-add:active,
+html[data-motion='full'] .seg-tab:active,
+html[data-motion='full'] .choice-chip:active { transform: scale(0.97); }
+
+/* Cards and rows: lift 1px on hover, settle on press. */
+html[data-motion='full'] .menu-card,
+html[data-motion='full'] .menu-feature,
+html[data-motion='full'] .menu-link,
+html[data-motion='full'] .task-row,
+html[data-motion='full'] .ko-card,
+html[data-motion='full'] .data-card,
+html[data-motion='full'] .stat-tile,
+html[data-motion='full'] .more-section-card,
+html[data-motion='full'] .side-menu-item {
+  transition: transform var(--ks-fast) var(--ks-ease), background-color var(--ks-fast) ease, border-color var(--ks-fast) ease, opacity var(--ks-fast) ease;
+}
+html[data-motion='full'] .menu-feature:hover,
+html[data-motion='full'] .menu-link:hover,
+html[data-motion='full'] .more-section-card:hover,
+html[data-motion='full'] .side-menu-item:hover,
+html[data-motion='full'] .menu-card:hover { transform: translateY(-1px); }
+html[data-motion='full'] .menu-feature:active,
+html[data-motion='full'] .menu-link:active,
+html[data-motion='full'] .more-section-card:active,
+html[data-motion='full'] .side-menu-item:active { transform: scale(0.99); }
+html[data-motion='full'] .menu-feature-go,
+html[data-motion='full'] .side-menu-item > .lucide,
+html[data-motion='full'] .menu-link > .lucide {
+  transition: transform var(--ks-fast) var(--ks-ease), opacity var(--ks-fast) ease;
+}
+html[data-motion='full'] .menu-feature:hover .menu-feature-go,
+html[data-motion='full'] .menu-link:hover > .lucide,
+html[data-motion='full'] .side-menu-item:hover > .lucide { transform: translateX(2px); }
+
+/* Navigation icons react quickly without moving the whole bar. */
+html[data-motion='full'] .nav-item .lucide,
+html[data-motion='full'] .mobile-nav-item .lucide,
+html[data-motion='full'] .side-menu-item .side-menu-icon {
+  transition: transform var(--ks-fast) var(--ks-ease), color var(--ks-fast) ease, background-color var(--ks-fast) ease;
+}
+html[data-motion='full'] .nav-item:hover .lucide,
+html[data-motion='full'] .mobile-nav-item:hover .lucide { transform: translateY(-1px) scale(1.06); }
+html[data-motion='full'] .nav-item.is-active .lucide,
+html[data-motion='full'] .mobile-nav-item.is-active .lucide { transform: scale(1.08); }
+
+/* Chevrons turn when a group opens. */
+.side-menu-toggle .lucide { transition: transform var(--ks-fast) var(--ks-ease); }
+.side-menu-toggle[aria-expanded='true'] .lucide { transform: rotate(180deg); }
+
+/* Calendar blocks and editor blocks: quick lift, never a layout change. */
+html[data-motion='full'] .cal-block,
+html[data-motion='full'] .cal-user,
+html[data-motion='full'] .cal-event,
+html[data-motion='full'] .te-block {
+  transition: transform var(--ks-fast) var(--ks-ease), opacity var(--ks-fast) ease;
+}
+html[data-motion='full'] .cal-block:hover,
+html[data-motion='full'] .cal-user:hover,
+html[data-motion='full'] .te-block:hover { transform: translateY(-1px); }
+html[data-motion='full'] .rate-btn:active,
+html[data-motion='full'] .study-choice:active:not(:disabled) { transform: scale(0.98); }
+html[data-motion='full'] .task-check.is-checked { animation: ksCheckPop 200ms var(--ks-ease) both; }
+
+/* Answer reveals and quiz feedback fade in once. */
+html[data-motion='full'] .study-answer,
+html[data-motion='full'] .study-choice-result,
+html[data-motion='full'] .quiz-card,
+html[data-motion='full'] .quiz-feedback,
+html[data-motion='full'] .quiz-question-card {
+  animation: ksFadeIn 160ms var(--ks-ease) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-motion] *,
+  html[data-motion] *::before,
+  html[data-motion] *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ----------------------------- readable text in dark mode ----------------------------- */
+/* --forest is near-black in dark mode (it is a surface colour there). Any text or icon
+   that used it on a dark card was black on dark. Use the accent colour instead. */
+
+html[data-theme='dark'] .menu-card-foot .link-btn,
+html[data-theme='contrast'] .menu-card-foot .link-btn { color: var(--accent); }
+html[data-theme='dark'] .link-btn:hover,
+html[data-theme='contrast'] .link-btn:hover { color: var(--accent-strong); }
+html[data-theme='dark'] .menu-link-icon,
+html[data-theme='dark'] .more-section-card > span,
+html[data-theme='dark'] .st-intro-icon,
+html[data-theme='dark'] .ex-step-icon,
+html[data-theme='dark'] .pp-add-details summary,
+html[data-theme='dark'] .wp-side-help h4 .lucide,
+html[data-theme='contrast'] .menu-link-icon,
+html[data-theme='contrast'] .more-section-card > span,
+html[data-theme='contrast'] .st-intro-icon,
+html[data-theme='contrast'] .ex-step-icon,
+html[data-theme='contrast'] .pp-add-details summary { color: var(--accent); }
+html[data-theme='dark'] .empty-art,
+html[data-theme='contrast'] .empty-art { color: var(--lime); background: color-mix(in srgb, var(--lime) 16%, transparent); }
+html[data-theme='dark'] .menu-card-foot,
+html[data-theme='contrast'] .menu-card-foot { color: var(--ink-soft); }
+html[data-theme='dark'] .mobile-nav-item.is-active,
+html[data-theme='dark'] .mobile-nav-item.is-active .lucide,
+html[data-theme='contrast'] .mobile-nav-item.is-active,
+html[data-theme='contrast'] .mobile-nav-item.is-active .lucide { color: var(--lime); }
+html[data-theme='dark'] .friend-avatar { color: var(--accent); }
+html[data-theme='dark'] .profile-toggle-icon,
+html[data-theme='dark'] .notify-icon,
+html[data-theme='dark'] .friends-empty-icon,
+html[data-theme='dark'] .social-card > h3 > .lucide,
+html[data-theme='dark'] .streak-lede > .lucide,
+html[data-theme='contrast'] .profile-toggle-icon,
+html[data-theme='contrast'] .notify-icon,
+html[data-theme='contrast'] .friends-empty-icon,
+html[data-theme='contrast'] .social-card > h3 > .lucide,
+html[data-theme='contrast'] .streak-lede > .lucide { color: var(--accent); }
+html[data-theme='dark'] .friend-mins strong,
+html[data-theme='dark'] .mini-badge,
+html[data-theme='contrast'] .friend-mins strong,
+html[data-theme='contrast'] .mini-badge { color: var(--ink); }
+
+/* Raise the faint text token in dark mode for easier reading. */
+html[data-theme='dark'] { --faint: #8fa0b1; }
+html[data-theme='dark'] .field-help,
+html[data-theme='dark'] .modal-note,
+html[data-theme='dark'] .menu-card-foot,
+html[data-theme='dark'] .view-sub,
+html[data-theme='dark'] .cal-block span,
+html[data-theme='dark'] .cal-away span,
+html[data-theme='dark'] .wp-block small { color: var(--ink-soft); }
+
+/* Stronger text contrast setting: brighter secondary text in dark, darker in light. */
+html[data-theme='dark'][data-contrast='strong'] { --muted: #b9c6d4; --faint: #a8b7c6; }
+html[data-theme='light'][data-contrast='strong'] { --muted: #3f4d5b; --faint: #5c6b79; }
+html[data-contrast='strong'] .field-help,
+html[data-contrast='strong'] .view-sub,
+html[data-contrast='strong'] .menu-card-foot,
+html[data-contrast='strong'] .field-hint,
+html[data-contrast='strong'] .menu-link-copy small,
+html[data-contrast='strong'] .side-menu-label { color: var(--ink-soft); }
+html[data-contrast='strong'] .input::placeholder,
+html[data-contrast='strong'] .textarea::placeholder { color: var(--muted); opacity: 1; }
+
+/* Underline links setting. */
+html[data-underline='on'] .view a:not(.btn):not(.menu-feature):not(.menu-link),
+html[data-underline='on'] .modal a:not(.btn),
+html[data-underline='on'] .markdown a,
+html[data-underline='on'] .link-btn {
+  text-decoration: underline !important;
+  text-underline-offset: 3px;
+}
+
+/* Always keep a clear keyboard focus ring. */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ----------------------------- off / system reduce ----------------------------- */
+
+html[data-motion='off'] *,
+html[data-motion='off'] *::before,
+html[data-motion='off'] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+html[data-motion='off'] .ks-route-enter .view,
+html[data-motion='off'] .toast,
+html[data-motion='off'] .modal,
+html[data-motion='off'] .more-sheet,
+html[data-motion='off'] .side-menu,
+html[data-motion='off'] .side-menu-backdrop { animation: none !important; }

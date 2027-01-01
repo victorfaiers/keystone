@@ -193,7 +193,14 @@ function setPref(app: App, pref: string, value: string): void {
   else if (pref === 'pattern' && ['dots', 'grid', 'plain'].includes(value)) prefs.pattern = value as PatternName;
   else if (pref === 'corners' && ['round', 'soft', 'sharp'].includes(value)) prefs.corners = value as CornersName;
   else if (pref === 'startPage' && ['last', 'home', 'recall', 'timetable', 'tasks', 'notes', 'coach', 'study'].includes(value)) prefs.startPage = value as StartPageName;
-  else if (pref === 'reduceMotion') prefs.reduceMotion = value === '1';
+  else if (pref === 'motion' && ['full', 'subtle', 'off'].includes(value)) {
+    prefs.motion = value as 'full' | 'subtle' | 'off';
+    prefs.reduceMotion = value === 'off';
+  } else if (pref === 'reduceMotion') {
+    prefs.reduceMotion = value === '1';
+    prefs.motion = value === '1' ? 'off' : 'full';
+  } else if (pref === 'contrastText') prefs.contrastText = value === '1';
+  else if (pref === 'underlineLinks') prefs.underlineLinks = value === '1';
   else return;
   savePrefs(prefs);
   applyTheme(prefs);

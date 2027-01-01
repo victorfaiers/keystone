@@ -20,6 +20,8 @@ import './styles/theme.css';
 import './styles/account.css';
 import './styles/motion.css';
 import './styles/personalisation.css';
+// Fast motion and reading accessibility load last so their rules win over earlier sheets.
+import './styles/animations.css';
 import { App } from './app';
 import { initAccessibility } from './accessibility';
 import { setMusicChangeListener } from './music';

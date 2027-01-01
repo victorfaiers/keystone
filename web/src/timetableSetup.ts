@@ -146,6 +146,6 @@ export function timetableSetupHelpHtml(): string {
   return `<details class="cal-setup-help">
     <summary>How do I get my .ics or .zip file?</summary>
     ${timetableGuideHtml(true)}
-    <p class="cal-setup-help-note">You can plan without a school timetable. Keystone still builds revision blocks around your subjects and tasks, and you can plan your week by hand in Calendar → Edit weekly plan.</p>
+    <p class="cal-setup-help-note">You can plan without a school timetable. Keystone still builds revision blocks around your subjects and tasks, and you can plan your week by hand in Calendar → Timetable editor.</p>
   </details>`;
 }

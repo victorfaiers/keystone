@@ -4,6 +4,7 @@
 //! builds. Subject ids are stable and are stored in profiles, cards and notes.
 
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 pub const CURRICULUM_VERSION: u32 = 1;
 
@@ -52,8 +53,8 @@ fn s(
 
 pub const CORE_CATEGORY: &str = "Core";
 
-/// Complete catalogue: core first, then every option group.
-pub fn catalog() -> Vec<Subject> {
+/// Build the complete catalogue: core first, then every option group.
+fn build_catalog() -> Vec<Subject> {
     let gcse = "GCSE";
     vec![
         // ------------------------------ Core ------------------------------
@@ -281,20 +282,38 @@ pub fn catalog() -> Vec<Subject> {
     ]
 }
 
+static CATALOG: OnceLock<Vec<Subject>> = OnceLock::new();
+
+/// The complete catalogue, built once and shared by every caller.
+pub fn catalog_ref() -> &'static [Subject] {
+    CATALOG.get_or_init(build_catalog).as_slice()
+}
+
+/// Complete catalogue: core first, then every option group.
+/// Clones the cached entries so existing callers keep an owned `Vec`.
+pub fn catalog() -> Vec<Subject> {
+    catalog_ref().to_vec()
+}
+
+/// Borrow one subject from the cached catalogue without cloning it.
+pub fn subject_ref(id: &str) -> Option<&'static Subject> {
+    catalog_ref().iter().find(|s| s.id == id)
+}
+
 pub fn subject(id: &str) -> Option<Subject> {
-    catalog().into_iter().find(|s| s.id == id)
+    subject_ref(id).cloned()
 }
 
 pub fn is_option_subject(id: &str) -> bool {
-    catalog().iter().any(|s| s.id == id && !s.is_core)
+    catalog_ref().iter().any(|s| s.id == id && !s.is_core)
 }
 
 pub fn all_option_ids() -> Vec<String> {
-    catalog().into_iter().filter(|s| !s.is_core).map(|s| s.id).collect()
+    catalog_ref().iter().filter(|s| !s.is_core).map(|s| s.id.clone()).collect()
 }
 
 pub fn subject_name(id: &str) -> String {
-    subject(id).map(|s| s.name).unwrap_or_else(|| "General".to_string())
+    subject_ref(id).map(|s| s.name.clone()).unwrap_or_else(|| "General".to_string())
 }
 
 #[cfg(test)]

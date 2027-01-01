@@ -28,7 +28,8 @@ export type Route =
   | 'social'
   | 'research'
   | 'examweek'
-  | 'pastpapers';
+  | 'pastpapers'
+  | 'quiz';
 export type RagLevel = 'red' | 'amber' | 'green' | 'untested';
 
 export interface Rev {

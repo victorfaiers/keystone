@@ -112,11 +112,21 @@ async function clickTab(page, route) {
   await page.waitForTimeout(120);
 }
 
-/** Open a page through the More menu. */
+/** Open a page through the More side menu (expand every group first). */
 async function openMore(page, route, selector) {
   await clickTab(page, 'more');
-  await page.waitForSelector('.more-page-view');
-  await page.click(`.more-row[data-route="${route}"]`);
+  await page.waitForSelector('.side-menu');
+  for (const group of ['plan', 'study', 'practice', 'ai', 'progress', 'social', 'app']) {
+    const toggle = `.side-menu-toggle[data-group="${group}"]`;
+    if (await page.$(toggle)) {
+      if ((await page.getAttribute(toggle, 'aria-expanded')) === 'false') {
+        await page.click(toggle);
+        await page.waitForTimeout(50);
+      }
+    }
+  }
+  await page.click(`.side-menu [data-route="${route}"]`);
+  await page.waitForTimeout(140);
   if (selector) await page.waitForSelector(selector);
 }
 
@@ -407,6 +417,26 @@ async function main() {
     await page.click('.nav-item[data-route="home"]');
     await page.waitForSelector('.tour-root[data-tour-step="plan"]');
     await page.click('.nav-item[data-route="plan"]');
+    // Calendar is part of the tour: press Open on the Calendar card, then the Timetable editor button.
+    await page.waitForSelector('.tour-root[data-tour-step="calendar"]');
+    await page.click('.plan-menu-view [data-route="timetable"]');
+    await page.waitForSelector('.tour-root[data-tour-step="calendar-view"]');
+    await page.waitForSelector('.cal-view .tt-weekbar');
+    await page.click('.tour-card [data-action="tour-next"]');
+    await page.waitForSelector('.tour-root[data-tour-step="timetable-editor"]');
+    await page.click('.cal-view [data-action="open-timetable-editor"]');
+    await page.waitForSelector('.tour-root[data-tour-step="timetable-editor-inside"]');
+    await page.waitForSelector('.te-modal .te-palette');
+    const tourEditor = await page.evaluate(() => ({
+      cards: document.querySelectorAll('.te-modal [data-te-palette]').length,
+      cols: document.querySelectorAll('.te-modal .te-col').length,
+      text: /20-minute/.test(document.querySelector('.tour-card')?.textContent || ''),
+    }));
+    check('tour includes the Calendar and the Timetable editor with palette blocks and 20-minute study', tourEditor.cards === 5 && tourEditor.cols === 7 && tourEditor.text, JSON.stringify(tourEditor));
+    await page.click('.tour-card [data-action="tour-next"]');
+    await page.waitForSelector('.tour-root[data-tour-step="timetable-editor-done"]');
+    await page.click('.te-modal [data-action="close-modal"]');
+    await page.waitForSelector('.te-modal', { state: 'detached' });
     await page.waitForSelector('.tour-root[data-tour-step="timer"]');
     await page.click('.nav-item[data-route="timer"]');
     await page.waitForSelector('.tour-root[data-tour-step="study"]');
@@ -415,14 +445,18 @@ async function main() {
     await page.click('.nav-item[data-route="practice"]');
     await page.waitForSelector('.tour-root[data-tour-step="more"]');
     const tourMore = await page.evaluate(() => ({
-      target: /AI Tutor/.test(document.querySelector('.tour-card')?.textContent || ''),
+      target: /side menu/i.test(document.querySelector('.tour-card')?.textContent || ''),
       step: document.querySelector('.tour-count')?.textContent.trim() || '',
     }));
-    check('tour moves through the six tabs and explains More', tourMore.target && tourMore.step === 'Step 6 of 6', JSON.stringify(tourMore));
+    check('tour moves through the tabs, Calendar and Timetable editor and explains More', tourMore.target && tourMore.step === 'Step 11 of 12', JSON.stringify(tourMore));
     await page.click('.nav-item[data-route="more"]');
+    await page.waitForSelector('.tour-root[data-tour-step="more-menu"]');
+    await page.waitForSelector('.side-menu');
+    await page.click('.tour-card [data-action="tour-next"]');
     await page.waitForSelector('.tour-root[data-tour-step="finish"]');
     await page.click('.tour-card [data-action="tour-skip"]');
     await page.waitForSelector('.tour-root', { state: 'detached' });
+    await page.waitForSelector('.side-menu', { state: 'detached' });
     await page.click('.nav-item[data-route="home"]');
     await page.waitForSelector('.home-view');
     await page.waitForTimeout(700);
@@ -529,10 +563,7 @@ async function main() {
     check('signing in on a second device merges both devices\' tasks', merged.titles.includes('Alpha task') && merged.titles.includes('Beta task') && merged.name === 'Device Beta');
     if (await b.page.$('.modal')) await b.page.click('[data-action="close-modal"]');
     // Signed in: the Social section shows all four tabs and the sync button can be pressed.
-    await clickTab(b.page, 'more');
-    await b.page.waitForSelector('.more-page-view');
-    await b.page.click('.more-row[data-route="social"]');
-    await b.page.waitForSelector('.social-view .social-tabs');
+    await openMore(b.page, 'social', '.social-view .social-tabs');
     const socialTabs = await b.page.$$eval('.social-tab', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
     check('Social groups Friends, Messages, Status and Streaks', socialTabs.length === 4 && socialTabs.some((t) => /Friends/.test(t)) && socialTabs.some((t) => /Messages/.test(t)) && socialTabs.some((t) => /Status/.test(t)) && socialTabs.some((t) => /Streaks/.test(t)), JSON.stringify(socialTabs));
     await b.page.click('.social-tab[data-tab="status"]');
@@ -995,65 +1026,153 @@ async function main() {
     }));
     check('calendar starts with no timetable card or import alert and a default revision plan', calDefault.badge === 'Default week' && !calDefault.setupCard && calDefault.lessons === 0 && calDefault.events === 0 && calDefault.blocks > 0, `${calDefault.badge}: ${calDefault.blocks} blocks, ${calDefault.lessons} lessons`);
 
-    // Weekly plan editor: 7 days, default school week 08:00–17:00 Mon–Fri, drag to move, add and remove a block, reset.
-    await page.click('.cal-view [data-action="open-weekly-plan"]');
-    await page.waitForSelector('.weekly-plan-modal .wp-grid');
-    const weeklyDefault = await page.evaluate(() => ({
-      cols: document.querySelectorAll('.weekly-plan-modal .wp-col').length,
-      heads: Array.from(document.querySelectorAll('.weekly-plan-modal .wp-day-head')).map((e) => e.textContent.trim()),
-      busy: document.querySelectorAll('.weekly-plan-modal .wp-block.is-busy').length,
-      study: document.querySelectorAll('.weekly-plan-modal .wp-block.is-study').length,
-      busyText: Array.from(document.querySelectorAll('.weekly-plan-modal .wp-block.is-busy')).map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
-      awayBands: document.querySelectorAll('.cal-away').length,
+    // Calendar cleanup: no Edit revision timetable / Weekly plan buttons, a + add button and no phone hint.
+    const calClean = await page.evaluate(() => ({
+      edit: Boolean(document.querySelector('.cal-view [data-action="open-revision-plan"]')),
+      weekly: Boolean(document.querySelector('.cal-view [data-action="open-weekly-plan"]')),
+      addBtn: Boolean(document.querySelector('.cal-view .cal-add-btn[data-action="cal-new-event"]')),
+      settingsInBar: Boolean(document.querySelector('.cal-view .tt-weekbar [data-action="open-timetable-settings"]')),
+      hint: /Switch to List/.test(document.querySelector('.cal-view')?.textContent || ''),
     }));
-    check('weekly plan opens with seven days and school 08:00–17:00 Monday to Friday by default', weeklyDefault.cols === 7 && weeklyDefault.heads.join('|') === 'Mon|Tue|Wed|Thu|Fri|Sat|Sun' && weeklyDefault.busy === 5 && weeklyDefault.study === 0 && weeklyDefault.busyText.every((t) => /School/.test(t) && /08:00–17:00/.test(t)), `${weeklyDefault.busy} busy blocks; ${weeklyDefault.awayBands} away bands on the calendar`);
-    // Drag Monday school to start an hour later (one hour = 42px on the grid).
-    const dragBox = await page.locator('.weekly-plan-modal .wp-block[data-wp-id="school-0"]').boundingBox();
-    await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + 20);
+    check('calendar removes Edit revision timetable and Weekly plan, uses a + add button and drops the List hint', !calClean.edit && !calClean.weekly && calClean.addBtn && calClean.settingsInBar && !calClean.hint, JSON.stringify(calClean));
+
+    // Timetable editor: 7 days, palette blocks, drag-select free time into 20-minute study blocks,
+    // drag a study block in (asks for a subject), move it, set wake/home times and reset.
+    await page.click('.cal-view [data-action="open-timetable-editor"]');
+    await page.waitForSelector('.te-modal .te-grid');
+    const teDefault = await page.evaluate(() => ({
+      cols: document.querySelectorAll('.te-modal .te-col').length,
+      palette: document.querySelectorAll('.te-modal [data-te-palette]').length,
+      studyPal: Boolean(document.querySelector('.te-modal [data-te-palette="study"]')),
+      hwPal: Boolean(document.querySelector('.te-modal [data-te-palette="homework"]')),
+      school: Array.from(document.querySelectorAll('.te-modal .te-block.is-school')).map((e) => e.textContent.replace(/\s+/g, ' ').trim()),
+      wake: document.querySelector('#te-wake')?.value || '',
+      home: document.querySelector('#te-home')?.value || '',
+    }));
+    check('Timetable editor opens with 7 days, 5 palette blocks and school 08:00–17:00 Mon–Fri', teDefault.cols === 7 && teDefault.palette === 5 && teDefault.studyPal && teDefault.hwPal && teDefault.school.length === 5 && teDefault.school.every((t) => /School/.test(t) && /08:00–17:00/.test(t)) && teDefault.wake === '07:00' && teDefault.home === '17:00', JSON.stringify(teDefault));
+
+    // Hold and drag on Saturday 09:00–10:00 to select it, then mark it Free to study.
+    await page.locator('.te-modal .te-grid').scrollIntoViewIfNeeded();
+    const satSel = await page.locator('.te-modal .te-col[data-day="5"]').boundingBox();
+    await page.mouse.move(satSel.x + satSel.width / 2, satSel.y + 88);
     await page.mouse.down();
-    await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + 20 + 21, { steps: 4 });
-    await page.mouse.move(dragBox.x + dragBox.width / 2, dragBox.y + 20 + 43, { steps: 4 });
+    await page.mouse.move(satSel.x + satSel.width / 2, satSel.y + 124, { steps: 6 });
     await page.mouse.up();
-    await page.waitForFunction(() => {
-      try {
-        return JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}').blocks?.find((b) => b.id === 'school-0')?.start === '09:00';
-      } catch { return false; }
-    }, null, { timeout: 8000 }).catch(() => {});
-    const dragged = await page.evaluate(() => {
-      try {
-        const b = JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}').blocks?.find((x) => x.id === 'school-0');
-        return b ? `${b.start}–${b.end}` : '';
-      } catch { return ''; }
+    await page.waitForSelector('.te-selection-bar');
+    const selLabel = (await page.textContent('.te-selection-label'))?.replace(/\s+/g, ' ').trim() || '';
+    await page.click('.te-selection-bar [data-action="te-apply"][data-kind="study"]');
+    await page.waitForSelector('.te-selection-bar', { state: 'detached' });
+    const selStudy = await page.evaluate(() => {
+      const blocks = (JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}').blocks || []).filter((b) => b.day === 5 && b.cat === 'study');
+      return { blocks, dom: document.querySelectorAll('.te-modal .te-block.is-study').length };
     });
-    check('dragging a weekly block moves it and snaps to 15 minutes', dragged === '09:00–18:00', dragged || 'not moved');
-    // Add a study block on Saturday by clicking empty time.
-    const satCol = await page.locator('.weekly-plan-modal .wp-col[data-day="5"]').boundingBox();
-    await page.mouse.click(satCol.x + satCol.width / 2, satCol.y + 300);
-    await page.waitForSelector('form[data-form="weekly-block"]');
-    await page.fill('#wp-title', 'Saturday revision');
-    await page.click('form[data-form="weekly-block"] button[type="submit"]');
-    await page.waitForTimeout(160);
-    const addedBlock = await page.evaluate(() => {
-      try {
-        const blocks = JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}').blocks || [];
-        const made = blocks.find((b) => b.kind === 'study' && b.title === 'Saturday revision');
-        return { made: Boolean(made), day: made?.day, cols: document.querySelectorAll('.weekly-plan-modal .wp-block.is-study').length };
-      } catch { return { made: false, day: -1, cols: 0 }; }
+    check('dragging an area and marking it Free to study fills it with 20-minute study blocks', /Sat/.test(selLabel) && /09:00–10:00/.test(selLabel) && selStudy.blocks.length === 3 && selStudy.blocks.every((b, i) => b.kind === 'study' && b.start === `09:${String(i * 20).padStart(2, '0')}` && b.end === ['09:20', '09:40', '10:00'][i]) && selStudy.dom === 3, `${selLabel}; ${JSON.stringify(selStudy.blocks.map((b) => `${b.start}-${b.end}`))}`);
+
+    // Drag the Studying palette block onto Sunday at 11:00: the subject picker opens.
+    await page.evaluate(() => { const m = document.querySelector('.te-modal .modal-body'); if (m) m.scrollTop = 0; });
+    await page.waitForTimeout(80);
+    const palBox = await page.locator('.te-modal [data-te-palette="study"]').boundingBox();
+    const sunCol = await page.locator('.te-modal .te-col[data-day="6"]').boundingBox();
+    await page.mouse.move(palBox.x + palBox.width / 2, palBox.y + palBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(palBox.x + palBox.width / 2 + 20, palBox.y + palBox.height / 2 + 12, { steps: 3 });
+    await page.mouse.move(sunCol.x + sunCol.width / 2, sunCol.y + 168, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForSelector('.te-subject-pick');
+    const pickHeading = (await page.textContent('.te-subject-pick h3'))?.trim() || '';
+    const pickBtn = page.locator('.te-pick-subject[data-subject]:not([data-subject=""])').first();
+    const pickedSubject = (await pickBtn.getAttribute('data-subject')) || '';
+    await pickBtn.click();
+    await page.waitForSelector('.te-subject-pick', { state: 'detached' });
+    const palStudy = await page.evaluate(() => {
+      const blocks = JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}').blocks || [];
+      return blocks.find((b) => b.day === 6 && b.cat === 'study');
     });
-    check('clicking empty weekly plan time adds a repeating study block', addedBlock.made && addedBlock.day === 5 && addedBlock.cols === 1, JSON.stringify(addedBlock));
-    await page.click('.weekly-plan-modal .wp-block.is-study');
-    await page.waitForSelector('.wp-form [data-action="wp-delete"]');
-    await page.click('.wp-form [data-action="wp-delete"]');
-    await page.waitForTimeout(140);
-    await page.click('.weekly-plan-modal [data-action="wp-reset"]');
-    await page.waitForTimeout(140);
-    const weeklyAfterReset = await page.evaluate(() => ({
-      busy: document.querySelectorAll('.weekly-plan-modal .wp-block.is-busy').length,
-      study: document.querySelectorAll('.weekly-plan-modal .wp-block.is-study').length,
-      text: Array.from(document.querySelectorAll('.weekly-plan-modal .wp-block.is-busy')).map((e) => e.textContent.replace(/\s+/g, ' ').trim()).join(' | '),
+    check('dropping a Studying block asks for a subject and saves a 20-minute block', /Which subject/i.test(pickHeading) && Boolean(palStudy) && palStudy.start === '11:00' && palStudy.end === '11:20' && palStudy.subjectId === pickedSubject && palStudy.kind === 'study', `${pickHeading}; ${JSON.stringify(palStudy)}`);
+
+    // Move that study block down to 12:00: the picker opens again and the block stays 20 minutes.
+    const moveBox = await page.locator(`.te-modal .te-block[data-id="${palStudy.id}"]`).boundingBox();
+    await page.mouse.move(moveBox.x + moveBox.width / 2, moveBox.y + moveBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(moveBox.x + moveBox.width / 2, moveBox.y + moveBox.height / 2 + 20, { steps: 4 });
+    await page.mouse.move(moveBox.x + moveBox.width / 2, moveBox.y + moveBox.height / 2 + 43, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForSelector('.te-subject-pick');
+    await page.click(`.te-pick-subject[data-subject="${pickedSubject}"]`);
+    await page.waitForSelector('.te-subject-pick', { state: 'detached' });
+    const movedStudy = await page.evaluate((id) => (JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}').blocks || []).find((b) => b.id === id), palStudy.id);
+    check('dragging a study block asks for its subject again and keeps it at 20 minutes', Boolean(movedStudy) && movedStudy.start === '12:00' && movedStudy.end === '12:20' && movedStudy.subjectId === pickedSubject, JSON.stringify(movedStudy));
+
+    // A study block can also be edited in full (times, note, remove) from its subject picker.
+    await page.click(`.te-modal .te-block[data-id="${palStudy.id}"]`);
+    await page.waitForSelector('.te-subject-pick');
+    await page.click('.te-subject-pick [data-action="te-pick-edit"]');
+    await page.waitForSelector('.te-form #te-title');
+    const studyEdit = await page.evaluate(() => ({
+      title: Boolean(document.querySelector('.te-form #te-title')),
+      start: Boolean(document.querySelector('.te-form #te-start')),
+      subject: Boolean(document.querySelector('.te-form #te-subject')),
+      remove: Boolean(document.querySelector('.te-form [data-action="wp-delete"]')),
+      pickerClosed: !document.querySelector('.te-subject-pick'),
     }));
-    check('weekly plan reset restores the default school week', weeklyAfterReset.busy === 5 && weeklyAfterReset.study === 0 && /08:00–17:00/.test(weeklyAfterReset.text), `${weeklyAfterReset.busy} busy, ${weeklyAfterReset.study} study`);
-    await page.click('.weekly-plan-modal [data-action="close-modal"]');
+    check('the study block picker opens the full block editor with times, subject and Remove', Object.values(studyEdit).every(Boolean), JSON.stringify(studyEdit));
+    await page.click('.te-form [data-action="wp-cancel"]');
+
+    // A normal block resizes from its bottom edge, like the weekly plan did.
+    await page.click('.te-palette-item[data-cat="out"]');
+    await page.waitForTimeout(150);
+    const outBlock = await page.evaluate(() => (JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}').blocks || []).find((b) => b.cat === 'out'));
+    const outBox = await page.locator(`.te-modal .te-block[data-id="${outBlock.id}"]`).boundingBox();
+    await page.mouse.move(outBox.x + outBox.width / 2, outBox.y + outBox.height - 3);
+    await page.mouse.down();
+    await page.mouse.move(outBox.x + outBox.width / 2, outBox.y + outBox.height - 3 + 12, { steps: 3 });
+    await page.mouse.move(outBox.x + outBox.width / 2, outBox.y + outBox.height - 3 + 21, { steps: 3 });
+    await page.mouse.up();
+    await page.waitForTimeout(120);
+    const resizedOut = await page.evaluate((id) => (JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}').blocks || []).find((b) => b.id === id), outBlock.id);
+    check('normal blocks resize from the bottom edge', Boolean(resizedOut) && resizedOut.end > outBlock.end && resizedOut.start === outBlock.start, `${outBlock.start}–${outBlock.end} -> ${resizedOut?.start}–${resizedOut?.end}`);
+
+    // Wake-up and back-from-school times update the grid start and weekday school blocks.
+    await page.fill('#te-wake', '06:30');
+    await page.fill('#te-home', '15:30');
+    await page.click('form[data-form="te-hours"] button[type="submit"]');
+    await page.waitForTimeout(180);
+    const hoursState = await page.evaluate(() => {
+      const plan = JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}');
+      const school = (plan.blocks || []).filter((b) => b.cat === 'school');
+      return {
+        wake: plan.wake, home: plan.home,
+        gridStart: document.querySelector('.te-modal .te-grid')?.dataset.start || '',
+        allEnd: school.length === 5 && school.every((b) => b.end === '15:30'),
+        wakeInput: document.querySelector('#te-wake')?.value || '',
+      };
+    });
+    check('wake-up and home times save, move the grid start and shorten weekday school blocks', hoursState.wake === '06:30' && hoursState.home === '15:30' && hoursState.gridStart === '360' && hoursState.allEnd && hoursState.wakeInput === '06:30', JSON.stringify(hoursState));
+
+    // Clicking a school block opens the edit form; cancel it, then reset the week.
+    await page.click('.te-modal .te-block.is-school');
+    await page.waitForSelector('.te-modal form[data-form="weekly-block"]');
+    const editForm = await page.evaluate(() => ({
+      cat: document.querySelector('.te-modal form[data-form="weekly-block"] input[name="cat"]')?.value || '',
+      start: document.querySelector('.te-modal form[data-form="weekly-block"] input[name="start"]')?.value || '',
+    }));
+    check('clicking a timetable block opens the edit form with its category', editForm.cat === 'school' && editForm.start === '08:00', JSON.stringify(editForm));
+    await page.click('.te-modal [data-action="wp-cancel"]');
+    await page.click('.te-modal [data-action="te-reset"]');
+    await page.waitForTimeout(180);
+    const teReset = await page.evaluate(() => {
+      const plan = JSON.parse(localStorage.getItem('keystone.weekly-plan.v1') || '{}');
+      return {
+        blocks: (plan.blocks || []).length,
+        busy: document.querySelectorAll('.te-modal .te-block.is-school').length,
+        study: document.querySelectorAll('.te-modal .te-block.is-study').length,
+        end: (plan.blocks || []).every((b) => b.end === '17:00'),
+        wake: plan.wake, home: plan.home,
+      };
+    });
+    check('Reset week restores school 08:00–17:00 Mon–Fri and clears study blocks', teReset.blocks === 5 && teReset.busy === 5 && teReset.study === 0 && teReset.end && teReset.wake === '07:00' && teReset.home === '17:00', JSON.stringify(teReset));
+    await page.click('.te-modal [data-action="close-modal"]');
+    await page.waitForSelector('.te-modal', { state: 'detached' });
     await page.waitForSelector('.cal-view');
 
     // School calendar for this week in local wall-clock time (Mon-Fri lessons); next week is empty (holiday).
@@ -1188,9 +1307,13 @@ async function main() {
       planForm: Boolean(document.querySelector('.cal-view form[data-form="revision-plan"]')),
       sessions: Boolean(document.querySelector('.cal-view .cal-sessions')),
       editButton: Boolean(document.querySelector('.cal-view [data-action="open-revision-plan"]')),
+      weeklyButton: Boolean(document.querySelector('.cal-view [data-action="open-weekly-plan"]')),
     }));
-    check('the calendar page stays uncluttered with an Edit revision timetable button', calmCal.editButton && !calmCal.planForm && !calmCal.sessions, JSON.stringify(calmCal));
-    await page.click('.cal-view [data-action="open-revision-plan"]');
+    check('the calendar page stays uncluttered: no Edit revision timetable or Weekly plan buttons on it', !calmCal.editButton && !calmCal.weeklyButton && !calmCal.planForm && !calmCal.sessions, JSON.stringify(calmCal));
+    // Subject priorities live inside the Timetable editor now.
+    await page.click('.cal-view [data-action="open-timetable-editor"]');
+    await page.waitForSelector('.te-modal');
+    await page.click('.te-modal [data-action="open-revision-plan"]');
     await page.waitForSelector('.rev-plan-modal form[data-form="revision-plan"]');
     // Chemistry = Normal (2 blocks a day on school days, 4 on free days); every other subject Paused.
     const previewSchool = await page.evaluate(() => {
@@ -1306,15 +1429,72 @@ async function main() {
       papers: Boolean(document.querySelector('[data-route="pastpapers"]')),
     }));
     check('Practice menu offers AI quiz, essay practice, targets, timing and past papers', Object.values(practiceMenu).every(Boolean), JSON.stringify(practiceMenu));
-    await clickTab(page, 'more');
-    await page.waitForSelector('.more-page-view');
-    const moreMenu = await page.evaluate(() => ({
-      rows: document.querySelectorAll('.more-row').length,
-      tutor: Boolean(document.querySelector('.more-row[data-route="tutor"]')),
-      research: Boolean(document.querySelector('.more-row[data-route="research"]')),
-      sections: document.querySelectorAll('.more-section-card').length,
+    // AI quiz Study Mode page: interactive setup with subject, topic, difficulty and count.
+    await page.evaluate(() => { window.location.hash = '#/quiz'; });
+    await page.waitForSelector('.quiz-view .quiz-setup');
+    const quizUi = await page.evaluate(() => ({
+      form: Boolean(document.querySelector('form[data-form="quiz-setup"]')),
+      subject: Boolean(document.querySelector('#quiz-subject')),
+      topic: Boolean(document.querySelector('#quiz-topic')),
+      difficulty: Boolean(document.querySelector('#quiz-difficulty')),
+      counts: document.querySelectorAll('input[name="count"]').length,
+      disabled: Boolean(document.querySelector('form[data-form="quiz-setup"] button[type="submit"]')?.disabled),
+      note: /AI is not set up yet/.test(document.querySelector('.quiz-setup')?.textContent || ''),
     }));
-    check('More page lists every section plus AI Tutor and Deep research', moreMenu.rows >= 15 && moreMenu.tutor && moreMenu.research && moreMenu.sections === 6, JSON.stringify(moreMenu));
+    check('AI quiz opens an interactive Study Mode setup with subject, topic, difficulty and count', quizUi.form && quizUi.subject && quizUi.topic && quizUi.difficulty && quizUi.counts === 3 && quizUi.disabled && quizUi.note, JSON.stringify(quizUi));
+    // More opens a side-menu popup with expandable groups of every page.
+    await clickTab(page, 'more');
+    await page.waitForSelector('.side-menu');
+    const sideClosed = await page.evaluate(() => ({
+      home: Boolean(document.querySelector('.side-menu .side-menu-plain [data-route="home"]')),
+      timer: Boolean(document.querySelector('.side-menu .side-menu-plain [data-route="timer"]')),
+      groups: Array.from(document.querySelectorAll('.side-menu-section')).map((s) => s.querySelector('.side-menu-toggle')?.getAttribute('data-group') || ''),
+      footnote: /Keystone for.*works offline/.test(document.body.textContent || ''),
+    }));
+    check('More opens the side menu with Home, Timer and expandable Plan, Study, Practice, AI, Progress, Social and App groups', sideClosed.home && sideClosed.timer && sideClosed.groups.join('|') === 'plan|study|practice|ai|progress|social|app' && !sideClosed.footnote, JSON.stringify(sideClosed));
+    for (const group of ['plan', 'study', 'practice', 'ai', 'progress', 'social', 'app']) {
+      await page.click(`.side-menu-toggle[data-group="${group}"]`);
+      await page.waitForTimeout(35);
+    }
+    const moreMenu = await page.evaluate(() => ({
+      plan: Boolean(document.querySelector('.side-menu [data-route="timetable"]')),
+      study: Boolean(document.querySelector('.side-menu [data-route="knowledge"]')),
+      quiz: Boolean(document.querySelector('.side-menu [data-route="quiz"]')),
+      tutor: Boolean(document.querySelector('.side-menu [data-route="tutor"]')),
+      research: Boolean(document.querySelector('.side-menu [data-route="research"]')),
+      progress: Boolean(document.querySelector('.side-menu [data-route="progress"]')),
+      social: Boolean(document.querySelector('.side-menu [data-route="social"]')),
+      settings: Boolean(document.querySelector('.side-menu [data-action="open-settings"]')),
+      replay: Boolean(document.querySelector('.side-menu [data-action="tour-start"]')),
+      whatsNew: Boolean(document.querySelector('.side-menu [data-action="whats-new-open"]')),
+      help: Boolean(document.querySelector('.side-menu [data-action="open-help"]')),
+      feedback: Boolean(document.querySelector('.side-menu [data-action="open-feedback"]')),
+      admin: Boolean(document.querySelector('.side-menu [data-action="open-admin"]')),
+      expanded: document.querySelectorAll('.side-menu-toggle[aria-expanded="true"]').length,
+    }));
+    check('side menu groups expand to every page and App lists Settings, Replay tour, What\'s new, Help, Send feedback and Admin only for admins', Object.entries(moreMenu).every(([k, v]) => (k === 'admin' ? v === false : k === 'expanded' ? v === 7 : v === true)), JSON.stringify(moreMenu));
+    // Collapse a group again.
+    await page.click('.side-menu-toggle[data-group="app"]');
+    await page.waitForTimeout(50);
+    const collapsed = await page.evaluate(() => ({
+      expanded: document.querySelector('.side-menu-toggle[data-group="app"]')?.getAttribute('aria-expanded'),
+      hidden: document.querySelector('#side-menu-sub-app')?.hasAttribute('hidden'),
+    }));
+    check('a side menu group collapses again', collapsed.expanded === 'false' && collapsed.hidden === true, JSON.stringify(collapsed));
+    await page.click('.side-menu [data-action="side-menu-close"]');
+    await page.waitForSelector('.side-menu', { state: 'detached' });
+    // The desktop hamburger button opens the same side menu.
+    await page.click('.desktop-menu-btn');
+    await page.waitForSelector('.side-menu');
+    const fromBurger = Boolean(await page.$('.side-menu .side-menu-section'));
+    check('the desktop menu button opens the same side menu', fromBurger);
+    // Clicking text inside the side menu panel must not close it (only the backdrop closes).
+    await page.click('.side-menu-head', { position: { x: 16, y: 16 } });
+    await page.waitForTimeout(60);
+    const menuStays = Boolean(await page.$('.side-menu'));
+    check('clicking inside the side menu panel keeps it open', menuStays);
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.side-menu', { state: 'detached' });
     await clickTab(page, 'study');
     await page.waitForSelector('.study-menu-view');
     await page.click('.menu-feature[data-route="notes"]');
@@ -1599,6 +1779,37 @@ async function main() {
     await page.waitForSelector('.tour-root[data-tour-step="welcome"]');
     await page.click('.tour-card [data-action="tour-skip"]');
     await page.waitForSelector('.tour-root', { state: 'detached' });
+    // Motion and accessibility settings: full / subtle / off, stronger contrast, underline links.
+    // Starting the tour closed the settings dialog, so open it again on the Personalisation tab.
+    await page.click('.topbar-avatar');
+    await page.waitForSelector('.settings-nav-item');
+    await page.click('.settings-nav-item[data-tab="personalisation"]');
+    await page.waitForSelector('[data-action="pref-set"][data-pref="motion"]');
+    await page.click('[data-action="pref-set"][data-pref="motion"][data-value="subtle"]');
+    await page.waitForFunction(() => document.documentElement.dataset.motion === 'subtle');
+    const motionPrefs = await page.evaluate(() => ({
+      motion: document.documentElement.dataset.motion,
+      saved: JSON.parse(localStorage.getItem('keystone.ui.prefs.v1') || '{}').motion,
+      chips: document.querySelectorAll('[data-action="pref-set"][data-pref="motion"]').length,
+    }));
+    check('motion setting has Full, Subtle and Off and saves the choice', motionPrefs.motion === 'subtle' && motionPrefs.saved === 'subtle' && motionPrefs.chips === 3, JSON.stringify(motionPrefs));
+    await page.click('[data-action="pref-set"][data-pref="contrastText"]');
+    await page.waitForFunction(() => document.documentElement.dataset.contrast === 'strong');
+    await page.click('[data-action="pref-set"][data-pref="underlineLinks"]');
+    await page.waitForFunction(() => document.documentElement.dataset.underline === 'on');
+    const a11yPrefs = await page.evaluate(() => ({
+      contrast: document.documentElement.dataset.contrast,
+      underline: document.documentElement.dataset.underline,
+      saved: JSON.parse(localStorage.getItem('keystone.ui.prefs.v1') || '{}'),
+    }));
+    check('stronger text contrast and underlined links save as accessibility settings', a11yPrefs.contrast === 'strong' && a11yPrefs.underline === 'on' && a11yPrefs.saved.contrastText === true && a11yPrefs.saved.underlineLinks === true, JSON.stringify({ contrast: a11yPrefs.contrast, underline: a11yPrefs.underline }));
+    // Put them back so the rest of the suite checks the default look.
+    await page.click('[data-action="pref-set"][data-pref="contrastText"]');
+    await page.click('[data-action="pref-set"][data-pref="underlineLinks"]');
+    await page.click('[data-action="pref-set"][data-pref="motion"][data-value="full"]');
+    await page.waitForFunction(() => document.documentElement.dataset.motion === 'full');
+    await page.click('.modal-head [data-action="close-modal"]');
+    await page.waitForSelector('.modal', { state: 'detached' });
     await page.evaluate(() => { window.location.hash = '#/rag'; });
     await page.waitForSelector('.rag-view .rag-row');
     // Mark one row red, one amber and one green so every mark can be checked.

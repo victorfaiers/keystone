@@ -100,7 +100,8 @@ fn merge_vec<T: Entity + Serialize + for<'de> Deserialize<'de>>(
     rec: &SyncRecord,
     summary: &mut MergeSummary,
 ) {
-    let mut incoming: T = match serde_json::from_value(rec.data.clone()) {
+    // Deserialize straight from the borrowed JSON value: no deep clone per record.
+    let mut incoming: T = match <T as serde::Deserialize>::deserialize(&rec.data) {
         Ok(v) => v,
         Err(e) => {
             summary.errors.push(format!("{}: {e}", rec.key));
@@ -135,7 +136,7 @@ pub fn merge_records(ws: &mut Workspace, incoming: &[SyncRecord]) -> MergeSummar
 
         match rec.kind.as_str() {
             "profile" => {
-                let mut p: Profile = match serde_json::from_value(rec.data.clone()) {
+                let mut p: Profile = match <Profile as serde::Deserialize>::deserialize(&rec.data) {
                     Ok(v) => v,
                     Err(e) => {
                         summary.errors.push(format!("{}: {e}", rec.key));

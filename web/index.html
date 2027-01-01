@@ -41,7 +41,9 @@
           root.dataset.fontsize = prefs.fontSize || 'md';
           root.dataset.density = prefs.density || 'comfortable';
           root.dataset.font = prefs.font || 'default';
-          root.dataset.motion = prefs.reduceMotion ? 'reduce' : 'full';
+          root.dataset.motion = prefs.motion === 'subtle' ? 'subtle' : prefs.motion === 'off' || prefs.reduceMotion ? 'off' : 'full';
+          root.dataset.contrast = prefs.contrastText ? 'strong' : 'normal';
+          root.dataset.underline = prefs.underlineLinks ? 'on' : 'off';
           root.dataset.pattern = prefs.pattern || 'dots';
           root.dataset.corners = prefs.corners || 'round';
           var meta = document.querySelector('meta[name="theme-color"]');

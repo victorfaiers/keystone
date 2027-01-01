@@ -41,9 +41,13 @@ import {
   BLOCK_MINUTES, DEFAULT_SESSION_MINUTES, SESSION_MINUTE_OPTIONS, autoBlocksForLoads, defaultLoadFor, defaultRevisionSubjects, defaultWeeklyPlan,
   exportTimetableIcs, hhmmFromMinutes, loadCalendar, loadRevisionStore, loadUserEvents, loadWeeklyPlan, minutesOf,
   normalizeRevisionConfig, saveCalendar, saveRevisionStore, saveUserEvents, saveWeeklyPlan,
-  type RevisionConfig, type RevisionOverride, type UserEvent, type WeeklyBlock,
+  type RevisionConfig, type RevisionOverride, type UserEvent, type WeeklyBlock, type WeeklyCategory,
 } from './revision';
 import { WP_GRID_END, WP_GRID_START, WP_SCALE } from './weeklyPlanDrag';
+import {
+  TE_PALETTE, TE_STUDY_MINUTES, teApplySelection, teCatOf, teClearSelection, teFirstFreeStart, teIsTwentyMinute, teMakeBlock, teSaveBlocks, teUpsert,
+  type TeMarkKind, type TePaletteCat,
+} from './timetableEditor';
 import { TOUR_STEPS, markTourSeen } from './tour';
 import { STUDY_LIST, loadTaskLists, taskListInfo, taskViewsFor } from './taskSystem';
 import { cycleSpotifyPosition, getMusic, hideSpotify, playSpotify, setMusicTrack, setMusicVolume, setSpotifyUrl, showSpotify, spotifyEmbedUrl, stopAllMusic, stopSpotify, toggleMusic, toggleSpotifyCollapsed } from './music';
@@ -2127,6 +2131,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       return true;
     case 'tour-start':
       app.ui.modal = null;
+      app.ui.sideMenu = false;
       app.ui.calTray = null;
       app.ui.weeklyEdit = null;
       dismissNotice('welcome');
@@ -2139,6 +2144,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       if (app.ui.tour.step >= TOUR_STEPS.length - 1) {
         markTourSeen(app);
         app.ui.tour = null;
+        app.ui.sideMenu = false;
       } else {
         app.ui.tour = { step: app.ui.tour.step + 1 };
       }
@@ -2154,6 +2160,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
     case 'tour-skip':
       markTourSeen(app);
       app.ui.tour = null;
+      app.ui.sideMenu = false;
       app.render();
       return true;
     case 'markdown-help-toggle':
@@ -2365,14 +2372,137 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       app.render();
       return true;
     case 'open-weekly-plan':
-      app.ui.modal = 'weekly-plan';
+    case 'open-timetable-editor':
+      app.ui.modal = 'timetable-editor';
       app.ui.weeklyEdit = null;
+      app.ui.teSelection = null;
+      app.ui.teSubjectPick = null;
       app.ui.calTray = null;
       app.render();
       return true;
+    case 'te-cancel':
+      app.ui.teSelection = null;
+      app.render();
+      return true;
+    case 'te-apply': {
+      const sel = app.ui.teSelection;
+      if (!sel) return true;
+      const kind = (ds.kind || '') as TeMarkKind;
+      if (!['school', 'club', 'study', 'eating'].includes(kind)) return true;
+      const res = teApplySelection(sel, kind);
+      app.ui.teSelection = null;
+      app.ui.weeklyEdit = null;
+      app.render();
+      app.toast(res.message, res.ok ? 'success' : 'error');
+      return true;
+    }
+    case 'te-clear': {
+      const sel = app.ui.teSelection;
+      if (!sel) return true;
+      const removed = teClearSelection(sel);
+      app.ui.teSelection = null;
+      app.ui.weeklyEdit = null;
+      app.render();
+      app.toast(removed > 0 ? `Cleared ${removed} block${removed === 1 ? '' : 's'} from the selected area.` : 'Nothing to clear in that area.', removed > 0 ? 'success' : 'info');
+      return true;
+    }
+    case 'te-reset':
+      saveWeeklyPlan(defaultWeeklyPlan());
+      app.ui.weeklyEdit = null;
+      app.ui.teSelection = null;
+      app.ui.teSubjectPick = null;
+      app.render();
+      app.toast('Timetable editor reset to school 08:00–17:00, Monday to Friday.', 'success');
+      return true;
+    case 'te-block-edit': {
+      const block = loadWeeklyPlan().blocks.find((b) => b.id === (ds.id || ''));
+      if (!block) return true;
+      const cat = teCatOf(block);
+      app.ui.teSelection = null;
+      if (cat === 'study' || cat === 'homework') {
+        app.ui.teSubjectPick = { cat, day: block.day, start: block.start, end: block.end, id: block.id, title: block.title };
+        app.ui.weeklyEdit = null;
+      } else {
+        app.ui.teSubjectPick = null;
+        app.ui.weeklyEdit = {
+          id: block.id, day: block.day, start: block.start, end: block.end, kind: block.kind,
+          title: block.title, subjectId: block.subjectId || '', cat,
+        };
+      }
+      app.render();
+      return true;
+    }
+    case 'te-subject-pick': {
+      const pick = app.ui.teSubjectPick;
+      if (!pick) return true;
+      const plan = loadWeeklyPlan();
+      const existing = pick.id ? plan.blocks.find((b) => b.id === pick.id) : null;
+      const startMin = minutesOf(pick.start);
+      const endMin = teIsTwentyMinute(pick.cat) ? Math.min(minutesOf(pick.end), startMin + TE_STUDY_MINUTES) : minutesOf(pick.end);
+      const customTitle = existing && existing.title && !['Study', 'Homework', 'School', 'Away'].includes(existing.title) ? existing.title : '';
+      const block = teMakeBlock(pick.cat, pick.day, startMin, ds.subject || null, customTitle || pick.title, existing?.id || null, endMin);
+      const saved = teSaveBlocks(plan, teUpsert(plan, block));
+      app.ui.teSubjectPick = null;
+      app.ui.teSelection = null;
+      app.ui.weeklyEdit = null;
+      app.render();
+      const dayName = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][pick.day] || '';
+      const hitLimit = saved.blocks.length >= 400 && !existing ? ' The block limit (400) was reached.' : '';
+      app.toast(`${pick.cat === 'homework' ? 'Homework' : 'Study'} block ${existing ? 'saved' : 'added'}: ${dayName} ${block.start}–${block.end} (${TE_STUDY_MINUTES} minutes).${hitLimit}`, 'success');
+      return true;
+    }
+    case 'te-pick-edit': {
+      // From the subject picker, open the full block form (times, note, subject, remove).
+      const pick = app.ui.teSubjectPick;
+      if (!pick) return true;
+      const plan = loadWeeklyPlan();
+      const existing = pick.id ? plan.blocks.find((b) => b.id === pick.id) : null;
+      const fixed = teIsTwentyMinute(pick.cat);
+      const endMin = fixed ? Math.min(23 * 60, minutesOf(pick.start) + TE_STUDY_MINUTES) : minutesOf(pick.end);
+      app.ui.weeklyEdit = {
+        id: pick.id,
+        day: pick.day,
+        start: pick.start,
+        end: hhmmFromMinutes(Math.max(minutesOf(pick.start) + 15, endMin)),
+        kind: pick.cat === 'study' ? 'study' : 'busy',
+        title: existing && !['Study', 'Homework'].includes(existing.title) ? existing.title : '',
+        subjectId: existing?.subjectId || '',
+        cat: pick.cat,
+      };
+      app.ui.teSubjectPick = null;
+      app.render();
+      return true;
+    }
+    case 'te-subject-cancel':
+      app.ui.teSubjectPick = null;
+      app.render();
+      return true;
+    case 'te-palette-add': {
+      const cat = (ds.cat || '') as TePaletteCat;
+      const item = TE_PALETTE.find((p) => p.cat === cat);
+      if (!item) return true;
+      const plan = loadWeeklyPlan();
+      const day = (new Date().getDay() + 6) % 7;
+      const from = Math.max(minutesOf(plan.wake || '07:00'), 16 * 60);
+      const startMin = teFirstFreeStart(plan, day, from, item.minutes);
+      if (item.cat === 'study' || item.cat === 'homework') {
+        app.ui.teSubjectPick = {
+          cat: item.cat, day, start: hhmmFromMinutes(startMin), end: hhmmFromMinutes(Math.min(23 * 60, startMin + TE_STUDY_MINUTES)), id: null, title: '',
+        };
+        app.ui.teSelection = null;
+        app.ui.weeklyEdit = null;
+        app.render();
+        return true;
+      }
+      const block = teMakeBlock(item.cat, day, startMin, null, '', null, startMin + item.minutes);
+      teSaveBlocks(plan, teUpsert(plan, block));
+      app.render();
+      app.toast(`${item.label} added: ${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][day]} ${block.start}–${block.end}.`, 'success');
+      return true;
+    }
     case 'wp-add': {
       const kind = ds.kind === 'busy' ? 'busy' : 'study';
-      app.ui.weeklyEdit = { id: null, day: 0, start: '16:00', end: '17:00', kind, title: '', subjectId: '' };
+      app.ui.weeklyEdit = { id: null, day: 0, start: '16:00', end: '17:00', kind, title: '', subjectId: '', cat: kind === 'study' ? 'study' : 'other' };
       app.render();
       return true;
     }
@@ -2385,7 +2515,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       let startMin = WP_GRID_START + Math.round((y / scale) / 15) * 15;
       startMin = Math.max(WP_GRID_START, Math.min(WP_GRID_END - 60, startMin));
       const endMin = Math.min(WP_GRID_END, startMin + 60);
-      app.ui.weeklyEdit = { id: null, day, start: hhmmFromMinutes(startMin), end: hhmmFromMinutes(endMin), kind: 'study', title: '', subjectId: '' };
+      app.ui.weeklyEdit = { id: null, day, start: hhmmFromMinutes(startMin), end: hhmmFromMinutes(endMin), kind: 'study', title: '', subjectId: '', cat: 'study' };
       app.render();
       return true;
     }
@@ -2401,6 +2531,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
         kind: block.kind,
         title: block.kind === 'study' && block.title === 'Study' ? '' : block.title,
         subjectId: block.subjectId || '',
+        cat: teCatOf(block),
       };
       app.render();
       return true;
@@ -2413,7 +2544,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       const plan = loadWeeklyPlan();
       const next = plan.blocks.filter((b) => b.id !== id);
       if (next.length === plan.blocks.length) return true;
-      saveWeeklyPlan({ version: 1, blocks: next });
+      saveWeeklyPlan({ ...plan, blocks: next });
       app.ui.weeklyEdit = null;
       app.render();
       app.toast('Block removed from your weekly plan.', 'info');
@@ -3282,31 +3413,73 @@ export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<
   if (form.dataset.form === 'weekly-block') {
     const data = new FormData(form);
     const id = String(data.get('id') || '');
+    const rawCat = String(data.get('cat') || '');
+    const validCats: WeeklyCategory[] = ['school', 'club', 'study', 'homework', 'out', 'eating', 'other'];
     const kind = String(data.get('kind')) === 'busy' ? 'busy' : 'study';
+    const cat: WeeklyCategory = validCats.includes(rawCat as WeeklyCategory) ? (rawCat as WeeklyCategory) : kind === 'study' ? 'study' : 'other';
+    const fixed = teIsTwentyMinute(cat);
     const day = Math.max(0, Math.min(6, Math.round(Number(data.get('day')) || 0)));
     const start = String(data.get('start') || '').slice(0, 5);
-    const end = String(data.get('end') || '').slice(0, 5);
+    const rawEnd = String(data.get('end') || '').slice(0, 5);
     const title = String(data.get('title') || '').trim().slice(0, 40);
     const subjectRaw = String(data.get('subject_id') || '');
-    if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end) || minutesOf(end) <= minutesOf(start)) {
+    if (!/^\d{2}:\d{2}$/.test(start) || minutesOf(start) > 23 * 60 + 40) {
+      app.toast('Choose a start time for the block.', 'error');
+      return true;
+    }
+    const startMin = minutesOf(start);
+    const endMin = fixed ? Math.min(23 * 60 + 55, startMin + TE_STUDY_MINUTES) : minutesOf(rawEnd);
+    if (!fixed && (!/^\d{2}:\d{2}$/.test(rawEnd) || endMin <= startMin)) {
       app.toast('Choose a start and end time. The end time must be after the start.', 'error');
       return true;
     }
+    const end = hhmmFromMinutes(endMin);
+    const fallbackTitle = cat === 'school' ? 'School' : cat === 'club' ? 'Club' : cat === 'study' ? 'Study' : cat === 'homework' ? 'Homework' : cat === 'eating' ? 'Eating' : cat === 'out' ? 'Out' : 'Other';
     const plan = loadWeeklyPlan();
     const block: WeeklyBlock = {
       id: id || `wb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       day,
       start,
       end,
-      kind,
-      title: title || (kind === 'busy' ? 'Away' : 'Study'),
-      subjectId: kind === 'study' && subjectRaw ? subjectRaw.slice(0, 60) : null,
+      kind: cat === 'study' ? 'study' : 'busy',
+      title: title || fallbackTitle,
+      subjectId: (cat === 'study' || cat === 'homework') && subjectRaw ? subjectRaw.slice(0, 60) : null,
+      cat,
     };
     const blocks = id ? plan.blocks.map((b) => (b.id === id ? block : b)) : [...plan.blocks, block];
-    saveWeeklyPlan({ version: 1, blocks });
+    teSaveBlocks(plan, blocks);
     app.ui.weeklyEdit = null;
+    app.ui.teSubjectPick = null;
     app.render();
-    app.toast(id ? 'Weekly block saved. It repeats every week.' : kind === 'busy' ? 'Away time added to your weekly plan.' : 'Study block added to your weekly plan.', 'success');
+    app.toast(id ? 'Timetable block saved. It repeats every week.' : `${fallbackTitle} block added to your timetable.`, 'success');
+    return true;
+  }
+  if (form.dataset.form === 'te-hours') {
+    const data = new FormData(form);
+    const wake = String(data.get('wake') || '').slice(0, 5);
+    const home = String(data.get('home') || '').slice(0, 5);
+    const ok = (t: string) => /^\d{2}:\d{2}$/.test(t) && minutesOf(t) <= 23 * 60 + 55;
+    if (!ok(wake) || !ok(home)) {
+      app.toast('Choose a wake-up time and a time you get back from school.', 'error');
+      return true;
+    }
+    if (minutesOf(home) <= minutesOf(wake)) {
+      app.toast('The back-from-school time must be after your wake-up time.', 'error');
+      return true;
+    }
+    const plan = loadWeeklyPlan();
+    const homeMin = minutesOf(home);
+    const blocks = plan.blocks.map((b) => {
+      if (teCatOf(b) !== 'school' || b.day > 4) return b;
+      const startMin = minutesOf(b.start);
+      const endMin = Math.min(23 * 60 + 55, Math.max(startMin + 15, homeMin));
+      return { ...b, end: hhmmFromMinutes(endMin), cat: 'school' as const };
+    });
+    saveWeeklyPlan({ ...plan, blocks, wake, home });
+    app.ui.weeklyEdit = null;
+    app.ui.teSelection = null;
+    app.render();
+    app.toast(`Wake-up set to ${wake} and home time to ${home}. Weekday school blocks now end at ${home}.`, 'success');
     return true;
   }
   if (form.dataset.form === 'revision-plan') {

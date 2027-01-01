@@ -19,6 +19,7 @@ import {
   Captions, CaptionsOff, HardDriveDownload, MousePointerClick,
   Crown, Star, Gem, BellRing, BellOff, Handshake, Gauge, UserRoundX, Image as ImageIcon,
   Flag, Ban, Compass, CalendarClock, ScanEye, Archive, Mail, AtSign,
+  Accessibility, Activity, SkipForward, MessagesSquare, MessageCircleQuestion, Shapes, School, Eraser, Blocks, Sunrise, MousePointer2, DoorOpen, PencilLine,
 } from 'lucide';
 
 /** Only icons actually used are included, which keeps the JS bundle small. */
@@ -42,6 +43,7 @@ export const ICONS: Record<string, unknown> = {
   Captions, CaptionsOff, HardDriveDownload, MousePointerClick,
   Crown, Star, Gem, BellRing, BellOff, Handshake, Gauge, UserRoundX, Image: ImageIcon,
   Flag, Ban, Compass, CalendarClock, ScanEye, Archive, Mail, AtSign,
+  Accessibility, Activity, SkipForward, MessagesSquare, MessageCircleQuestion, Shapes, School, Eraser, Blocks, Sunrise, MousePointer2, DoorOpen, PencilLine,
 };
 
 /** Replace <i data-lucide="..."> placeholders with inline SVGs. Safe to call after partial DOM updates. */

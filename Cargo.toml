@@ -25,3 +25,8 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# The server binary is not size-limited like the WebAssembly client, so give it full
+# speed optimisation. keystone-core keeps "s" so the web bundle stays small and loads fast.
+[profile.release.package.keystone-server]
+opt-level = 3

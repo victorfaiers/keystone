@@ -21,12 +21,18 @@ const NAV_TIMER = ['.nav-item[data-route="timer"]', '.mobile-nav-item[data-route
 const NAV_STUDY = ['.nav-item[data-route="study"]', '.mobile-nav-item[data-route="study"]'];
 const NAV_PRACTICE = ['.nav-item[data-route="practice"]', '.mobile-nav-item[data-route="practice"]'];
 const NAV_MORE = ['.nav-item[data-route="more"]', '.mobile-nav-item[data-route="more"]'];
+const CAL_OPEN = ['.plan-menu-view [data-route="timetable"]', '.topbar-date[data-route="timetable"]'];
+const CAL_VIEW = ['.cal-view .tt-weekbar', '.cal-view .cal-head', '.cal-view'];
+const EDITOR_OPEN = ['[data-action="open-timetable-editor"]'];
+const EDITOR_INSIDE = ['.te-modal .te-palette', '.te-modal .te-grid-wrap'];
+const EDITOR_DONE = ['.te-modal [data-action="close-modal"]'];
+const SIDE_MENU = ['.side-menu'];
 
 export const TOUR_STEPS: TourStep[] = [
   {
     id: 'welcome',
     title: 'Take the one-minute tour',
-    body: 'Keystone has six tabs: <strong>Home, Plan, Timer, Study, Practice</strong> and <strong>More</strong>. Press each glowing button to see what is inside. You can skip the tour at any point.',
+    body: 'Keystone has six tabs: <strong>Home, Plan, Timer, Study, Practice</strong> and <strong>More</strong>. Press each glowing button to see what is inside, including the new <strong>Calendar</strong> and <strong>Timetable editor</strong>. You can skip the tour at any point.',
   },
   {
     id: 'home',
@@ -45,6 +51,44 @@ export const TOUR_STEPS: TourStep[] = [
     advanceOnClick: true,
     hint: 'Press the glowing Plan button.',
     placement: 'right',
+  },
+  {
+    id: 'calendar',
+    title: 'Calendar',
+    body: 'Press <strong>Open</strong> on the Calendar card. The Calendar shows your school lessons, revision blocks, your own events and the time you book for tasks, as a week grid or a day-by-day list.',
+    targets: CAL_OPEN,
+    advanceOnClick: true,
+    hint: 'Press the glowing Calendar button.',
+  },
+  {
+    id: 'calendar-view',
+    title: 'Your week on one screen',
+    body: 'Everything for the week sits on one grid. Use the arrows to move between weeks, the <strong>+</strong> button beside them to add your own event at any time, and the settings button next to it for your school timetable. Press <strong>Next</strong> to see the Timetable editor.',
+    targets: CAL_VIEW,
+    hint: 'Press Next when you are ready.',
+  },
+  {
+    id: 'timetable-editor',
+    title: 'Timetable editor',
+    body: 'Press <strong>Timetable editor</strong> to build your normal week. Here you can drag blocks, highlight areas as school, club, study time or meals, and set your wake-up and home times.',
+    targets: EDITOR_OPEN,
+    advanceOnClick: true,
+    hint: 'Press the glowing Timetable editor button.',
+  },
+  {
+    id: 'timetable-editor-inside',
+    title: 'Drag, select, mark',
+    body: 'Drag blocks from the side palette onto the grid — <strong>Studying</strong> and <strong>Homework</strong> are 20-minute blocks, and Keystone asks which subject a study block is for. Hold on empty time and drag to select an area, then mark it <strong>At school</strong>, <strong>At club</strong>, <strong>Free to study</strong> (fills with 20-minute study blocks) or <strong>Lunch / Dinner</strong>. Set when you wake up and get back from school at the top. Press <strong>Next</strong>.',
+    targets: EDITOR_INSIDE,
+    hint: 'Press Next when you are ready.',
+  },
+  {
+    id: 'timetable-editor-done',
+    title: 'Back to the Calendar',
+    body: 'Your timetable repeats every week and fills spare time from your subject priorities. Press <strong>Done</strong> when you have finished in the editor.',
+    targets: EDITOR_DONE,
+    advanceOnClick: true,
+    hint: 'Press the glowing Done button.',
   },
   {
     id: 'timer',
@@ -76,20 +120,27 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: 'more',
     title: 'More',
-    body: 'Press <strong>More</strong> for the AI Tutor, Deep research, study coach, social, settings and every other page in the app.',
+    body: 'Press <strong>More</strong> to open the new side menu with every page in the app, grouped into Plan, Study, Practice, AI tools, Progress & wellbeing, Social and App. The hamburger button in the top bar opens the same menu.',
     targets: NAV_MORE,
     advanceOnClick: true,
     hint: 'Press the glowing More button.',
     placement: 'right',
   },
   {
+    id: 'more-menu',
+    title: 'Every page, one menu',
+    body: 'Expand a group with its arrow to see every page. <strong>App</strong> holds Settings, Replay tour, What\'s new, Help, Send feedback and the Admin panel (for admins only). Press <strong>Next</strong> to finish the tour.',
+    targets: SIDE_MENU,
+  },
+  {
     id: 'finish',
     title: "That's the tour",
-    body: 'You can replay this tour any time from <strong>Settings → About</strong>, or from <strong>More → Replay the tour</strong>. Change subjects, timetable and weekly plan in <strong>Settings</strong>.',
+    body: 'You can replay this tour any time from <strong>Settings → About</strong>, or from the menu → <strong>App → Replay tour</strong>. Change subjects, timetable editor and preferences in <strong>Settings</strong>.',
   },
 ];
 
-const TOUR_KEY_PREFIX = 'keystone.tour.v2.';
+const TOUR_KEY_PREFIX = 'keystone.tour.v3.';
+const LEGACY_TOUR_PREFIXES = ['keystone.tour.v1.', 'keystone.tour.v2.'];
 
 /** One tour key per account (or local profile), so each user sees the tour once. */
 export function tourSeenKey(app: App): string {
@@ -99,7 +150,20 @@ export function tourSeenKey(app: App): string {
 
 export function isTourSeen(app: App): boolean {
   try {
-    return localStorage.getItem(tourSeenKey(app)) === '1';
+    if (localStorage.getItem(tourSeenKey(app)) === '1') return true;
+    // Any tour key on this browser means the user has seen a tour before: either an old tour
+    // (existing users never get the new tour automatically) or this tour before they signed in
+    // (the key is per account, so signing in must not replay the tour in the same session).
+    let seen = false;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i) || '';
+      if (key.startsWith(TOUR_KEY_PREFIX) || LEGACY_TOUR_PREFIXES.some((prefix) => key.startsWith(prefix))) { seen = true; break; }
+    }
+    if (seen) {
+      localStorage.setItem(tourSeenKey(app), '1');
+      return true;
+    }
+    return false;
   } catch {
     return false;
   }

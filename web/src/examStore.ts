@@ -571,6 +571,7 @@ export type AccentName = 'pine' | 'cobalt' | 'plum' | 'amber' | 'rose' | 'slate'
 export type FontSizeName = 'sm' | 'md' | 'lg';
 export type DensityName = 'comfortable' | 'compact';
 export type FontName = 'default' | 'readable' | 'rounded';
+export type MotionName = 'full' | 'subtle' | 'off';
 export type ThemeName = 'auto' | 'light' | 'dark' | 'contrast';
 export type PatternName = 'dots' | 'grid' | 'plain';
 export type CornersName = 'round' | 'soft' | 'sharp';
@@ -589,8 +590,14 @@ export interface LocalPrefs {
   fontSize?: FontSizeName;
   /** Spacing density. */
   density?: DensityName;
-  /** Turn off animations and transitions. */
+  /** Turn off animations and transitions. Kept for older saves; motion is the new setting. */
   reduceMotion?: boolean;
+  /** How much motion the app uses: full, subtle or off. */
+  motion?: MotionName;
+  /** Stronger text contrast in every theme (helps reading in dark mode). */
+  contrastText?: boolean;
+  /** Underline links so they stand out without colour. */
+  underlineLinks?: boolean;
   /** Body font. */
   font?: FontName;
   /** Pattern behind the cards. */
@@ -624,7 +631,13 @@ export function loadPrefs(): LocalPrefs {
   const corners: CornersName = raw.corners === 'soft' || raw.corners === 'sharp' ? raw.corners : 'round';
   const startPage: StartPageName = START_PAGE_KEYS.includes(raw.startPage as StartPageName) ? (raw.startPage as StartPageName) : 'last';
   const appIcon: AppIconName = APP_ICON_KEYS.includes(raw.appIcon as AppIconName) ? (raw.appIcon as AppIconName) : 'midnight';
-  return { theme, accent, fontSize, density, reduceMotion: raw.reduceMotion === true, font, pattern, corners, startPage, appIcon };
+  const motion: MotionName = raw.motion === 'subtle' || raw.motion === 'off' ? raw.motion : raw.reduceMotion === true ? 'off' : 'full';
+  return {
+    theme, accent, fontSize, density,
+    motion, reduceMotion: motion === 'off',
+    contrastText: raw.contrastText === true, underlineLinks: raw.underlineLinks === true,
+    font, pattern, corners, startPage, appIcon,
+  };
 }
 
 /** True when the device asks for light colours. */
@@ -658,7 +671,9 @@ export function applyTheme(prefs: LocalPrefs = loadPrefs()): void {
   html.dataset.accent = prefs.accent || 'pine';
   html.dataset.fontsize = prefs.fontSize || 'md';
   html.dataset.density = prefs.density || 'comfortable';
-  html.dataset.motion = prefs.reduceMotion ? 'reduce' : 'full';
+  html.dataset.motion = prefs.motion === 'subtle' ? 'subtle' : prefs.motion === 'off' || prefs.reduceMotion ? 'off' : 'full';
+  html.dataset.contrast = prefs.contrastText ? 'strong' : 'normal';
+  html.dataset.underline = prefs.underlineLinks ? 'on' : 'off';
   html.dataset.font = prefs.font || 'default';
   html.dataset.pattern = prefs.pattern || 'dots';
   html.dataset.corners = prefs.corners || 'round';

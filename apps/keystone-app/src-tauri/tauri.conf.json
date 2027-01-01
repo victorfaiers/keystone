@@ -25,6 +25,17 @@
     ],
     "shortDescription": "GCSE revision tool",
     "longDescription": "Offline-first GCSE revision tool: smart flashcards, AI tutor, Obsidian notes, tasks and sync.",
-    "category": "Education"
+    "category": "Education",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "./nsis/hooks.nsh",
+        "languages": ["English"]
+      }
+    }
   }
 }

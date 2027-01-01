@@ -18,6 +18,7 @@ import { handleAccountAction, handleAccountChange, handleAccountForm, loadAccoun
 import { handleCoachAction } from './coach';
 import { handleResearchAction, handleResearchForm, handleResearchInput } from './deepResearch';
 import { maybeStartTour } from './tour';
+import { nextAiQuizQuestion, resetAiQuiz, skipAiQuizQuestion, startAiQuiz, submitAiQuizAnswer } from './aiQuiz';
 import { handleAccessibilityAction } from './accessibility';
 import { examWeekPaused, handleExamWeekAction } from './examWeek';
 import { handleTimetableViewAction } from './timetableView';
@@ -111,6 +112,10 @@ export async function handleAction(app: App, action: string, target: HTMLElement
   const ds = target.dataset;
   const id = ds.id || '';
   try {
+    // Any choice inside the side menu closes it (except the menu's own controls).
+    if (app.ui.sideMenu && !['side-menu-toggle', 'open-more-menu', 'side-menu-close', 'side-menu-backdrop'].includes(action)) {
+      app.ui.sideMenu = false;
+    }
     if (await handleProfileAction(app, action, target)) return;
     if (await handleAccountAction(app, action, target)) return;
     if (handleCoachAction(app, action)) return;
@@ -126,6 +131,46 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         if (route) app.go(route);
         break;
       }
+      case 'open-more-menu':
+        app.openSideMenu();
+        break;
+      case 'side-menu-close':
+      case 'side-menu-backdrop':
+        app.ui.sideMenu = false;
+        app.render();
+        break;
+      case 'side-menu-toggle': {
+        const group = ds.group || '';
+        if (group) {
+          app.ui.menuOpen[group] = !app.ui.menuOpen[group];
+          app.render();
+        }
+        break;
+      }
+      case 'side-social-tab': {
+        const tab = ds.tab || 'friends';
+        const valid: string[] = ['friends', 'messages', 'status', 'streaks'];
+        app.ui.social.tab = (valid.includes(tab) ? tab : 'friends') as typeof app.ui.social.tab;
+        app.go('social');
+        break;
+      }
+      case 'quiz-hint':
+        app.ui.quiz.hintShown = true;
+        app.render();
+        break;
+      case 'quiz-skip':
+        skipAiQuizQuestion(app);
+        break;
+      case 'quiz-next':
+        nextAiQuizQuestion(app);
+        break;
+      case 'quiz-reset':
+        resetAiQuiz(app, true);
+        break;
+      case 'quiz-reset-keep':
+        resetAiQuiz(app, true);
+        await startAiQuiz(app);
+        break;
       case 'open-palette':
         app.openPalette();
         break;
@@ -2857,7 +2902,7 @@ async function installAppUpdate(app: App): Promise<void> {
     upd.installing = false;
     upd.message = isMobileShell()
       ? 'The Android installer opened. Tap Install to finish.'
-      : 'The Keystone installer is opening. Keystone closes while it updates.';
+      : 'Keystone is installing the update in the background. The app closes and opens again by itself when the new version is ready.';
     app.render();
   } catch (error) {
     upd.installing = false;
@@ -3202,11 +3247,29 @@ export async function handleForm(app: App, form: HTMLFormElement): Promise<void>
         const fd = new FormData(form);
         const subjectId = String(fd.get('subjectId') || '');
         const count = Math.max(1, Math.min(10, Number(fd.get('count')) || 5));
-        const subject = subjectId ? app.catalog.find((s) => s.id === subjectId) : null;
-        app.ui.tutor.useKnowledge = true;
-        app.go('tutor');
-        const prompt = `Quiz me with ${count} GCSE exam-style questions${subject ? ` on ${subject.name}` : ''}. Ask one question at a time. After I answer, mark it strictly, give the marks and the reason for each mark, then ask the next question. Start with question 1 now.`;
-        await sendTutorMessage(app, prompt);
+        app.ui.quiz = {
+          ...app.ui.quiz, phase: 'setup', subjectId, topic: '', count, difficulty: 'mixed',
+          questions: [], results: [], index: 0, answer: '', hintShown: false, error: '', ownKey: false,
+        };
+        app.go('quiz');
+        await startAiQuiz(app);
+        break;
+      }
+      case 'quiz-setup': {
+        if (examWeekPaused(app)) break;
+        const fd = new FormData(form);
+        const quiz = app.ui.quiz;
+        quiz.subjectId = String(fd.get('subjectId') || '');
+        quiz.topic = String(fd.get('topic') || '').trim().slice(0, 120);
+        quiz.count = Math.max(1, Math.min(10, Number(fd.get('count')) || 5));
+        const diff = String(fd.get('difficulty') || 'mixed');
+        quiz.difficulty = diff === 'foundation' || diff === 'higher' ? diff : 'mixed';
+        await startAiQuiz(app);
+        break;
+      }
+      case 'quiz-answer': {
+        const fd = new FormData(form);
+        await submitAiQuizAnswer(app, String(fd.get('answer') || ''));
         break;
       }
       case 'account-auth': await submitAccountAuth(app, form); break;
@@ -3560,9 +3623,9 @@ export function handleKeydown(app: App, event: KeyboardEvent): void {
   // The first-screen sign in has no shortcuts; normal typing and Tab work as usual.
   if (app.ui.authGate) return;
 
-  // Keep keyboard focus inside an open dialog, overlay or the onboarding wizard.
+  // Keep keyboard focus inside an open dialog, overlay, side menu or the onboarding wizard.
   if (key === 'Tab') {
-    const container = document.querySelector('.study-overlay, .modal, .palette, .onboarding') as HTMLElement | null;
+    const container = document.querySelector('.study-overlay, .side-menu, .modal, .palette, .onboarding') as HTMLElement | null;
     if (container) {
       const focusables = (Array.from(container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')) as HTMLElement[])
         .filter((el) => !el.hidden && !el.closest('[hidden]') && el.getAttribute('aria-hidden') !== 'true');
@@ -3706,6 +3769,12 @@ export function handleKeydown(app: App, event: KeyboardEvent): void {
   }
 
   if (key === 'Escape') {
+    if (app.ui.sideMenu) {
+      event.preventDefault();
+      app.ui.sideMenu = false;
+      app.render();
+      return;
+    }
     if (app.ui.modal) {
       event.preventDefault();
       app.closeModal();

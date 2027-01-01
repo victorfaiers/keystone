@@ -14,7 +14,7 @@ pub mod sync;
 pub mod util;
 pub mod vault;
 
-pub use curriculum::{catalog, CURRICULUM_VERSION};
+pub use curriculum::{catalog, catalog_ref, CURRICULUM_VERSION};
 pub use model::*;
 pub use rev::{Clock, Rev};
 pub use sync::{

@@ -98,7 +98,7 @@ export function renderExamWeek(app: App): string {
           <p>Your next 7 days from the Calendar. A day is flagged when it has more than ${EXAM_WEEK_MAX_BLOCKS} open revision blocks or more than ${EXAM_WEEK_MAX_MINUTES} minutes.</p>
         </div>
         <div class="ex-load-actions">
-          <button type="button" class="btn btn-ghost btn-sm" data-action="open-weekly-plan">${icon('calendar-clock')} Weekly plan</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-action="open-timetable-editor">${icon('calendar-clock')} Timetable editor</button>
           <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="timetable">${icon('calendar-days')} Open calendar ${icon('arrow-right')}</button>
         </div>
       </div>

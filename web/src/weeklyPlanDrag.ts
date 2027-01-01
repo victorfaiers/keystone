@@ -145,7 +145,7 @@ export function bindWeeklyPlanDrag(app: App): void {
       }
       return { ...b, end: hhmmFromMinutes(current.nextEnd) };
     });
-    saveWeeklyPlan({ version: 1, blocks });
+    saveWeeklyPlan({ ...plan, blocks });
     app.ui.weeklyEdit = null;
     app.render();
     app.toast(current.mode === 'move' ? 'Block moved. It repeats every week.' : 'Block length changed.', 'success');

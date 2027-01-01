@@ -1020,16 +1020,14 @@ impl Workspace {
     }
 
     fn ensure_subject_material(&mut self, now_ms: u64) {
-        let profile = match &self.profile {
-            Some(p) => p.clone(),
-            None => return,
+        let Some(profile) = self.profile.as_ref() else {
+            return;
         };
         let subject_ids = profile.subject_ids();
 
         for subject_id in &subject_ids {
-            let subject = match curriculum::subject(subject_id) {
-                Some(s) => s,
-                None => continue,
+            let Some(subject) = curriculum::subject_ref(subject_id) else {
+                continue;
             };
             let pack = starter::starter_cards(&subject.id);
             let pack_fronts: HashSet<String> = pack.iter().map(|s| s.front.trim().to_lowercase()).collect();
@@ -1185,7 +1183,7 @@ impl Workspace {
                 self.notes.push(Note {
                     id: note_id,
                     title: format!("{} — unit map", subject.short_name),
-                    body: starter::unit_note_body(&subject),
+                    body: starter::unit_note_body(subject),
                     folder: "unit-maps".into(),
                     tags: vec!["unit-map".into(), subject.id.clone()],
                     extra: BTreeMap::new(),
@@ -1203,7 +1201,7 @@ impl Workspace {
             let rev = self.tick(now_ms);
             let links: Vec<String> = subject_ids
                 .iter()
-                .filter_map(|id| curriculum::subject(id))
+                .filter_map(|id| curriculum::subject_ref(id))
                 .map(|s| format!("- [[{} — unit map]]", s.short_name))
                 .collect();
             self.notes.push(Note {
@@ -1262,7 +1260,7 @@ impl Workspace {
         }
         let subject_id = match input.subject_id.as_deref().map(str::trim) {
             Some(id) if !id.is_empty() => {
-                if curriculum::subject(id).is_none() {
+                if curriculum::subject_ref(id).is_none() {
                     return Err(format!("Unknown subject '{id}'."));
                 }
                 Some(id.to_string())
@@ -1671,7 +1669,7 @@ impl Workspace {
         let subject_id = match input.subject_id.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(id) => {
-                if curriculum::subject(id).is_none() {
+                if curriculum::subject_ref(id).is_none() {
                     return Err(format!("Unknown subject '{id}'."));
                 }
                 Some(id.to_string())
@@ -1905,31 +1903,62 @@ impl Workspace {
     // ----------------------------- Analytics ------------------------------
 
     pub fn analytics(&self, now_ms: u64, tz_offset_minutes: i32) -> Analytics {
-        let active_cards: Vec<&Card> = self.cards.iter().filter(|c| !c.deleted).collect();
-        let due_now = active_cards.iter().filter(|c| !c.suspended && c.due_at <= now_ms).count() as u32;
-        let new_cards = active_cards.iter().filter(|c| c.state == CardState::New).count() as u32;
-        let learning_cards = active_cards
-            .iter()
-            .filter(|c| matches!(c.state, CardState::Learning | CardState::Relearning))
-            .count() as u32;
-        let review_cards = active_cards.iter().filter(|c| c.state == CardState::Review).count() as u32;
-        let mastered_cards = active_cards
-            .iter()
-            .filter(|c| c.state == CardState::Review && c.stability >= 21.0)
-            .count() as u32;
-        let suspended_cards = active_cards.iter().filter(|c| c.suspended).count() as u32;
+        // One pass over the cards instead of a temporary Vec and six more scans.
+        let mut total_cards = 0u32;
+        let mut due_now = 0u32;
+        let mut new_cards = 0u32;
+        let mut learning_cards = 0u32;
+        let mut review_cards = 0u32;
+        let mut mastered_cards = 0u32;
+        let mut suspended_cards = 0u32;
+        for card in &self.cards {
+            if card.deleted {
+                continue;
+            }
+            total_cards += 1;
+            if !card.suspended && card.due_at <= now_ms {
+                due_now += 1;
+            }
+            match card.state {
+                CardState::New => new_cards += 1,
+                CardState::Learning | CardState::Relearning => learning_cards += 1,
+                CardState::Review => {
+                    review_cards += 1;
+                    if card.stability >= 21.0 {
+                        mastered_cards += 1;
+                    }
+                }
+            }
+            if card.suspended {
+                suspended_cards += 1;
+            }
+        }
 
-        let logs: Vec<&ReviewLog> = self.review_logs.iter().filter(|l| !l.deleted && l.reviewed_at <= now_ms).collect();
+        // One pass over the logs: today's count, the day map and the 30-day retention.
         let today = local_date_key(now_ms, tz_offset_minutes);
-        let reviewed_today = logs.iter().filter(|l| local_date_key(l.reviewed_at, tz_offset_minutes) == today).count() as u32;
-
+        let cutoff = now_ms.saturating_sub(30 * DAY_MS);
+        let mut reviewed_today = 0u32;
+        let mut recent_total = 0u32;
+        let mut recent_correct = 0u32;
         let mut day_map: BTreeMap<String, (u32, u32)> = BTreeMap::new();
-        for log in &logs {
+        for log in &self.review_logs {
+            if log.deleted || log.reviewed_at > now_ms {
+                continue;
+            }
             let key = local_date_key(log.reviewed_at, tz_offset_minutes);
+            if key == today {
+                reviewed_today += 1;
+            }
             let entry = day_map.entry(key).or_insert((0, 0));
             entry.0 += 1;
             if log.rating >= 3 {
                 entry.1 += 1;
+            }
+            if log.reviewed_at >= cutoff {
+                recent_total += 1;
+                if log.rating >= 3 {
+                    recent_correct += 1;
+                }
             }
         }
 
@@ -1958,10 +1987,11 @@ impl Workspace {
         let reviews_last_7_days: Vec<DayStat> = (0..7).rev().map(mk_stat).collect();
         let activity_28: Vec<DayStat> = (0..28).rev().map(mk_stat).collect();
 
-        let cutoff = now_ms.saturating_sub(30 * DAY_MS);
-        let recent: Vec<&&ReviewLog> = logs.iter().filter(|l| l.reviewed_at >= cutoff).collect();
-        let correct = recent.iter().filter(|l| l.rating >= 3).count();
-        let retention_30d = if recent.is_empty() { 0.0 } else { (correct as f64 / recent.len() as f64 * 1000.0).round() / 10.0 };
+        let retention_30d = if recent_total == 0 {
+            0.0
+        } else {
+            (recent_correct as f64 / recent_total as f64 * 1000.0).round() / 10.0
+        };
 
         let tasks_due_today = self
             .tasks
@@ -1979,7 +2009,7 @@ impl Workspace {
             streak,
             reviewed_today,
             due_now,
-            total_cards: active_cards.len() as u32,
+            total_cards,
             new_cards,
             learning_cards,
             review_cards,

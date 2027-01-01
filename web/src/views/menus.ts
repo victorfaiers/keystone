@@ -104,7 +104,7 @@ export function renderPlanMenu(app: App): string {
         </div>
         <footer class="menu-card-foot">
           <span>${icon('check-check')} ${doneBlocks}/${todayPlan?.blocks.length || 0} blocks done today</span>
-          <button type="button" class="link-btn small" data-action="open-weekly-plan">Weekly plan ${icon('arrow-right')}</button>
+          <button type="button" class="link-btn small" data-action="open-timetable-editor">Timetable editor ${icon('arrow-right')}</button>
         </footer>
       </section>
 
@@ -435,6 +435,5 @@ export function renderMorePage(app: App): string {
       ])}
     </div>
 
-    ${profile.name ? `<p class="more-footnote">${icon('heart')} Keystone for ${esc(profile.name)} · ${esc(profile.year_group)} · works offline.</p>` : ''}
   </div>`;
 }

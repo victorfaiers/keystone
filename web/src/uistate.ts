@@ -6,6 +6,7 @@ import type {
 import type { MistakeReason, PaperAttempt } from './examStore';
 import type { ImportDraft } from './paperImport';
 import type { CalendarFileChoice } from './calendarFiles';
+import type { WeeklyCategory } from './revision';
 
 export type { PaperAttempt } from './examStore';
 
@@ -36,6 +37,65 @@ export interface WeeklyBlockDraft {
   kind: 'busy' | 'study';
   title: string;
   subjectId: string;
+  /** Timetable editor category. */
+  cat?: WeeklyCategory;
+}
+
+/** Drag-selected area in the Timetable editor (inclusive days, minutes from midnight). */
+export interface TeSelection {
+  day1: number;
+  day2: number;
+  startMin: number;
+  endMin: number;
+}
+
+/** A study or homework block waiting for a subject choice before it is saved. */
+export interface TeSubjectPick {
+  cat: 'study' | 'homework';
+  day: number;
+  start: string;
+  end: string;
+  /** Existing block id when editing; null when new. */
+  id: string | null;
+  title: string;
+}
+
+/** One question made by the AI quiz. */
+export interface AiQuizQuestion {
+  id: string;
+  question: string;
+  marks: number;
+  markScheme: string;
+  hint: string;
+}
+
+/** Marking result for one AI quiz answer. */
+export interface AiQuizResult {
+  marksAwarded: number;
+  maxMarks: number;
+  feedback: string;
+  improvements: string;
+  modelAnswer: string;
+  /** The answer the student typed (for the chat-style review). */
+  answer?: string;
+  skipped?: boolean;
+}
+
+/** Interactive AI quiz (study mode): setup, one question at a time, chat-style marking, summary. */
+export interface AiQuizUi {
+  phase: 'setup' | 'generating' | 'question' | 'marking' | 'feedback' | 'done';
+  subjectId: string;
+  topic: string;
+  count: number;
+  difficulty: 'foundation' | 'higher' | 'mixed';
+  questions: AiQuizQuestion[];
+  index: number;
+  answer: string;
+  hintShown: boolean;
+  results: AiQuizResult[];
+  error: string;
+  /** True when the last quiz used the student's own AI key. */
+  ownKey: boolean;
 }
 
 export interface StudyState {
@@ -461,6 +521,7 @@ export type ModalKind =
   | 'timetable-guide'
   | 'calendar-pick'
   | 'weekly-plan'
+  | 'timetable-editor'
   | 'palette'
   | 'menu'
   | 'paper-import'
@@ -583,6 +644,16 @@ export interface UIState {
   calendarPick: { choices: CalendarFileChoice[]; source: 'onboarding' | 'calendar' } | null;
   /** Block open in the weekly plan editor panel (null = closed). */
   weeklyEdit: WeeklyBlockDraft | null;
+  /** Side menu (all pages) open from More or the desktop menu button. */
+  sideMenu: boolean;
+  /** Which side-menu groups are expanded. */
+  menuOpen: Record<string, boolean>;
+  /** Area selected by dragging in the Timetable editor, or null. */
+  teSelection: TeSelection | null;
+  /** Study/homework block waiting for a subject choice in the Timetable editor. */
+  teSubjectPick: TeSubjectPick | null;
+  /** Interactive AI quiz state. */
+  quiz: AiQuizUi;
   /** Interactive guided tour step (null = tour closed). */
   tour: { step: number } | null;
   /** Server version that differs from this open tab's build (empty = up to date). */

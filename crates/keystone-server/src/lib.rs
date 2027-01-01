@@ -7,7 +7,7 @@ pub mod email_api;
 pub mod video;
 
 use crate::db::{Account, AuthError, Db, FriendshipRow, MessageRow, Profile, StudySessionInput, StudyStats, SESSION_COOKIE};
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::header::{ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
@@ -4730,14 +4730,14 @@ pub async fn admin_feedback_delete(State(state): State<AppState>, headers: Heade
 // ----------------------------- website + web app -----------------------------
 
 async fn serve_file_html(path: PathBuf) -> Response {
-    match std::fs::read(&path) {
-        Ok(bytes) => Response::builder()
+    match read_cached_asset(&path, "text/html; charset=utf-8") {
+        Some(bytes) => Response::builder()
             .status(StatusCode::OK)
             .header(CONTENT_TYPE, "text/html; charset=utf-8")
             .header(CACHE_CONTROL, "no-cache")
             .body(Body::from(bytes))
             .unwrap_or_else(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "read_failed", "Could not read the page.")),
-        Err(_) => error_json(
+        None => error_json(
             StatusCode::NOT_FOUND,
             "not_built",
             "The web app is not built yet. Run `npm run build` (or `npm run setup`), then reload.",
@@ -4916,45 +4916,86 @@ fn cors_layer() -> CorsLayer {
         ])
 }
 
+/// A built static file kept in memory. The cache entry is only reused while the file's
+/// modification time and length are unchanged, so rebuilds are picked up at once.
+struct CachedAsset {
+    modified: SystemTime,
+    len: u64,
+    content_type: &'static str,
+    body: Bytes,
+}
+
+const ASSET_CACHE_LIMIT: usize = 128;
+static ASSET_CACHE: std::sync::OnceLock<StdMutex<HashMap<PathBuf, CachedAsset>>> = std::sync::OnceLock::new();
+
+/// Content type for one built file, from its extension.
+fn asset_content_type(path: &FsPath) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "js" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "wasm" => "application/wasm",
+        "html" => "text/html; charset=utf-8",
+        "json" => "application/json",
+        "webmanifest" => "application/manifest+json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "apk" => "application/vnd.android.package-archive",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Read a built file once and keep it in memory for the next requests. Hashed JS, CSS
+/// and WASM files are unchanged after a build, so a warm server skips the disk read.
+fn read_cached_asset(path: &FsPath, content_type: &'static str) -> Option<Bytes> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let modified = meta.modified().ok()?;
+    let len = meta.len();
+    let cache = ASSET_CACHE.get_or_init(|| StdMutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some(hit) = map.get(path) {
+            if hit.len == len && hit.modified == modified && hit.content_type == content_type {
+                return Some(hit.body.clone());
+            }
+        }
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let body = Bytes::from(bytes);
+    if let Ok(mut map) = cache.lock() {
+        if map.len() >= ASSET_CACHE_LIMIT && !map.contains_key(path) {
+            map.clear();
+        }
+        map.insert(
+            path.to_path_buf(),
+            CachedAsset { modified, len, content_type, body: body.clone() },
+        );
+    }
+    Some(body)
+}
+
 /// Serve one built file (JS, CSS, WASM, fonts, icons) with the right content type.
 async fn serve_asset(path: PathBuf) -> Response {
-    let Ok(bytes) = std::fs::read(&path) else {
+    let content_type = asset_content_type(&path);
+    let Some(body) = read_cached_asset(&path, content_type) else {
         return error_json(StatusCode::NOT_FOUND, "not_found", "File not found.");
     };
-    let lower = path.to_string_lossy().to_lowercase();
-    let content_type = if lower.ends_with(".js") {
-        "text/javascript; charset=utf-8"
-    } else if lower.ends_with(".css") {
-        "text/css; charset=utf-8"
-    } else if lower.ends_with(".wasm") {
-        "application/wasm"
-    } else if lower.ends_with(".html") {
-        "text/html; charset=utf-8"
-    } else if lower.ends_with(".json") {
-        "application/json"
-    } else if lower.ends_with(".webmanifest") {
-        "application/manifest+json"
-    } else if lower.ends_with(".svg") {
-        "image/svg+xml"
-    } else if lower.ends_with(".png") {
-        "image/png"
-    } else if lower.ends_with(".ico") {
-        "image/x-icon"
-    } else if lower.ends_with(".woff2") {
-        "font/woff2"
-    } else if lower.ends_with(".woff") {
-        "font/woff"
-    } else if lower.ends_with(".apk") {
-        "application/vnd.android.package-archive"
-    } else {
-        "application/octet-stream"
-    };
-    let cache = if lower.contains("/assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    let hashed_assets = path.components().any(|c| c.as_os_str() == "assets");
+    let cache = if hashed_assets { "public, max-age=31536000, immutable" } else { "no-cache" };
     Response::builder()
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, content_type)
         .header(CACHE_CONTROL, cache)
-        .body(Body::from(bytes))
+        .body(Body::from(body))
         .unwrap_or_else(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "read_failed", "Could not send the file."))
 }
 
@@ -5000,6 +5041,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app/", get(make_handler()))
         .route("/app/{*path}", get(make_handler()))
         .fallback_service(root_files)
+        // Compress the built website and app assets too (gzip JS, CSS, WASM and HTML).
+        // API routes already carry their own compression layer; a second layer is a no-op.
+        .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .layer(axum::middleware::from_fn(https_and_security_headers))
 }
