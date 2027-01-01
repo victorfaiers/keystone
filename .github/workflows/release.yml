@@ -43,6 +43,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - name: Install web dependencies
+        run: npm ci --prefix web --no-audit --no-fund
       - name: Check content numbers match the data
         run: node scripts/sync-content-stats.mjs --check
       - name: Build engine, web app and server
