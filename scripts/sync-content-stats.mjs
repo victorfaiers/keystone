@@ -93,8 +93,8 @@ const files = [
     rules: [
       [
         'RAG totals',
-        /(\*\*RAG \(Red \/ Amber \/ Green\) tracking\*\* — )[\d,]+ subjects and [\d,]+ subtopics across [\d,]+\n  topics/,
-        `$1${stats.subjects} subjects and ${stats.ragRows} subtopics across ${stats.topics}\n  topics`,
+        /(\*\*RAG \(Red \/ Amber \/ Green\) tracking\*\* — )[\d,]+ subjects and [\d,]+ subtopics across [\d,]+(\r?\n)  topics/,
+        `$1${stats.subjects} subjects and ${stats.ragRows} subtopics across ${stats.topics}$2  topics`,
       ],
       ['option subject count', /plus \d+ more GCSE option subjects/, `plus ${stats.optionSubjects} more GCSE option subjects`],
       [
@@ -104,8 +104,8 @@ const files = [
       ],
       [
         'question total and subjects',
-        /(\*\*Exam practice\*\* — )[\d,]+ original exam-style questions with mark schemes across all\n  [\d,]+ subjects/,
-        `$1${stats.questions} original exam-style questions with mark schemes across all\n  ${stats.subjects} subjects`,
+        /(\*\*Exam practice\*\* — )[\d,]+ original exam-style questions with mark schemes across all(\r?\n)  [\d,]+ subjects/,
+        `$1${stats.questions} original exam-style questions with mark schemes across all$2  ${stats.subjects} subjects`,
       ],
       [
         'current total line',
