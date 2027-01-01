@@ -8,7 +8,7 @@ import { openAiCards, sendTutorMessage } from './actions';
 import { examWeekPaused } from './examWeek';
 import { resetAccountPanels } from './actions-account';
 import { handleKoAction, handleKoForm, handleKoInput } from './actions-ko';
-import { apiFetch, clearAccountCache, clearAuthToken, clearDeviceWorkspace, clearNativeStorage, command, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta, setGuestMode } from './core';
+import { apiFetch, clearAccountCache, clearAuthToken, clearDeviceWorkspace, clearNativeStorage, command, fetchServerInfo, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta, setGuestMode } from './core';
 import { activeDecks, activeNotes, subjectIds, subjectInfo } from './derive';
 import { cardsForSubject, cardsInGroup, encodePlacement, placeCards, placementTags, type CardGroupFilter } from './cardTopics';
 import { isCourseworkSubject, loadCoursework, newCourseworkItemId, saveCoursework, type CourseworkAo, type CourseworkComponent } from './coursework';
@@ -2863,6 +2863,8 @@ async function signOut(app: App): Promise<void> {
   clearAuthToken();
   clearAccountCache();
   setGuestMode(false);
+  // Drop the signed-in server details (AI status is only sent to a signed-in account).
+  app.serverInfo = await fetchServerInfo().catch(() => null);
   // Stop the Android background inbox check: there is no signed-in account any more.
   try {
     const { syncNativeBackground } = await import('./notifications');

@@ -120,6 +120,96 @@ async fn security_headers_https_redirect_and_strict_cors() {
 }
 
 #[tokio::test]
+async fn security_hardening_adds_csp_trims_health_limits_feedback_and_gates_bodies() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(state_in(&dir));
+
+    // Every reply carries a Content-Security-Policy that blocks inline and third-party scripts.
+    let root = call(&app, get("/", None)).await;
+    assert_eq!(root.status, StatusCode::OK);
+    let csp = root.headers.get("content-security-policy").expect("csp header").to_str().unwrap();
+    assert!(csp.contains("default-src 'self'"));
+    assert!(csp.contains("script-src 'self'"));
+    assert!(csp.contains("object-src 'none'"));
+    assert!(csp.contains("frame-ancestors 'self'"));
+    let health = call(&app, get("/api/health", None)).await;
+    assert_eq!(health.status, StatusCode::OK);
+    assert_eq!(health.body["version"], env!("CARGO_PKG_VERSION"));
+    for hidden in ["ai_configured", "ai_provider", "ai_base_url", "admin_update", "admin_account", "email_ready"] {
+        assert!(health.body.get(hidden).is_none(), "anonymous health must not include {hidden}: {:?}", health.body);
+    }
+
+    // Anonymous writes are refused before the JSON body is parsed, so field names do not leak.
+    let create_admin = Request::builder()
+        .method("POST")
+        .uri("/api/admin/accounts/create-admin")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let denied = call(&app, create_admin).await;
+    assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(denied.body["error"], "admin_unauthorized");
+    assert!(!denied.body.to_string().contains("missing field"));
+    let bad_chat = Request::builder()
+        .method("POST")
+        .uri("/api/ai/chat")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let chat = call(&app, bad_chat).await;
+    assert_eq!(chat.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(chat.body["error"], "sign_in_required");
+    let setup = call(&app, post("/api/video/setup", json!({}), None)).await;
+    assert_eq!(setup.status, StatusCode::UNAUTHORIZED);
+
+    // Anonymous feedback is rate limited per client address.
+    let mut statuses = Vec::new();
+    for i in 0..6 {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/feedback")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", "203.0.113.9")
+            .body(Body::from(json!({ "kind": "idea", "message": format!("Feedback number {i} from one address.") }).to_string()))
+            .unwrap();
+        statuses.push(call(&app, req).await.status);
+    }
+    assert!(statuses[..5].iter().all(|s| *s == StatusCode::OK), "{statuses:?}");
+    assert_eq!(statuses[5], StatusCode::TOO_MANY_REQUESTS);
+    // Rotating the forwarded address cannot bypass the server-wide anonymous cap.
+    let mut global_status = StatusCode::OK;
+    for i in 0..50 {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/feedback")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", format!("198.51.100.{i}"))
+            .body(Body::from(json!({ "kind": "idea", "message": format!("Feedback from rotating address {i}.") }).to_string()))
+            .unwrap();
+        global_status = call(&app, req).await.status;
+        if global_status == StatusCode::TOO_MANY_REQUESTS {
+            break;
+        }
+    }
+    assert_eq!(global_status, StatusCode::TOO_MANY_REQUESTS, "rotating client addresses cannot bypass the global anonymous feedback cap");
+
+    // Double slashes and traversal attempts never read files outside the web folder.
+    let raw = Request::builder().method("GET").uri("//etc/passwd").body(Body::empty()).unwrap();
+    let leaked = call(&app, raw).await;
+    assert_ne!(leaked.status, StatusCode::OK, "//etc/passwd must not be served");
+    assert!(!String::from_utf8_lossy(&leaked.bytes).contains("root:"));
+    let app_raw = Request::builder().method("GET").uri("/app//etc/passwd").body(Body::empty()).unwrap();
+    let app_leaked = call(&app, app_raw).await;
+    assert!(!String::from_utf8_lossy(&app_leaked.bytes).contains("root:"));
+
+    // Unknown paths get a small 404 page instead of the whole app shell.
+    let missing = call(&app, get("/no-such-page", None)).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert!(missing.bytes.len() < 800, "404 page should be small ({} bytes)", missing.bytes.len());
+    assert!(!String::from_utf8_lossy(&missing.bytes).contains("App shell"));
+}
+
+#[tokio::test]
 async fn repeated_failed_sign_ins_are_throttled_and_success_clears_them() {
     let dir = TempDir::new().unwrap();
     let app = build_router(state_in(&dir));

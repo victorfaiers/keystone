@@ -2342,6 +2342,8 @@ async function finishSignIn(app: App, data: import('./types').AccountPayload, mo
   setGuestMode(false);
   app.ui.authGate = false;
   const outcome = await app.applyAccountSession(data);
+  // Server details (AI status) are only sent to signed-in accounts, so refresh them now.
+  app.serverInfo = (await fetchServerInfo().catch(() => null)) ?? app.serverInfo;
   if (outcome === 'needs-sync') {
     await app.syncCloud(false);
     app.toast(mode === 'register' ? 'Account created — your work is saved to it.' : `Signed in as ${data.user.email}.`, 'success');

@@ -26,7 +26,6 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::Mutex;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
-use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
@@ -34,6 +33,11 @@ pub const MAX_SYNC_RECORDS: usize = 10_000;
 /// The one public Keystone server address. Clients and the CLI always use it over HTTPS.
 pub const KEYSTONE_SERVER_URL: &str = "https://keystone.ddnsfree.com";
 const PUBLIC_HOST: &str = "keystone.ddnsfree.com";
+/// Content-Security-Policy sent on every reply. Inline scripts were moved to /theme-init.js and
+/// /snapshot-restore.js so scripts only run from Keystone's own files. Inline styles stay allowed
+/// because the app sets style attributes for colours, widths and progress bars.
+/// 'wasm-unsafe-eval' lets the bundled Rust WebAssembly engine run; JavaScript eval stays blocked.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: data:; font-src 'self' data:; connect-src 'self' https: wss:; frame-src https://open.spotify.com; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AiConfig {
@@ -185,6 +189,8 @@ pub struct AppState {
     ai_usage: Arc<StdMutex<HashMap<String, (String, u32)>>>,
     /// Recent failed sign-in attempts per email and client address: (first, last, count).
     login_failures: Arc<StdMutex<HashMap<String, (Instant, Instant, u32)>>>,
+    /// Feedback submissions in the current window per account or client address: (window start, count).
+    feedback_limits: Arc<StdMutex<HashMap<String, (Instant, u32)>>>,
     /// Cached GitHub releases cleaned for the "What's new" panel and update emails.
     pub releases_cache: Arc<Mutex<Option<(Instant, Vec<Value>)>>>,
 }
@@ -218,6 +224,7 @@ impl AppState {
             started: Instant::now(),
             ai_usage: Arc::new(StdMutex::new(HashMap::new())),
             login_failures: Arc::new(StdMutex::new(HashMap::new())),
+            feedback_limits: Arc::new(StdMutex::new(HashMap::new())),
             releases_cache: Arc::new(Mutex::new(None)),
         }
     }
@@ -625,23 +632,25 @@ fn require_panel(state: &AppState, headers: &HeaderMap, perm: Option<&str>) -> R
     Ok(account)
 }
 
-/// Health, version and AI setup status.
-pub async fn health(State(state): State<AppState>) -> Json<Value> {
-    let ai = state.ai_config();
-    Json(json!({
+/// Public health check: status, name and version only. Server details (AI provider, model and
+/// setup flags) are added only for a signed-in account, so anonymous visitors learn nothing
+/// about the server's internal setup.
+pub async fn health(State(state): State<AppState>, headers: HeaderMap) -> Json<Value> {
+    let mut body = json!({
         "status": "ok",
         "name": "keystone",
         "version": keystone_core::VERSION,
-        "ai_configured": ai.configured(),
-        "ai_provider": ai.provider_label(),
-        "ai_base_url": ai.base_url,
-        "ai_model": ai.model,
-        "sync": "ready",
-        "admin_update": !state.admin_token.is_empty(),
-        "admin_account": !state.admin_email.is_empty(),
-        "email_ready": email::load_config(&state.db).ready(),
-        "time": chrono::Utc::now().to_rfc3339(),
-    }))
+    });
+    let signed_in = session_token(&headers)
+        .and_then(|token| state.db.account_for_session(&token).ok().flatten())
+        .is_some();
+    if signed_in {
+        let ai = state.ai_config();
+        body["ai_configured"] = json!(ai.configured());
+        body["ai_provider"] = json!(ai.provider_label());
+        body["ai_model"] = json!(ai.model);
+    }
+    Json(body)
 }
 
 fn valid_record(rec: &SyncRecord) -> bool {
@@ -1659,17 +1668,29 @@ const LOGIN_LOCK: Duration = Duration::from_secs(5 * 60);
 const LOGIN_MAX_FAILURES: u32 = 8;
 const LOGIN_MAX_KEYS: usize = 4096;
 
+/// The client address as seen by the reverse proxy. Uses the LAST `x-forwarded-for` entry
+/// (the address the proxy appended; earlier entries can be supplied by the client), then
+/// `x-real-ip` when no forwarded list is present.
+fn client_ip(headers: &HeaderMap) -> Option<String> {
+    if let Some(forwarded) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').rev().map(str::trim).find(|part| !part.is_empty()))
+    {
+        return Some(forwarded.to_string());
+    }
+    headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
 /// Keys that identify a sign-in attempt: the email, plus the client address when a proxy sends it.
 fn login_keys(req: &LoginRequest, headers: &HeaderMap) -> Vec<String> {
     let mut keys = vec![format!("email:{}", req.email.trim().to_ascii_lowercase())];
-    let ip = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .or_else(|| headers.get("x-real-ip").and_then(|v| v.to_str().ok()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()));
-    if let Some(ip) = ip {
+    if let Some(ip) = client_ip(headers) {
         keys.push(format!("ip:{ip}"));
     }
     keys
@@ -4060,11 +4081,74 @@ pub struct FeedbackRequest {
     page: String,
 }
 
-/// Send feedback to the server owner. Works with or without an account.
+const FEEDBACK_WINDOW: Duration = Duration::from_secs(10 * 60);
+const FEEDBACK_ANON_LIMIT: u32 = 5;
+const FEEDBACK_USER_LIMIT: u32 = 20;
+/// Server-wide cap for anonymous feedback per window. Stops someone who rotates a fake client
+/// address header from sending unlimited anonymous messages.
+const FEEDBACK_ANON_GLOBAL_LIMIT: u32 = 40;
+const FEEDBACK_MAX_KEYS: usize = 2048;
+
+fn feedback_key(headers: &HeaderMap, account: Option<&Account>) -> String {
+    match account {
+        Some(account) => format!("user:{}", account.id),
+        None => format!("ip:{}", client_ip(headers).unwrap_or_else(|| "unknown".into())),
+    }
+}
+
+fn feedback_retry_after(state: &AppState, key: &str, limit: u32) -> Option<u64> {
+    let map = state.feedback_limits.lock().ok()?;
+    let (start, count) = map.get(key)?;
+    if *count >= limit && start.elapsed() < FEEDBACK_WINDOW {
+        Some(FEEDBACK_WINDOW.saturating_sub(start.elapsed()).as_secs().max(1))
+    } else {
+        None
+    }
+}
+
+fn note_feedback(state: &AppState, key: &str) {
+    let Ok(mut map) = state.feedback_limits.lock() else { return };
+    if map.len() > FEEDBACK_MAX_KEYS {
+        map.retain(|_, (start, _)| start.elapsed() < FEEDBACK_WINDOW);
+    }
+    let entry = map.entry(key.to_string()).or_insert((Instant::now(), 0));
+    if entry.0.elapsed() >= FEEDBACK_WINDOW {
+        *entry = (Instant::now(), 0);
+    }
+    entry.1 = entry.1.saturating_add(1);
+}
+
+/// Send feedback to the server owner. Works with or without an account, with a small rate limit
+/// so anonymous visitors cannot use it as a spam channel.
 pub async fn feedback_submit(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<FeedbackRequest>) -> Response {
     let account = session_token(&headers).and_then(|t| state.db.account_for_session(&t).ok().flatten());
+    let limit = if account.is_some() { FEEDBACK_USER_LIMIT } else { FEEDBACK_ANON_LIMIT };
+    let key = feedback_key(&headers, account.as_ref());
+    let global_key = account.is_none().then(|| "anon:global".to_string());
+    if let Some(wait) = feedback_retry_after(&state, &key, limit) {
+        return error_json(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_feedback",
+            format!("You have sent a lot of feedback in a short time. Wait {wait} seconds, then try again."),
+        );
+    }
+    if let Some(global_key) = &global_key {
+        if feedback_retry_after(&state, global_key, FEEDBACK_ANON_GLOBAL_LIMIT).is_some() {
+            return error_json(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_feedback",
+                "Feedback is busy right now. Wait a few minutes, then try again, or sign in and send it from your account.",
+            );
+        }
+    }
     match state.db.add_feedback(account.as_ref(), &req.kind, &req.message, &req.page) {
-        Ok(()) => Json(json!({ "ok": true, "message": "Thank you. Your feedback was sent." })).into_response(),
+        Ok(()) => {
+            note_feedback(&state, &key);
+            if let Some(global_key) = &global_key {
+                note_feedback(&state, global_key);
+            }
+            Json(json!({ "ok": true, "message": "Thank you. Your feedback was sent." })).into_response()
+        }
         Err(e) => auth_error(e),
     }
 }
@@ -4755,12 +4839,85 @@ async fn landing(web_dir: PathBuf) -> Response {
     }
 }
 
+/// Writes that do not need a session: sign-in, password reset, anonymous sync, feedback.
+/// Every other API write is checked for a signed-in session BEFORE its JSON body is read, so
+/// anonymous callers get 401 and never learn the expected field names from parse errors.
+fn is_public_api_write(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/auth/register"
+            | "/api/auth/login"
+            | "/api/auth/logout"
+            | "/api/auth/forgot"
+            | "/api/auth/reset"
+            | "/api/auth/login/verify"
+            | "/api/auth/login/resend"
+            | "/api/sync"
+            | "/api/feedback"
+    )
+}
+
+fn admin_header_token_ok(state: &AppState, headers: &HeaderMap) -> bool {
+    let given = headers.get("x-keystone-admin").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    !state.admin_token.is_empty() && constant_time_eq(given.as_bytes(), state.admin_token.as_bytes())
+}
+
+async fn api_auth_gate(
+    State(state): State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let method = req.method().clone();
+    if method == Method::POST || method == Method::PUT || method == Method::PATCH || method == Method::DELETE {
+        let path = req.uri().path().to_string();
+        if path.starts_with("/api/") && !is_public_api_write(&path) {
+            let signed_in = session_token(req.headers())
+                .and_then(|token| state.db.account_for_session(&token).ok().flatten())
+                .is_some();
+            if matches!(path.as_str(), "/api/admin/update" | "/api/admin/auto-update") {
+                // Legacy admin routes accept the x-keystone-admin token or an admin session.
+                // The token is checked HERE so a wrong token cannot trigger a body parse error.
+                if !signed_in {
+                    if !admin_update_enabled(&state) {
+                        return error_json(
+                            StatusCode::FORBIDDEN,
+                            "admin_update_disabled",
+                            "Server updates from Settings are off. Add KEYSTONE_ADMIN_EMAIL or KEYSTONE_ADMIN_TOKEN to .env on the server and restart it.",
+                        );
+                    }
+                    if !admin_header_token_ok(&state, req.headers()) {
+                        return error_json(StatusCode::UNAUTHORIZED, "admin_unauthorized", "Sign in as the server admin or enter the admin token.");
+                    }
+                }
+            } else if !signed_in {
+                if path.starts_with("/api/admin/") {
+                    return error_json(
+                        StatusCode::UNAUTHORIZED,
+                        "admin_unauthorized",
+                        "Sign in as the server admin or enter the admin token.",
+                    );
+                }
+                if path == "/api/ai/chat" {
+                    return error_json(
+                        StatusCode::UNAUTHORIZED,
+                        "sign_in_required",
+                        "Sign in to your Keystone account to use the server AI, or add your own API key in Settings → AI.",
+                    );
+                }
+                return error_json(StatusCode::UNAUTHORIZED, "unauthorized", "Sign in to your account first.");
+            }
+        }
+    }
+    next.run(req).await
+}
+
 /// API-only router (health, accounts, sync, AI proxy) with CORS and compression.
 ///
 /// Used by the standalone server (which adds the website and web app) and by the
 /// Tauri desktop app, which runs these services in-process and loads the web
 /// client from bundled assets.
 pub fn api_router(state: AppState) -> Router {
+    let gate_state = state.clone();
     Router::new()
         .route("/api/health", get(health))
         .route("/api/auth/register", post(register))
@@ -4835,6 +4992,7 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/ai/plan", get(ai_plan))
         .route("/api/ai/chat", post(ai_chat))
         .with_state(state)
+        .layer(axum::middleware::from_fn_with_state(gate_state, api_auth_gate))
         .layer(CompressionLayer::new())
         .layer(cors_layer())
 }
@@ -4879,6 +5037,7 @@ async fn https_and_security_headers(
     headers.insert(HeaderName::from_static("referrer-policy"), HeaderValue::from_static("strict-origin-when-cross-origin"));
     headers.insert(HeaderName::from_static("permissions-policy"), HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=()"));
     headers.insert(HeaderName::from_static("cross-origin-opener-policy"), HeaderValue::from_static("same-origin"));
+    headers.insert(HeaderName::from_static("content-security-policy"), HeaderValue::from_static(CONTENT_SECURITY_POLICY));
     if host == PUBLIC_HOST || proto == "https" {
         headers.insert(HeaderName::from_static("strict-transport-security"), HeaderValue::from_static("max-age=31536000; includeSubDomains"));
     }
@@ -4945,6 +5104,8 @@ fn asset_content_type(path: &FsPath) -> &'static str {
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "ico" => "image/x-icon",
+        "txt" => "text/plain; charset=utf-8",
+        "xml" => "application/xml; charset=utf-8",
         "woff2" => "font/woff2",
         "woff" => "font/woff",
         "apk" => "application/vnd.android.package-archive",
@@ -4999,27 +5160,89 @@ async fn serve_asset(path: PathBuf) -> Response {
         .unwrap_or_else(|_| error_json(StatusCode::INTERNAL_SERVER_ERROR, "read_failed", "Could not send the file."))
 }
 
+/// Resolve a URL path to a real built file inside `web_dir`. Rejects absolute paths, `..`,
+/// backslashes and other odd characters, and pushes path parts one at a time so `join` can
+/// never replace `web_dir` with an absolute filesystem path (for example `//etc/passwd`).
+fn resolve_web_file(web_dir: &FsPath, url_path: &str) -> Option<PathBuf> {
+    let rel = url_path.strip_prefix('/').unwrap_or(url_path);
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || rel.contains("..")
+        || rel.contains('\\')
+        || rel.contains('\0')
+    {
+        return None;
+    }
+    if !rel.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '%')) {
+        return None;
+    }
+    let mut path = web_dir.to_path_buf();
+    for part in rel.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return None;
+        }
+        path.push(part);
+    }
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
 /// Serve the web app under `/app/`: real built files first, then the app shell for any route.
 async fn app_serve(web_dir: PathBuf, requested: Option<axum::extract::Path<String>>) -> Response {
     let rel = requested.map(|p| p.0).unwrap_or_default();
-    let safe = !rel.is_empty()
-        && !rel.contains("..")
-        && !rel.starts_with('/')
-        && rel.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '%'));
-    if safe {
-        let file = web_dir.join(&rel);
-        if file.is_file() {
+    if !rel.is_empty() {
+        if let Some(file) = resolve_web_file(&web_dir, &rel) {
             return serve_asset(file).await;
+        }
+        // A missing built file (for example a removed JS bundle) is a real 404, not the app shell.
+        let safe_rel = !rel.starts_with('/')
+            && !rel.contains("..")
+            && !rel.contains('\\')
+            && rel.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '%'));
+        if safe_rel && rel.rsplit('/').next().is_some_and(|name| name.contains('.')) {
+            return error_json(StatusCode::NOT_FOUND, "not_found", "File not found.");
         }
     }
     serve_file_html(web_dir.join("index.html")).await
+}
+
+/// Small 404 page for unknown paths, so random URLs do not return the whole app shell.
+fn not_found_page() -> Response {
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .header(CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(CACHE_CONTROL, "no-store")
+        .body(Body::from(
+            "<!doctype html><html lang=\"en-GB\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Page not found · Keystone</title></head><body><h1>Page not found</h1><p><a href=\"/\">Go to the Keystone home page</a></p></body></html>",
+        ))
+        .unwrap_or_else(|_| error_json(StatusCode::NOT_FOUND, "not_found", "Page not found."))
+}
+
+/// Serve a real built file from the web folder, or the small 404 page when it does not exist.
+async fn site_not_found(web_dir: PathBuf, req: axum::extract::Request) -> Response {
+    let method = req.method();
+    if method != Method::GET && method != Method::HEAD {
+        return Response::builder()
+            .status(StatusCode::METHOD_NOT_ALLOWED)
+            .header(CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(axum::http::header::ALLOW, "GET, HEAD")
+            .body(Body::from("Method not allowed.\n"))
+            .unwrap_or_else(|_| error_json(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "Method not allowed."));
+    }
+    let raw = req.uri().path();
+    if let Some(file) = resolve_web_file(&web_dir, raw) {
+        return serve_asset(file).await;
+    }
+    not_found_page()
 }
 
 /// Build the complete application router: welcome website at `/`, web app at `/app/`,
 /// downloads at `/downloads/`, and the API under `/api/`.
 pub fn build_router(state: AppState) -> Router {
     let web_dir = state.web_dir.clone();
-    let index = web_dir.join("index.html");
     let make_handler = || {
         let dir = web_dir.clone();
         move |path: Option<axum::extract::Path<String>>| {
@@ -5027,7 +5250,7 @@ pub fn build_router(state: AppState) -> Router {
             async move { app_serve(dir, path).await }
         }
     };
-    let root_files = ServeDir::new(&web_dir).not_found_service(ServeFile::new(index));
+    let fallback_dir = web_dir.clone();
     let landing_dir = web_dir.clone();
     api_router(state)
         .route(
@@ -5040,7 +5263,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/app", get(make_handler()))
         .route("/app/", get(make_handler()))
         .route("/app/{*path}", get(make_handler()))
-        .fallback_service(root_files)
+        .fallback(move |req: axum::extract::Request| {
+            let dir = fallback_dir.clone();
+            async move { site_not_found(dir, req).await }
+        })
         // Compress the built website and app assets too (gzip JS, CSS, WASM and HTML).
         // API routes already carry their own compression layer; a second layer is a no-op.
         .layer(CompressionLayer::new())
@@ -5058,6 +5284,33 @@ mod admin_update_helpers_tests {
         assert!(!constant_time_eq(b"secret", b"secreT"));
         assert!(!constant_time_eq(b"secret", b"secret2"));
         assert!(!constant_time_eq(b"", b"x"));
+    }
+
+    #[test]
+    fn web_file_resolver_blocks_traversal_and_absolute_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(web.join("assets")).unwrap();
+        std::fs::write(web.join("index.html"), "shell").unwrap();
+        std::fs::write(web.join("assets/app.js"), "js").unwrap();
+        std::fs::write(dir.path().join("secret.txt"), "secret").unwrap();
+        assert!(resolve_web_file(&web, "/index.html").is_some());
+        assert!(resolve_web_file(&web, "/assets/app.js").is_some());
+        assert!(resolve_web_file(&web, "theme-init.js").is_none(), "missing file");
+        for bad in [
+            "//etc/passwd",
+            "//secret.txt",
+            "/../secret.txt",
+            "/..",
+            "/assets/../index.html",
+            "/assets//app.js",
+            "/%2e%2e/secret.txt",
+            "\\secret.txt",
+            "",
+            "/index.html\0.txt",
+        ] {
+            assert!(resolve_web_file(&web, bad).is_none(), "path must be rejected: {bad:?}");
+        }
     }
 
     #[test]

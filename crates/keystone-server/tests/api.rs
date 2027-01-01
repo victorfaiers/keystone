@@ -67,13 +67,23 @@ fn get(path: &str) -> axum::http::Request<axum::body::Body> {
 async fn health_reports_version_and_ai_status() {
     let dir = TempDir::new().unwrap();
     let app = build_router(app_state(&dir, no_ai()));
+    // Anonymous callers only see the public status, name and version.
     let (status, body) = send(&app, get("/api/health")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["status"], "ok");
     assert_eq!(body["name"], "keystone");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    for hidden in ["ai_configured", "ai_provider", "ai_base_url", "ai_model", "admin_update", "admin_account", "email_ready"] {
+        assert!(body.get(hidden).is_none(), "anonymous health must not include {hidden}: {body}");
+    }
+    // Signed-in accounts also get the server AI status (never the internal base URL).
+    let token = auth_token(&app, "health-tester@example.com").await;
+    let (status, body) = send(&app, get_auth("/api/health", &token)).await;
+    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["ai_configured"], false);
-    assert_eq!(body["sync"], "ready");
+    assert_eq!(body["ai_provider"], "Omniroute");
+    assert_eq!(body["ai_model"], "auto");
+    assert!(body.get("ai_base_url").is_none());
 }
 
 #[tokio::test]
@@ -382,7 +392,7 @@ async fn ai_config_file_is_used_and_reloads_on_change() {
     let app = build_router(state);
     let token = auth_token(&app, "ai-tester@example.com").await;
 
-    let (status, body) = send(&app, get("/api/health")).await;
+    let (status, body) = send(&app, get_auth("/api/health", &token)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["ai_configured"], true);
     assert_eq!(body["ai_provider"], "custom");

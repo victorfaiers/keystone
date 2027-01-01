@@ -352,7 +352,7 @@ async fn owner_edits_ai_config_and_every_signed_in_user_gets_it() {
     assert_eq!(state.ai_config().api_key, "sk-secret-key");
 
     // Every signed-in user gets AI on health without knowing anything about the file.
-    let (_, health) = call(&app, request("GET", "/api/health", None, None)).await;
+    let (_, health) = call(&app, request("GET", "/api/health", Some(&user), None)).await;
     assert_eq!(health["ai_configured"], true);
     assert_eq!(health["ai_provider"], "OpenAI");
     let (_, me) = call(&app, request("GET", "/api/auth/me", Some(&user), None)).await;

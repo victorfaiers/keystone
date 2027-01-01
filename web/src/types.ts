@@ -713,16 +713,10 @@ export interface ServerInfo {
   status: string;
   name: string;
   version: string;
-  ai_configured: boolean;
+  /** Only sent to a signed-in account; anonymous replies contain just status, name and version. */
+  ai_configured?: boolean;
   ai_provider?: string;
-  ai_base_url: string;
-  ai_model: string;
-  sync: string;
-  /** Server setting, kept for diagnostics. Normal users do not see admin controls. */
-  admin_update?: boolean;
-  /** Server setting, kept for diagnostics. Normal users do not see admin controls. */
-  admin_account?: boolean;
-  time: string;
+  ai_model?: string;
 }
 
 /** Reply from GET /api/admin/update (admin server update card). */

@@ -1208,7 +1208,14 @@ function apiUrl(path: string): string {
 
 export async function fetchServerInfo(): Promise<ServerInfo | null> {
   try {
-    const response = await fetchWithTimeout(apiUrl('/api/health'), { cache: 'no-store' }, 5000);
+    // Send the session so signed-in users get the server AI status too. Anonymous visitors
+    // only receive the public status, name and version.
+    const url = apiUrl('/api/health');
+    const headers = new Headers();
+    const token = currentAuthToken();
+    if (token) headers.set('authorization', `Bearer ${token}`);
+    const credentials: RequestCredentials = token || isMobileShell() ? 'omit' : 'include';
+    const response = await fetchWithTimeout(url, { cache: 'no-store', headers, credentials }, 5000);
     if (!response.ok) return null;
     return (await response.json()) as ServerInfo;
   } catch {

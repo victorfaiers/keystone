@@ -84,7 +84,7 @@ async fn admin_update_is_off_without_a_token() {
     let app = build_router(state_in(&dir, "", dir.path()));
     let (status, body) = call(&app, request("GET", "/api/health", None)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["admin_update"], false);
+    assert!(body.get("admin_update").is_none(), "anonymous health does not reveal admin update state: {body}");
 
     let (status, body) = call(&app, request("GET", "/api/admin/update", None)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -101,7 +101,7 @@ async fn admin_update_requires_the_right_token() {
     let app = build_router(state_in(&dir, "secret-admin", dir.path()));
     let (status, body) = call(&app, request("GET", "/api/health", None)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["admin_update"], true);
+    assert!(body.get("admin_update").is_none(), "anonymous health does not reveal admin update state: {body}");
 
     let (status, body) = call(&app, request("GET", "/api/admin/update", None)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -253,8 +253,7 @@ async fn admin_account_can_update_without_a_token() {
     let app = build_router(state);
     let (status, body) = call(&app, request("GET", "/api/health", None)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["admin_update"], false);
-    assert_eq!(body["admin_account"], true);
+    assert!(body.get("admin_account").is_none(), "anonymous health does not reveal the admin account setting: {body}");
 
     // No token and no session: refused.
     let (status, body) = call(&app, request("GET", "/api/admin/update", None)).await;
@@ -296,7 +295,7 @@ async fn newly_registered_account_cannot_claim_the_admin_email() {
     let app = build_router(state);
     let (status, body) = call(&app, request("GET", "/api/health", None)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["admin_account"], true);
+    assert!(body.get("admin_account").is_none(), "anonymous health does not reveal the admin account setting: {body}");
 
     // Registering that email later does not make the new account an admin.
     let token = register_bearer(&app, "victor", "faiersvictor@gmail.com").await;
@@ -383,6 +382,15 @@ async fn auto_update_switch_requires_admin_auth() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "admin_unauthorized");
+    // A wrong admin token is refused before the body is parsed, so field names never leak.
+    let (status, body) = call(
+        &app,
+        json_admin_request("POST", "/api/admin/auto-update", Some("wrong"), serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "admin_unauthorized");
+    assert!(!body.to_string().contains("missing field"));
 
     // Server updates turned off: the switch cannot be turned on.
     let off = build_router(state_in(&dir, "", dir.path()));

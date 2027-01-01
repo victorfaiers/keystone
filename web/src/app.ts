@@ -125,7 +125,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.56';
+  version = '0.1.57';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -2310,6 +2310,9 @@ export class App {
   private endCachedSession(): void {
     clearAccountCache();
     this.ui.account = null;
+    if (this.serverInfo) {
+      this.serverInfo = { status: this.serverInfo.status, name: this.serverInfo.name, version: this.serverInfo.version };
+    }
     resetAccountPanels(this);
     if (isGuestMode()) return;
     if (!this.ui.authGate) {

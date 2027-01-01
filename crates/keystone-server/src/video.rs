@@ -298,9 +298,9 @@ fn platform_label() -> &'static str {
 pub async fn video_status(State(state): State<AppState>) -> Response {
     let ytdlp = find_ytdlp(&state);
     let ffmpeg = ffmpeg_ready(&state).await;
-    let (path, version) = match &ytdlp {
-        Some(p) => (p.to_string_lossy().to_string(), tool_version(p).await),
-        None => (String::new(), String::new()),
+    let version = match &ytdlp {
+        Some(p) => tool_version(p).await,
+        None => String::new(),
     };
     let available = ytdlp.is_some() && !version.is_empty();
     let message = if available {
@@ -320,10 +320,8 @@ pub async fn video_status(State(state): State<AppState>) -> Response {
     };
     Json(json!({
         "available": available,
-        "path": path,
         "version": version,
         "ffmpeg": ffmpeg.is_some(),
-        "ffmpeg_path": ffmpeg.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "can_setup": setup_supported(),
         "platform": platform_label(),
         "message": message,

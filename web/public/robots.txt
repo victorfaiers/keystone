@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /app/
+Disallow: /downloads/
+
+Sitemap: https://keystone.ddnsfree.com/sitemap.xml
