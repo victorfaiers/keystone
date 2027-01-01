@@ -1,0 +1,43 @@
+KEYSTONE PROPRIETARY LICENCE
+============================
+
+Copyright (c) 2026-2027 Victor Faiers. All rights reserved.
+
+This repository and everything in it — including the Keystone name and logo, the
+source code, the Rust engine (keystone-core, keystone-wasm and keystone-server),
+the web app, the Windows and Android apps, the website, the designs, icons and all
+built-in revision content (knowledge organisers, exam-style questions, mark
+schemes, model answers, flashcards, video lists and study materials) — is the
+property of Victor Faiers ("the Owner") and is protected by copyright and other
+intellectual property laws.
+
+Keystone is proprietary software. It is not open source.
+
+No licence or other right is granted to you except:
+  a) the limited right to use Keystone as a user under the End User Licence
+     Agreement (https://keystone.ddnsfree.com/eula.html and web/eula.html) and
+     the Terms and Conditions (web/terms.html); or
+  b) rights that cannot be excluded or limited by law.
+
+You must not, without the Owner's prior written permission:
+  - copy, reproduce, publish, distribute, share, sell, rent, lease, sublicense or
+    otherwise make the Keystone software, content or any part of it available to
+    anyone else;
+  - modify, adapt, translate, merge or create derivative works from Keystone;
+  - reverse engineer, decompile or disassemble the software, except to the extent
+    the law expressly allows this;
+  - remove or alter any copyright, trade mark or other ownership notice;
+  - use Keystone's content to train, test or improve any AI model, or to build a
+    competing product or service; or
+  - scrape, bulk-extract or resell Keystone's content or services.
+
+Third-party components included in Keystone (for example open-source libraries
+and fonts) remain under their own licences, which are listed in
+THIRD-PARTY-NOTICES.md. Nothing in this file limits your rights under those
+licences. Third-party services and tools that Keystone links to or uses at
+runtime (for example YouTube, Spotify, yt-dlp and ffmpeg) are not part of
+Keystone and are governed by their own terms and licences.
+
+All rights not expressly granted are reserved by the Owner.
+
+Licensing enquiries: faiersvictor@gmail.com

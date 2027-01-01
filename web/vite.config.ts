@@ -75,6 +75,7 @@ export default defineConfig({
         landing: resolve(rootDir, 'landing.html'),
         terms: resolve(rootDir, 'terms.html'),
         privacy: resolve(rootDir, 'privacy.html'),
+        eula: resolve(rootDir, 'eula.html'),
       },
     },
   },

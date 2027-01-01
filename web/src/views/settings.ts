@@ -539,10 +539,11 @@ function aboutPanel(app: App): string {
       </div>
     </div>`}
     <div class="settings-block">
-      <div class="settings-block-head"><h3>${icon('shield-check')} Legal</h3><span>Terms and privacy</span></div>
-      <p class="field-help">Read the rules for using Keystone and how your data is handled. These pages open in a new tab.</p>
+      <div class="settings-block-head"><h3>${icon('shield-check')} Legal</h3><span>Terms, licence and privacy</span></div>
+      <p class="field-help">Read the rules for using Keystone, the software licence and how your data is handled. These pages open in a new tab.</p>
       <div class="head-actions" style="width:auto;margin-top:10px">
         <a class="btn btn-secondary btn-sm" href="/terms.html" target="_blank" rel="noopener">${icon('file-text')} Terms and Conditions ${icon('external-link')}</a>
+        <a class="btn btn-secondary btn-sm" href="/eula.html" target="_blank" rel="noopener">${icon('book-open')} EULA ${icon('external-link')}</a>
         <a class="btn btn-secondary btn-sm" href="/privacy.html" target="_blank" rel="noopener">${icon('shield-check')} Privacy Policy ${icon('external-link')}</a>
       </div>
     </div>

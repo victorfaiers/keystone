@@ -2,7 +2,7 @@
 name = "keystone-core"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 description = "Offline-first study engine for Keystone: curriculum, FSRS scheduling, notes, vault sync and CRDT sync."
 
 [dependencies]

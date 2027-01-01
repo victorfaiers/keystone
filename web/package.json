@@ -1,7 +1,8 @@
 {
   "name": "keystone-web",
-  "version": "0.1.57",
+  "version": "0.1.58",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000 --strictPort",

@@ -235,7 +235,7 @@ function authHttpsNote(): string {
 }
 
 function authLegalNote(): string {
-  return `<p class="auth-legal">By continuing you agree to our <a href="/terms.html" target="_blank" rel="noopener">Terms</a> and <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>. Optional emails are off until you turn them on.</p>`;
+  return `<p class="auth-legal">By continuing you agree to our <a href="/terms.html" target="_blank" rel="noopener">Terms</a>, <a href="/eula.html" target="_blank" rel="noopener">EULA</a> and <a href="/privacy.html" target="_blank" rel="noopener">Privacy Policy</a>. Optional emails are off until you turn them on.</p>`;
 }
 
 /** Form for the log in / create account tabs. */

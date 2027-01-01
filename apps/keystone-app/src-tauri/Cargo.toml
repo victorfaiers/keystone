@@ -1,10 +1,10 @@
 [package]
 name = "keystone-app"
-version = "0.1.57"
+version = "0.1.58"
 edition = "2021"
 description = "Keystone desktop and mobile shell (Tauri 2)."
 authors = ["Keystone"]
-license = "MIT"
+license-file = "../../../LICENSE"
 
 [lib]
 name = "keystone_app_lib"

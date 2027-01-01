@@ -160,7 +160,7 @@ write(join(iconsDir, 'apple-touch-icon.png'), render(maskableSvg('midnight', 0.7
 
 // ----------------------------- static HTML pages -----------------------------
 // Replace every inline logo in the public pages so they always show the same art as the app.
-for (const name of ['landing.html', 'privacy.html', 'terms.html']) {
+for (const name of ['landing.html', 'privacy.html', 'terms.html', 'eula.html']) {
   const file = join(root, 'web', name);
   if (!existsSync(file)) continue;
   const html = readFileSync(file, 'utf8');

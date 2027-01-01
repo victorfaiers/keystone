@@ -713,6 +713,7 @@ server and the SQLite database together. Open `http://localhost:3000`.
 | --- | --- |
 | `/` | Public welcome page (`web/landing.html`): features, subjects, download cards, sign in / create account |
 | `/app/` | The full Keystone web app. After sign-in it opens here with everything in one place |
+| `/terms.html`, `/privacy.html`, `/eula.html` | Public Terms and Conditions, Privacy Policy and End User Licence Agreement |
 | `/downloads/<file>` | Files from `downloads/` (Android `.apk`, Windows `.exe`/`.msi`) |
 | `/api/downloads` | JSON list of the latest GitHub Release builds plus local files in `downloads/` |
 | `/api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me` | Account API (PBKDF2-SHA256 password hashes with 210,000 rounds, HttpOnly `ks_session` cookie kept up to a year, optional two-factor sign-in on new devices, password reset by email) |
@@ -773,3 +774,21 @@ builder in `optionKit.ts`; `optionSubjects.ts` collects them. Add a new option b
 adding an `OptionSubjectSpec` to one of those files, then run
 `npm run check:content` and rebuild. Exam board and specification strings appear on
 each subject's RAG sheet and in the Knowledge → Exam boards tab.
+
+## 13. Licence and ownership
+
+Keystone is proprietary software. It is **not** open source. Copyright © 2026-2027
+Victor Faiers. All rights reserved.
+
+- The full licence is in [LICENSE](LICENSE). It covers the source code, the Rust
+  engine and server, the web app, the Windows and Android apps, the website, the
+  designs, the icons and the built-in revision content.
+- The rules for using Keystone are in the [End User Licence Agreement](web/eula.html)
+  (served at `/eula.html`) and the [Terms and Conditions](web/terms.html). Paid plans
+  are covered in sections 5–8 of the EULA.
+- Third-party libraries, fonts and tools keep their own licences. See
+  [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). yt-dlp and ffmpeg are separate
+  tools and are not part of Keystone.
+- The repository is public so people can read the code and report problems. Being
+  able to view the code does not give anyone a right to copy, reuse or redistribute
+  it.

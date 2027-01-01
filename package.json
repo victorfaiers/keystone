@@ -1,7 +1,8 @@
 {
   "name": "keystone",
-  "version": "0.1.57",
+  "version": "0.1.58",
   "private": true,
+  "license": "UNLICENSED",
   "description": "Keystone: offline-first GCSE study workspace built in Rust.",
   "scripts": {
     "setup": "bash scripts/setup.sh",

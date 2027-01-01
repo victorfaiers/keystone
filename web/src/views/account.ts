@@ -45,6 +45,7 @@ export function renderSecurityInfoModal(_app: App): string {
         <div class="security-info-links">
           <a class="btn btn-secondary btn-sm" href="/privacy.html" target="_blank" rel="noopener">${icon('shield-check')} Privacy policy ${icon('external-link')}</a>
           <a class="btn btn-secondary btn-sm" href="/terms.html" target="_blank" rel="noopener">${icon('file-text')} Terms &amp; conditions ${icon('external-link')}</a>
+          <a class="btn btn-secondary btn-sm" href="/eula.html" target="_blank" rel="noopener">${icon('book-open')} EULA ${icon('external-link')}</a>
           <button type="button" class="btn btn-primary btn-sm" data-action="close-modal">${icon('check')} Got it</button>
         </div>
       </div>
