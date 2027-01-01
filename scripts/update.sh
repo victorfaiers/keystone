@@ -105,7 +105,10 @@ OLD_BIN=target/release/keystone-server
 [ -x "$OLD_BIN" ] || OLD_BIN=target/debug/keystone-server.exe
 if [ -f "$DATA_DIR/keystone.db" ] && [ -x "$OLD_BIN" ]; then
   echo "== Backing up all accounts before the update =="
-  "$OLD_BIN" backup --data-dir "$DATA_DIR" || echo "Warning: automatic backup failed. Continuing with the update." >&2
+  if ! "$OLD_BIN" backup --data-dir "$DATA_DIR"; then
+    echo "Error: automatic backup failed. The update was stopped so your data is safe." >&2
+    exit 1
+  fi
 fi
 
 stop_pid() {

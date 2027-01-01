@@ -17,6 +17,9 @@ npm --prefix web run typecheck
 echo "== Study content check =="
 node scripts/check-content.mjs
 
+echo "== AI marking calibration =="
+node scripts/check-marking.mjs
+
 echo "== Web production build =="
 npm --prefix web run build
 

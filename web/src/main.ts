@@ -21,11 +21,14 @@ import './styles/account.css';
 import './styles/motion.css';
 import './styles/personalisation.css';
 import { App } from './app';
+import { initAccessibility } from './accessibility';
 import { setMusicChangeListener } from './music';
 import { isMobileShell } from './core';
 import { initPwa } from './pwa';
 
 if (isMobileShell()) document.documentElement.classList.add('is-mobile-shell');
+// Apply saved colour-blind mode before the first paint.
+initAccessibility();
 // Recognise the device, catch the PWA install prompt early and ask to keep the offline copy.
 initPwa();
 

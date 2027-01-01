@@ -357,6 +357,26 @@ export async function handleCustomAction(app: App, action: string, target: HTMLE
         await waitForServer(app, { versionChanged: true });
         return true;
       }
+      case 'admin-auto-update-set': {
+        const enabled = ds.enabled === '1';
+        ui.busy = 'server';
+        ui.error = '';
+        ui.message = '';
+        ui.ok = null;
+        if (app.ui.modal === 'admin') app.render();
+        try {
+          const res = await adminRequest<{ ok: boolean; enabled: boolean; message?: string }>('/api/admin/auto-update', { enabled });
+          await loadServerStatus(app);
+          ui.busy = '';
+          ui.message = res.message || (res.enabled ? 'Update after release is on.' : 'Update after release is off.');
+          ui.ok = true;
+        } catch (error) {
+          ui.busy = '';
+          ui.error = msg(error);
+        }
+        if (app.ui.modal === 'admin') app.render();
+        return true;
+      }
       case 'admin-server-restart': {
         if (!window.confirm('Restart the Keystone server now? The site is offline for a few seconds.')) return true;
         ui.busy = 'server';

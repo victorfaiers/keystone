@@ -381,6 +381,11 @@ function serverHtml(app: App): string {
           ? `Update available: GitHub ${repo.branch || 'main'} has v${repo.latest_version || 'newer'} (${repo.latest_commit || 'new commit'}). You are running v${repo.version || app.version}.`
           : (repo.message ? (repo.message.startsWith('Could not') ? repo.message : `Server v${repo.version || app.version} is up to date. ${repo.message}`) : `Server v${repo.version || app.version} is up to date with GitHub ${repo.branch || 'main'} (${repo.commit || ''}).`);
   const log = repo?.log_tail || '';
+  const autoOn = Boolean(repo?.auto_update);
+  const autoMinutes = repo?.auto_update_check_seconds ? Math.max(1, Math.round(repo.auto_update_check_seconds / 60)) : 5;
+  const lastAutoMs = repo?.last_auto_update_at ? Date.parse(repo.last_auto_update_at) : NaN;
+  const lastAuto = Number.isFinite(lastAutoMs) ? ` Last checked ${fmtRelative(lastAutoMs)}.` : '';
+  const autoDisabled = busy || (!autoOn && (!repo?.configured || !repo?.can_update));
   return `<div class="admin-head">
       <div>
         <h3>${icon('server')} Server</h3>
@@ -397,6 +402,12 @@ function serverHtml(app: App): string {
       <button type="button" class="btn btn-primary btn-sm" data-action="admin-server-update" ${busy || !repo?.can_update || !repo?.update_available || repo?.dirty ? 'disabled' : ''}>${icon(busy ? 'loader-circle' : 'upload', busy ? 'spin' : '')} Update server</button>
       <button type="button" class="btn btn-secondary btn-sm" data-action="admin-server-restart" ${busy ? 'disabled' : ''}>${icon('rotate-ccw')} Restart server</button>
     </div>
+    <div class="admin-check ${autoOn ? 'is-ok' : 'is-off'}">
+      <span class="admin-check-icon">${icon('refresh-cw')}</span>
+      <div><strong>Update after release</strong><small>${autoOn ? `On. Keystone checks GitHub every ${autoMinutes} minutes and updates by itself when a new release is ready.${esc(lastAuto)}` : 'Off. After a new release is pushed to GitHub, an admin still needs to press Update server (or turn this on).'}</small></div>
+      <button type="button" class="btn ${autoOn ? 'btn-secondary' : 'btn-primary'} btn-sm" style="margin-left:auto;flex:0 0 auto" data-action="admin-auto-update-set" data-enabled="${autoOn ? '0' : '1'}" aria-pressed="${autoOn}" ${autoDisabled ? 'disabled' : ''}>${icon(autoOn ? 'check-check' : 'upload')} ${autoOn ? 'Turn off' : 'Turn on'}</button>
+    </div>
+    <p class="field-help">${icon('info')} <span><strong>Update after release</strong> is opt-in and off by default. When it is on and GitHub has a newer release, the server backs up the database first, pulls the new code, rebuilds the website, web app and server, then restarts by itself. It never updates while another update is running or when the server folder has local changes.</span></p>
     <p class="field-help">${icon('info')} <span><strong>Update server</strong> pulls the newest code from GitHub, backs up the database, rebuilds the website, web app and server, then starts the new version. It takes a minute or two. <strong>Restart server</strong> stops and starts the current build without pulling or rebuilding. This page reloads by itself when the server answers again.</span></p>
     ${log ? `<pre class="ai-config-sample server-admin-log">${esc(log)}</pre>` : ''}`;
 }

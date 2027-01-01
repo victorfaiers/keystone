@@ -26,6 +26,8 @@ const STORE_KINDS: Record<string, StoreKind> = {
   'keystone.papers.cover.v1': { name: 'cover', collection: true },
   'keystone.ui.prefs.v1': { name: 'prefs', collection: false },
   'keystone.ui.notices.v1': { name: 'notices', collection: false },
+  'keystone.targets.v1': { name: 'targets', collection: false },
+  'keystone.pastpapers.v1': { name: 'pastpapers', collection: true },
 };
 
 /** Newest-first fields for list documents. */
@@ -36,6 +38,7 @@ const SORT_FIELDS: Record<string, { field: string; dir: 1 | -1 }> = {
   mocks: { field: 'createdAt', dir: -1 },
   custom: { field: 'createdAt', dir: -1 },
   examplan: { field: 'date', dir: 1 },
+  pastpapers: { field: 'updatedAt', dir: -1 },
 };
 
 let cache: Map<string, SyncedDoc> | null = null;

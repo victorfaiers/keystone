@@ -2,8 +2,9 @@
 
 These steps set up the Keystone web server on a Debian computer in your house.
 The server runs from a GitHub clone, starts at boot, restarts if it stops, and
-updates itself from GitHub. All commands run in a terminal on your PC or in an
-SSH session on the Debian server.
+can update itself from GitHub after each release when **Admin → Server → Update
+after release** is switched on (off by default). All commands run in a terminal
+on your PC or in an SSH session on the Debian server.
 
 In this guide the Debian server is:
 

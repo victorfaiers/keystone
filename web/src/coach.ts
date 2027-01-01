@@ -10,6 +10,7 @@
 import type { App } from './app';
 import { aiChat, fetchAiPlan, isOnline, ownAiKeyActive } from './core';
 import { loadHistory, loadMistakes } from './examStore';
+import { examWeekPaused } from './examWeek';
 import type { MistakeItem } from './examStore';
 import { loadPomo } from './pomodoro';
 import { dateKeyFromLocal, defaultRevisionSubjects, buildWeekPlan, loadCalendar, loadRevisionStore, loadUserEvents, loadWeeklyPlan, mondayOf, normalizeRevisionConfig } from './revision';
@@ -297,7 +298,7 @@ export function coachMessages(facts: CoachFacts): ChatMsg[] {
 export interface QuickStep {
   title: string;
   detail: string;
-  route: 'rag' | 'papers' | 'timetable' | 'study' | 'tasks';
+  route: 'rag' | 'papers' | 'timetable' | 'timer' | 'study' | 'tasks';
   icon: string;
 }
 
@@ -328,8 +329,8 @@ export function coachQuickSteps(app: App, facts: CoachFacts): QuickStep[] {
   if (nextBlock) {
     steps.push({
       title: `${nextBlock.subject} at ${nextBlock.time}${nextBlock.date === dateKeyFromLocal(new Date()) ? ' today' : ` on ${nextBlock.date.slice(5)}`}`,
-      detail: nextBlock.label ? `Planned block: ${nextBlock.label}. Tap Study to open the focus timer.` : 'Your next revision block. Tap Study to open the focus timer.',
-      route: 'study',
+      detail: nextBlock.label ? `Planned block: ${nextBlock.label}. Tap Timer to open the focus timer.` : 'Your next revision block. Tap Timer to open the focus timer.',
+      route: 'timer',
       icon: 'timer',
     });
   }
@@ -383,7 +384,7 @@ export async function generateCoachPlan(app: App): Promise<void> {
 /** Actions on the coach page. Returns true when handled. */
 export function handleCoachAction(app: App, action: string): boolean {
   if (action === 'coach-generate') {
-    void generateCoachPlan(app);
+    if (!examWeekPaused(app)) void generateCoachPlan(app);
     return true;
   }
   if (action === 'coach-clear') {

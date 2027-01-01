@@ -1,0 +1,232 @@
+/* ==========================================================================
+   Colour-blind mode (html[data-cb="on"])
+   Red = R + diagonal stripes + circle, Amber = A + dots + rounded square,
+   Green = G + vertical lines + diamond. Normal mode is unchanged.
+   ========================================================================== */
+
+/* Settings preview card for the option. Always visible. */
+.cb-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.cb-preview-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px 5px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card-2);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+.cb-preview-mark {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  color: #fff;
+}
+.cb-preview-red .cb-preview-mark {
+  background-color: var(--red);
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.32) 0 2px, transparent 2px 5px);
+  border-radius: 50%;
+}
+.cb-preview-amber .cb-preview-mark {
+  background-color: #d98a08;
+  background-image: radial-gradient(rgba(0, 0, 0, 0.3) 1px, transparent 1.4px);
+  background-size: 5px 5px;
+  color: #2b1c04;
+  border-radius: 4px;
+}
+.cb-preview-green .cb-preview-mark {
+  background-color: var(--green);
+  background-image: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.32) 0 1px, transparent 1px 4px);
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+.cb-preview-untested .cb-preview-mark {
+  background: var(--card);
+  border: 1px dashed var(--faint);
+  border-radius: 50%;
+  color: var(--muted);
+}
+
+/* ----------------------------- RAG dots (row status) ----------------------------- */
+
+html[data-cb='on'] .rag-dot {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  color: #fff;
+  flex: none;
+}
+html[data-cb='on'] .rag-row-red .rag-dot {
+  background-color: var(--red);
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.28) 0 2px, transparent 2px 5px);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px var(--red-soft);
+}
+html[data-cb='on'] .rag-row-amber .rag-dot {
+  background-color: #d98a08;
+  background-image: radial-gradient(rgba(0, 0, 0, 0.3) 1px, transparent 1.4px);
+  background-size: 5px 5px;
+  color: #2b1c04;
+  border-radius: 4px;
+  box-shadow: 0 0 0 3px var(--amber-soft);
+}
+html[data-cb='on'] .rag-row-green .rag-dot {
+  background-color: var(--green);
+  background-image: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.3) 0 1px, transparent 1px 4px);
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  border-radius: 0;
+}
+html[data-cb='on'] .rag-row-untested .rag-dot {
+  background: transparent;
+  border: 1px dashed var(--faint);
+  border-radius: 50%;
+  box-shadow: none;
+  color: var(--muted);
+}
+/* clip-path clips a box-shadow, so the green diamond has no outer ring. */
+html[data-cb='on'] .rag-row-green .rag-dot { box-shadow: none; }
+
+/* ----------------------------- RAG stack bars ----------------------------- */
+
+html[data-cb='on'] .rag-stack {
+  height: 15px;
+  width: 124px;
+  background: var(--card-2);
+}
+html[data-cb='on'] .rag-stack .rag-seg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 12px;
+  overflow: hidden;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0;
+}
+html[data-cb='on'] .rag-stack .rag-seg-red {
+  background-color: var(--red);
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.32) 0 2px, transparent 2px 5px);
+  color: #fff;
+}
+html[data-cb='on'] .rag-stack .rag-seg-red::after { content: 'R'; }
+html[data-cb='on'] .rag-stack .rag-seg-amber {
+  background-color: #d98a08;
+  background-image: radial-gradient(rgba(0, 0, 0, 0.32) 1px, transparent 1.4px);
+  background-size: 5px 5px;
+  color: #2b1c04;
+}
+html[data-cb='on'] .rag-stack .rag-seg-amber::after { content: 'A'; }
+html[data-cb='on'] .rag-stack .rag-seg-green {
+  background-color: var(--green);
+  background-image: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.34) 0 1px, transparent 1px 4px);
+  color: #fff;
+}
+html[data-cb='on'] .rag-stack .rag-seg-green::after { content: 'G'; }
+html[data-cb='on'] .rag-stack .rag-seg-untested {
+  background-color: transparent;
+  background-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ink) 22%, transparent) 0 1px, transparent 1px 4px);
+  color: var(--muted);
+}
+html[data-cb='on'] .rag-stack .rag-seg-untested::after { content: '–'; font-size: 8px; }
+html[data-theme='dark'][data-cb='on'] .rag-stack .rag-seg-untested,
+html[data-theme='contrast'][data-cb='on'] .rag-stack .rag-seg-untested {
+  background-color: transparent;
+  background-image: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.28) 0 1px, transparent 1px 4px);
+}
+
+/* Plan page preview bar (markup lives in views/menus.ts, styled from here). */
+html[data-cb='on'] .menu-rag-bar { height: 26px; }
+html[data-cb='on'] .menu-rag-bar .rag-seg {
+  min-width: 14px;
+  overflow: hidden;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+}
+html[data-cb='on'] .menu-rag-bar .rag-seg-red {
+  background-color: var(--red);
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.32) 0 2px, transparent 2px 6px);
+  color: #fff;
+}
+html[data-cb='on'] .menu-rag-bar .rag-seg-red::after { content: 'R'; }
+html[data-cb='on'] .menu-rag-bar .rag-seg-amber {
+  background-color: #c98a22;
+  background-image: radial-gradient(rgba(0, 0, 0, 0.3) 1px, transparent 1.4px);
+  background-size: 6px 6px;
+  color: #2b1c04;
+}
+html[data-cb='on'] .menu-rag-bar .rag-seg-amber::after { content: 'A'; }
+html[data-cb='on'] .menu-rag-bar .rag-seg-green {
+  background-color: var(--green);
+  background-image: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.34) 0 1px, transparent 1px 5px);
+  color: #fff;
+}
+html[data-cb='on'] .menu-rag-bar .rag-seg-green::after { content: 'G'; }
+html[data-cb='on'] .menu-rag-bar .rag-seg-untested::after { content: '–'; font-size: 9px; color: var(--muted); }
+
+/* ----------------------------- counts and labels ----------------------------- */
+
+html[data-cb='on'] .rag-mini-counts b { display: inline-flex; align-items: baseline; gap: 2px; }
+html[data-cb='on'] .rag-mini-counts b::before { font-size: 9px; font-weight: 800; opacity: 0.85; }
+html[data-cb='on'] .rag-mini-counts .c-red::before { content: 'R'; }
+html[data-cb='on'] .rag-mini-counts .c-amber::before { content: 'A'; }
+html[data-cb='on'] .rag-mini-counts .c-green::before { content: 'G'; }
+
+html[data-cb='on'] .rag-stat-red span::before { content: '● '; }
+html[data-cb='on'] .rag-stat-amber span::before { content: '■ '; }
+html[data-cb='on'] .rag-stat-green span::before { content: '◆ '; }
+
+html[data-cb='on'] .rag-subject-red.has-red {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 0 5px;
+}
+html[data-cb='on'] .rag-subject-red.has-red::before { content: 'R'; font-size: 9px; font-weight: 800; line-height: 1; }
+
+/* Filter chips on the RAG tracker say Red / Amber / Green in words already; add shapes too. */
+html[data-cb='on'] .rag-filters .chip[data-filter='red']::before { content: '● '; }
+html[data-cb='on'] .rag-filters .chip[data-filter='amber']::before { content: '■ '; }
+html[data-cb='on'] .rag-filters .chip[data-filter='green']::before { content: '◆ '; }
+html[data-cb='on'] .rag-filters .chip[data-filter='untested']::before { content: '○ '; }
+
+/* Active RAG rating buttons: keep the letter readable and add a ring so selection is not colour-only. */
+html[data-cb='on'] .rag-btn-red.is-active,
+html[data-cb='on'] .rag-btn-amber.is-active,
+html[data-cb='on'] .rag-btn-green.is-active {
+  box-shadow: 0 0 0 2px var(--card), 0 0 0 4px currentColor;
+}
+html[data-cb='on'] .rag-btn-red.is-active { color: #fff; }
+html[data-cb='on'] .rag-btn-amber.is-active { color: #2b1c04; background: #e39a0b; border-color: #b97506; }
+html[data-cb='on'] .rag-btn-green.is-active { color: #fff; }
+
+/* Progress readiness pills: each has a word, and the shape marks the band. */
+html[data-cb='on'] .ready-pill-strong::before { content: '● '; }
+html[data-cb='on'] .ready-pill-track::before { content: '◐ '; }
+html[data-cb='on'] .ready-pill-building::before { content: '◑ '; }
+html[data-cb='on'] .ready-pill-starting::before { content: '○ '; }
+
+/* Subject cards on Home and Subjects: the red count gets an R marker. */
+html[data-cb='on'] .sdc-stats b.c-red::before { content: 'R'; font-size: 9px; margin-right: 1px; }
+
+@media (prefers-reduced-motion: reduce) {
+  /* No motion-specific rules here; bars and dots are static. */
+}

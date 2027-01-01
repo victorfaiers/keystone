@@ -1,7 +1,10 @@
 import type { App } from '../app';
+import { isColourBlindMode } from '../accessibility';
 import { subjectIds, subjectInfo } from '../derive';
 import { PAPER_QUESTIONS } from '../data/papers';
-import { questionAllowedForProfile } from '../paperBank';
+import { findQuestion, questionAllowedForProfile } from '../paperBank';
+import '../styles/study-tools.css';
+import { TARGET_GRADES, loadTargets, targetBenchmark } from '../targetGrades';
 import { isCourseworkSubject } from '../coursework';
 import { PAPER_SUBJECTS } from '../data/paperSubjects';
 import { KNOWLEDGE } from '../data/ko';
@@ -525,6 +528,341 @@ function examCard(app: App, exam: ExamEntry, today: Date): string {
   </article>`;
 }
 
+// ----------------------------- target grade tracker -----------------------------
+
+const TARGET_BENCHMARK_NOTE = 'Benchmarks are a simple study guide — the share of RAG rows that are green, and your average practice and mock percentage. They are not exam-board grade boundaries and Keystone never predicts a grade.';
+
+function stripTags(html: string): string {
+  return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function truncateText(text: string, max: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function targetEvClass(pct: number | null, bench: number | null): string {
+  if (pct === null || bench === null) return 'is-empty';
+  return pct >= bench ? 'is-met' : 'is-below';
+}
+
+function targetCard(app: App, subjectId: string, target: number | null): string {
+  const r = readinessFor(app, subjectId);
+  const label = subjectLabel(app, subjectId);
+  const bench = target !== null ? targetBenchmark(target) : null;
+  const ragPct = r.ragRated > 0 ? Math.round((r.ragGreen / r.ragRated) * 100) : null;
+  const pracPct = r.practiceCount > 0 && r.practiceScore !== null ? Math.round(r.practiceScore * 100) : null;
+  const mockPct = r.mockCount > 0 && r.mockScore !== null ? Math.round(r.mockScore * 100) : null;
+  const ragW = (n: number) => (r.ragRated > 0 ? Math.round((n / r.ragRated) * 100) : 0);
+  const ragAmber = Math.max(0, r.ragRated - r.ragGreen - r.ragRed);
+  const cb = isColourBlindMode();
+  const ragBar = r.ragRated > 0
+    ? `<span class="target-ragbar" aria-hidden="true"><span class="tr-g" style="width:${ragW(r.ragGreen)}%"></span><span class="tr-a" style="width:${ragW(ragAmber)}%"></span><span class="tr-r" style="width:${ragW(r.ragRed)}%"></span></span>${cb ? `<span class="target-ragkey" aria-hidden="true"><b class="tr-r">R ${r.ragRed}</b><b class="tr-a">A ${ragAmber}</b><b class="tr-g">G ${r.ragGreen}</b></span>` : ''}`
+    : '';
+  const tile = (name: string, pct: number | null, value: string, detail: string, bar = '') => `<div class="target-ev ${target !== null ? targetEvClass(pct, bench) : ''}">
+      <span class="target-ev-label">${esc(name)}</span>
+      <strong>${esc(value)}</strong>
+      <small>${esc(detail)}</small>${bar}
+    </div>`;
+
+  const evidence: string[] = [];
+  const gaps: string[] = [];
+  let anyEvidence = false;
+  if (target !== null && bench !== null) {
+    if (r.ragRated > 0 && ragPct !== null) {
+      anyEvidence = true;
+      evidence.push(`RAG: ${r.ragGreen} of ${r.ragRated} rated rows green (${ragPct}%)${r.ragRed ? `, ${r.ragRed} red` : ''}.`);
+      if (ragPct < bench) gaps.push(`RAG: ${r.ragGreen} of ${r.ragRated} rated rows are green (${ragPct}%). Turn amber and red rows green — the Grade ${target} benchmark is ${bench}% green.`);
+    }
+    if (r.practiceCount > 0 && pracPct !== null) {
+      anyEvidence = true;
+      evidence.push(`Practice: ${pracPct}% average across ${plural(r.practiceCount, 'set')}.`);
+      if (pracPct < bench) gaps.push(`Practice is ${bench - pracPct} points below the Grade ${target} benchmark (${bench}%). ${pracPct}% across ${plural(r.practiceCount, 'set')} so far.`);
+    }
+    if (r.mockCount > 0 && mockPct !== null) {
+      anyEvidence = true;
+      evidence.push(`Mocks: ${mockPct}% average across ${plural(r.mockCount, 'mock')}.`);
+      if (mockPct < bench) gaps.push(`Mocks are ${bench - mockPct} points below the Grade ${target} benchmark (${bench}%). ${mockPct}% across ${plural(r.mockCount, 'mock')} so far.`);
+    }
+  }
+
+  let gapHtml: string;
+  if (target === null || bench === null) {
+    gapHtml = `<div class="target-gap is-empty">${icon('target')}<div class="target-gap-copy"><p>Set a target grade above. Keystone will lay out your RAG marks, practice scores and mocks against a simple study benchmark. It never guesses a grade.</p></div></div>`;
+  } else if (!anyEvidence) {
+    gapHtml = `<div class="target-gap is-empty">${icon('info')}<div class="target-gap-copy"><p><strong>No evidence yet for Grade ${target}.</strong> Rate a few topics on the RAG tracker or finish a practice set in ${esc(label)} and the gap will appear here.</p></div></div>`;
+  } else if (gaps.length === 0) {
+    const next = r.mistakesOpen > 0 ? `Keep it fresh: clear your ${plural(r.mistakesOpen, 'open mistake')} and do a timed practice set.` : 'Keep it fresh with a timed practice set and regular Smart Mix reviews.';
+    gapHtml = `<div class="target-gap is-good">${icon('circle-check')}<div class="target-gap-copy"><p><strong>Evidence is at or above the Grade ${target} benchmark.</strong> ${esc(evidence.join(' '))} ${esc(next)}</p></div></div>`;
+  } else {
+    const next = r.practiceCount === 0
+      ? 'Do a practice set in this subject to add a score.'
+      : r.mistakesOpen > 0
+        ? `Clear your ${plural(r.mistakesOpen, 'open mistake')} for this subject, then try another practice set.`
+        : ragPct !== null && bench !== null && ragPct < bench
+          ? 'Start with your red RAG rows, then turn amber rows green.'
+          : 'Do one more practice set and retry the questions you missed.';
+    gapHtml = `<div class="target-gap is-below">${icon('target')}<div class="target-gap-copy"><p><strong>Gap to close for Grade ${target}.</strong></p><ul class="target-steps">${gaps.map((g) => `<li>${esc(g)}</li>`).join('')}</ul><p><strong>Next step:</strong> ${esc(next)}</p></div></div>`;
+  }
+
+  const selectId = `target-select-${subjectId}`;
+  return `<article class="target-card ${target !== null ? 'has-target' : ''}">
+    <header class="target-head">
+      <div class="target-title-wrap">
+        <h3>${esc(label)}</h3>
+        <span class="target-badge">${icon('target')} ${target !== null ? `Target · Grade ${target}` : 'No target yet'}</span>
+      </div>
+      <form class="target-form" data-form="target-set">
+        <input type="hidden" name="subjectId" value="${esc(subjectId)}" />
+        <label class="sr-only" for="${esc(selectId)}">Target grade for ${esc(label)}</label>
+        <select id="${esc(selectId)}" class="select" name="grade">
+          <option value="" ${target === null ? 'selected' : ''}>No target</option>
+          ${TARGET_GRADES.map((g) => `<option value="${g}" ${target === g ? 'selected' : ''}>Grade ${g}</option>`).join('')}
+        </select>
+        <button type="submit" class="btn btn-secondary btn-sm">${icon('check')} ${target !== null ? 'Update' : 'Set target'}</button>
+      </form>
+    </header>
+    <div class="target-evidence">
+      ${ragPct === null
+        ? tile('RAG tracker', null, 'No ratings yet', 'Mark topics on the RAG tracker')
+        : tile('RAG tracker', ragPct, `${r.ragGreen}/${r.ragRated} green`, `${ragPct}% of rated rows${r.ragRed ? ` · ${r.ragRed} red` : ''}`, ragBar)}
+      ${pracPct === null
+        ? tile('Practice', null, 'No sets yet', 'Finish a practice set')
+        : tile('Practice', pracPct, `${pracPct}%`, `${plural(r.practiceCount, 'set')} · ${r.practiceGained}/${r.practiceMax} marks`)}
+      ${mockPct === null
+        ? tile('Mocks', null, 'No mocks yet', 'Add a mock score in Mock analysis')
+        : tile('Mocks', mockPct, `${mockPct}%`, `${plural(r.mockCount, 'mock')} recorded`)}
+    </div>
+    ${gapHtml}
+    <div class="target-foot">
+      <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="rag">${icon('chart-column')} RAG tracker</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-action="go" data-route="papers">${icon('clipboard-check')} Practise</button>
+      ${r.mistakesOpen > 0 ? `<button type="button" class="btn btn-ghost btn-sm" data-action="progress-tab" data-tab="mistakes">${icon('rotate-ccw')} ${plural(r.mistakesOpen, 'mistake')} to fix</button>` : ''}
+    </div>
+    ${target !== null && bench !== null ? `<p class="target-note">${icon('info')} Grade ${target} study benchmark: about ${bench}% on practice and mocks, and ${bench}% of rated topics green. Not a predicted grade.</p>` : ''}
+  </article>`;
+}
+
+function targetsTab(app: App): string {
+  const allSubjects = profilePaperSubjects(app);
+  const subjects = app.ui.progress.subjectId === 'all' ? allSubjects : allSubjects.filter((id) => id === app.ui.progress.subjectId);
+  const targets = loadTargets();
+  const setCount = allSubjects.filter((id) => targets[id]).length;
+  return `<div class="st-targets">
+    <section class="st-intro">
+      <span class="st-intro-icon">${icon('target')}</span>
+      <div class="st-intro-copy">
+        <h2>Target grade tracker</h2>
+        <p>Set the grade you are aiming for in each subject, for example “Grade 6 in Maths”. Keystone shows your RAG marks, practice scores and mocks beside it and names the gap to close. ${esc(TARGET_BENCHMARK_NOTE)}</p>
+      </div>
+      <span class="st-intro-pill">${setCount} of ${plural(allSubjects.length, 'subject')} with a target</span>
+    </section>
+    ${subjects.length === 0
+      ? `<div class="st-empty"><h3>No subjects to show</h3><p>Pick a subject filter above or add subjects in Settings → Profile.</p></div>`
+      : `<div class="targets-grid">${subjects.map((id) => targetCard(app, id, targets[id]?.grade ?? null)).join('')}</div>`}
+  </div>`;
+}
+
+// ----------------------------- question timing report -----------------------------
+
+/** Suggested exam pace: 1.2 minutes (72 seconds) per mark, with at least 45 seconds. */
+const SECONDS_PER_MARK = 72;
+
+function expectedSeconds(marks: number): number {
+  return Math.max(45, Math.round(Math.max(1, marks) * SECONDS_PER_MARK));
+}
+
+function isSlowQuestion(seconds: number, marks: number): boolean {
+  const expected = expectedSeconds(marks);
+  return seconds >= Math.max(120, expected * 1.5);
+}
+
+function shortSeconds(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  return rest > 0 ? `${m}m ${rest}s` : `${m} min`;
+}
+
+function spokenSeconds(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s} second${s === 1 ? '' : 's'}`;
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  if (rest === 0) return `${m} minute${m === 1 ? '' : 's'}`;
+  return `${m} min ${rest} s`;
+}
+
+interface TimedQuestionRow {
+  qid: string;
+  marks: number;
+  gained: number;
+  seconds: number;
+  at: number;
+  subjectId: string;
+  topic: string;
+  text: string;
+}
+
+function timingTab(app: App): string {
+  const filter = app.ui.progress.subjectId;
+  const history = loadHistory().filter((h) => filter === 'all' || h.subjectId === filter);
+  const rows: TimedQuestionRow[] = [];
+  for (const h of history) {
+    for (const q of h.questions || []) {
+      if (typeof q.seconds !== 'number' || q.seconds <= 0) continue;
+      const bank = findQuestion(q.qid);
+      rows.push({
+        qid: q.qid,
+        marks: Math.max(1, q.total),
+        gained: q.gained,
+        seconds: Math.round(q.seconds),
+        at: h.at,
+        subjectId: h.subjectId,
+        topic: bank?.topic || '',
+        text: stripTags(bank?.question || q.qid),
+      });
+    }
+  }
+  rows.sort((a, b) => b.at - a.at);
+  const totalQuestions = rows.length;
+  const totalSeconds = rows.reduce((n, r) => n + r.seconds, 0);
+  const totalMarks = rows.reduce((n, r) => n + r.marks, 0);
+  const avgPerMark = totalMarks > 0 ? totalSeconds / totalMarks : null;
+  const slowRows = rows
+    .filter((r) => isSlowQuestion(r.seconds, r.marks))
+    .sort((a, b) => b.seconds / expectedSeconds(b.marks) - a.seconds / expectedSeconds(a.marks));
+  const dateLabel = (at: number) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  const timedAttempts = history
+    .map((h) => {
+      const timed = (h.questions || []).filter((q) => typeof q.seconds === 'number' && q.seconds > 0);
+      if (timed.length === 0) return null;
+      const secs = timed.reduce((n, q) => n + (q.seconds || 0), 0);
+      const marks = timed.reduce((n, q) => n + Math.max(1, q.total), 0);
+      const slow = timed.filter((q) => isSlowQuestion(q.seconds || 0, q.total)).length;
+      return { h, timedCount: timed.length, secs, marks, slow };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .slice(0, 5);
+  const oldAttempts = history
+    .filter((h) => (h.seconds || 0) > 0 && !(h.questions || []).some((q) => typeof q.seconds === 'number' && q.seconds > 0))
+    .slice(0, 5);
+
+  const intro = `<section class="st-intro">
+    <span class="st-intro-icon">${icon('timer')}</span>
+    <div class="st-intro-copy">
+      <h2>Question timing report</h2>
+      <p>See how long you spent on each practice question and get a warning when one took far too long. Running out of time is one of the most common ways to lose easy marks. Keystone times each question automatically while you practise, from the moment it opens until you move on or finish the set.</p>
+    </div>
+    <span class="st-intro-pill">${totalQuestions > 0 ? `${plural(totalQuestions, 'timed question')}` : 'No timing yet'}</span>
+  </section>`;
+
+  if (totalQuestions === 0) {
+    return `<div class="st-timing">
+      ${intro}
+      <div class="st-empty">
+        <span class="st-empty-icon">${icon('clock')}</span>
+        <h3>No per-question timing yet</h3>
+        <p>Open a practice set in Exam practice. Keystone starts a clock on each question; show the mark scheme or press Next when you finish a question and the time is saved with your result. Finish the set, then come back here for your pace report and slow-question warnings.</p>
+        ${rows.length === 0 && oldAttempts.length > 0 ? `<p>Your earlier sets saved only the total time. Finish one new set to see the question-by-question breakdown.</p>` : ''}
+        <div class="st-empty-actions">
+          <button type="button" class="btn btn-primary" data-action="go" data-route="papers">${icon('clipboard-check')} Start a practice set</button>
+          <button type="button" class="btn btn-secondary" data-action="progress-tab" data-tab="mistakes">${icon('rotate-ccw')} Mistake bank</button>
+        </div>
+      </div>
+      ${oldAttempts.length > 0 ? `<section class="timing-panel">
+        <div class="timing-panel-head"><h3>Earlier practice sets</h3><span class="timing-panel-sub">Total time only</span></div>
+        <ul class="timing-attempt-list">
+          ${oldAttempts.map((h) => `<li class="timing-attempt"><div class="timing-attempt-copy"><strong>${esc(h.title)}</strong><small>${esc(dateLabel(h.at))} · ${esc(subjectLabel(app, h.subjectId))} · ${h.gained}/${h.total} marks</small></div><div class="timing-attempt-meta"><span class="timing-time">${icon('clock')}${fmtDuration(h.seconds || 0)}</span></div></li>`).join('')}
+        </ul>
+      </section>` : ''}
+    </div>`;
+  }
+
+  const avgPace = avgPerMark === null ? 0 : avgPerMark;
+  const paceTone = slowRows.length > 0 || avgPace > 120 ? 'is-warn' : avgPace <= 90 ? 'is-good' : '';
+  const paceText = avgPace > 120
+    ? `You average ${spokenSeconds(avgPace)} per mark. That is slow for an exam. Try a mini-timer: once you have spent about 1.5 minutes for each mark, move on and come back if you have time.`
+    : avgPace > 90
+      ? `You average ${spokenSeconds(avgPace)} per mark. That is a fair pace, but aim for about 1 to 1.5 minutes per mark so a long paper does not run away from you.`
+      : `You average ${spokenSeconds(avgPace)} per mark. That is a healthy exam pace — aim to keep about 1 to 1.5 minutes per mark and check the marks before you start writing.`;
+
+  return `<div class="st-timing">
+    ${intro}
+    <div class="timing-stats">
+      <div class="timing-stat"><strong>${totalQuestions}</strong><small>questions timed</small></div>
+      <div class="timing-stat"><strong>${shortSeconds(avgPace)}</strong><small>average time per mark</small></div>
+      <div class="timing-stat ${slowRows.length > 0 ? 'is-warn' : ''}"><strong>${slowRows.length}</strong><small>slow question${slowRows.length === 1 ? '' : 's'} flagged</small></div>
+      <div class="timing-stat"><strong>${shortSeconds(totalSeconds)}</strong><small>total practice time</small></div>
+    </div>
+
+    <section class="timing-panel" aria-labelledby="timing-pace-title">
+      <div class="timing-panel-head"><h3 id="timing-pace-title">Pace check</h3><span class="timing-panel-sub">Suggested pace: about 1.2 minutes per mark (a 3-mark question ≈ 3 min 36 s)</span></div>
+      <div class="timing-pace ${paceTone}">${icon(paceTone === 'is-good' ? 'circle-check' : paceTone === 'is-warn' ? 'circle-alert' : 'gauge')}<span>${esc(paceText)}</span></div>
+      <p class="timing-panel-sub">Keystone flags a question when it takes at least 1.5 times the suggested time, with a 2-minute minimum, so a quick 1-mark question is not flagged too easily.</p>
+    </section>
+
+    <section class="timing-panel" aria-labelledby="timing-slow-title">
+      <div class="timing-panel-head">
+        <h3 id="timing-slow-title">${slowRows.length > 0 ? `Slow questions (${slowRows.length})` : 'Slow question warnings'}</h3>
+        ${slowRows.length > 0 ? `<span class="timing-panel-sub">Worst first</span>` : ''}
+      </div>
+      ${slowRows.length > 0
+        ? `<p class="timing-panel-sub">These took far longer than the marks suggest. In the exam, leave a gap, finish the rest of the paper, and come back if you have time.</p>
+          <ul class="timing-list">${slowRows.slice(0, 6).map((r) => `<li class="timing-warn-item">
+            <span class="timing-warn-icon">${icon('clock')}</span>
+            <div class="timing-item-copy">
+              <strong>${esc(spokenSeconds(r.seconds))} on a ${r.marks}-mark question</strong>
+              <small>Suggested: about ${esc(spokenSeconds(expectedSeconds(r.marks)))}. ${esc(subjectLabel(app, r.subjectId))}${r.topic ? ` · ${esc(r.topic)}` : ''} · ${esc(dateLabel(r.at))} · ${esc(truncateText(r.text, 120))}</small>
+            </div>
+          </li>`).join('')}</ul>
+          ${slowRows.length > 6 ? `<p class="timing-panel-sub">Plus ${plural(slowRows.length - 6, 'more slow question')} in the list below.</p>` : ''}`
+        : `<div class="timing-pace is-good">${icon('circle-check')}<span>No slow questions. Every timed question was within a sensible time for its marks — keep it up.</span></div>`}
+    </section>
+
+    ${timedAttempts.length > 0 ? `<section class="timing-panel" aria-labelledby="timing-sets-title">
+      <div class="timing-panel-head"><h3 id="timing-sets-title">By practice set</h3><span class="timing-panel-sub">Recent sets with timing</span></div>
+      <ul class="timing-attempt-list">
+        ${timedAttempts.map(({ h, timedCount, secs, marks, slow }) => `<li class="timing-attempt">
+          <div class="timing-attempt-copy"><strong>${esc(h.title)}</strong><small>${esc(dateLabel(h.at))} · ${plural(timedCount, 'timed question')} · ${shortSeconds(secs / Math.max(1, marks))} per mark</small></div>
+          <div class="timing-attempt-meta">
+            ${slow > 0 ? `<span class="timing-time is-slow">${icon('circle-alert')}${plural(slow, 'slow question')}</span>` : ''}
+            <span class="timing-time">${icon('clock')}${fmtDuration(secs)}</span>
+            <span class="timing-time">${h.gained}/${h.total} marks</span>
+          </div>
+        </li>`).join('')}
+      </ul>
+    </section>` : ''}
+
+    <section class="timing-panel" aria-labelledby="timing-all-title">
+      <div class="timing-panel-head"><h3 id="timing-all-title">All timed questions</h3><span class="timing-panel-sub">${totalQuestions > 30 ? `Newest 30 of ${totalQuestions}` : 'Newest first'}</span></div>
+      <ul class="timing-list">
+        ${rows.slice(0, 30).map((r) => {
+          const slow = isSlowQuestion(r.seconds, r.marks);
+          const expected = expectedSeconds(r.marks);
+          return `<li class="timing-q-row">
+            <div class="timing-q-main">
+              <strong>${esc(truncateText(r.text, 150))}</strong>
+              <span>${esc(subjectLabel(app, r.subjectId))}${r.topic ? ` · ${esc(r.topic)}` : ''} · ${r.marks} mark${r.marks === 1 ? '' : 's'} · scored ${r.gained}/${r.marks} · ${esc(dateLabel(r.at))}</span>
+            </div>
+            <div class="timing-q-meta">
+              <span class="timing-time ${slow ? 'is-slow' : ''}">${icon(slow ? 'circle-alert' : 'clock')}${fmtDuration(r.seconds)}</span>
+              <small>${slow ? 'Slow · ' : ''}suggested ${shortSeconds(expected)}</small>
+            </div>
+          </li>`;
+        }).join('')}
+      </ul>
+      ${totalQuestions > 30 ? `<button type="button" class="link-btn small timing-more" data-action="go" data-route="papers">Practise another set ${icon('arrow-right')}</button>` : ''}
+    </section>
+
+    <div class="target-foot">
+      <button type="button" class="btn btn-primary" data-action="go" data-route="papers">${icon('clipboard-check')} Start a timed practice set</button>
+      <button type="button" class="btn btn-secondary" data-action="progress-tab" data-tab="targets">${icon('target')} Target grades</button>
+    </div>
+  </div>`;
+}
+
 export function renderProgress(app: App): string {
   const p = app.ui.progress;
   const mistakes = loadMistakes();
@@ -536,8 +874,10 @@ export function renderProgress(app: App): string {
     { id: 'mistakes', label: 'Mistake bank', icon: 'list-checks', badge: due || open },
     { id: 'mocks', label: 'Mock analysis', icon: 'clipboard-check' },
     { id: 'planner', label: 'Exam planner', icon: 'calendar-days' },
+    { id: 'targets', label: 'Target grades', icon: 'target' },
+    { id: 'timing', label: 'Timing report', icon: 'timer' },
   ];
-  const content = p.tab === 'mistakes' ? mistakesTab(app) : p.tab === 'mocks' ? mocksTab(app) : p.tab === 'planner' ? plannerTab(app) : overviewTab(app);
+  const content = p.tab === 'mistakes' ? mistakesTab(app) : p.tab === 'mocks' ? mocksTab(app) : p.tab === 'planner' ? plannerTab(app) : p.tab === 'targets' ? targetsTab(app) : p.tab === 'timing' ? timingTab(app) : overviewTab(app);
   return `<div class="view progress-view">
     <header class="view-head">
       <div>

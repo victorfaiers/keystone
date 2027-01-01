@@ -8,6 +8,7 @@ import { PAPER_QUESTIONS } from '../data/papers';
 import { questionAllowedForProfile } from '../paperBank';
 import { questionInRagTopic } from '../data/topicAliases';
 import { sectionTabs } from './sectionTabs';
+import { isColourBlindMode } from '../accessibility';
 
 export const RAG_LEVELS: { key: RagLevel; label: string; short: string; hint: string }[] = [
   { key: 'red', label: 'Red', short: 'R', hint: 'Not confident yet — revise this first' },
@@ -126,7 +127,8 @@ function subjectMeta(app: App, subjectId: string): Subject | null {
 export function ragStackBar(counts: RagCounts): string {
   const total = Math.max(1, counts.total);
   const seg = (n: number, cls: string) => (n > 0 ? `<span class="rag-seg rag-seg-${cls}" style="width:${(n / total) * 100}%"></span>` : '');
-  return `<span class="rag-stack" aria-hidden="true">${seg(counts.red, 'red')}${seg(counts.amber, 'amber')}${seg(counts.green, 'green')}${seg(counts.untested, 'untested')}</span>`;
+  // Colour-blind mode adds R / A / G letters and patterns inside the bar (see accessibility.css).
+  return `<span class="rag-stack" role="img" aria-label="RAG bar: ${counts.red} red, ${counts.amber} amber, ${counts.green} green, ${counts.untested} not rated">${seg(counts.red, 'red')}${seg(counts.amber, 'amber')}${seg(counts.green, 'green')}${seg(counts.untested, 'untested')}</span>`;
 }
 
 function ragiRing(counts: RagCounts, label: string): string {
@@ -146,12 +148,14 @@ function rowHtml(app: App, subject: RagSubjectSeed, paperId: string, topicId: st
   const status = statusOf(marks, subject.subjectId, sub.id);
   if (filter !== 'all' && filter !== status) return '';
   const note = markFor(marks, subject.subjectId, sub.id)?.note || '';
+  const cb = isColourBlindMode();
+  const dotLetter = status === 'red' ? 'R' : status === 'amber' ? 'A' : status === 'green' ? 'G' : '';
   const buttons = RAG_LEVELS.filter((l) => l.key !== 'untested')
     .map((level) => `<button type="button" class="rag-btn rag-btn-${level.key} ${status === level.key ? 'is-active' : ''}" data-action="rag-set" data-subject="${esc(subject.subjectId)}" data-paper="${esc(paperId)}" data-topic="${esc(topicId)}" data-subtopic="${esc(sub.id)}" data-status="${level.key}" aria-pressed="${status === level.key}" title="${esc(level.hint)}" aria-label="Mark ${esc(sub.title)} ${esc(level.label)}">${level.short}</button>`)
     .join('');
   const tag = sub.tag ? `<span class="rag-tag rag-tag-${esc(sub.tag.toLowerCase().replace(/[^a-z]+/g, '-'))}">${esc(sub.tag)}</span>` : '';
   return `<li class="rag-row rag-row-${status}" data-rag-row="${esc(subject.subjectId)}:${esc(sub.id)}">
-    <span class="rag-dot rag-dot-${status}" aria-hidden="true"></span>
+    <span class="rag-dot rag-dot-${status}" aria-hidden="true">${cb ? dotLetter : ''}</span>
     <span class="rag-row-main">
       <span class="rag-row-title">${esc(sub.title)} ${tag}</span>
       ${note ? `<small class="rag-row-note">${esc(note)}</small>` : ''}

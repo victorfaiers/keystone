@@ -486,7 +486,9 @@ async fn run_serve(args: ServeArgs) -> Result<(), String> {
     };
     let app = build_router(state.clone());
     // Background email worker: daily reminders, streak emails and release announcements.
-    keystone_server::email_api::spawn_email_worker(state);
+    keystone_server::email_api::spawn_email_worker(state.clone());
+    // Opt-in auto-update worker: updates the server by itself after a new release is pushed.
+    keystone_server::spawn_auto_update_worker(state);
     let addr = format!("{}:{}", args.host, args.port);
     let listener = tokio::net::TcpListener::bind(&addr).await.map_err(|e| format!("Could not bind {addr}: {e}"))?;
     // PID file so scripts/update.sh can find and restart this server automatically.

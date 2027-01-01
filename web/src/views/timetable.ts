@@ -7,13 +7,15 @@ import {
   DEFAULT_SESSION_MINUTES, MAX_BLOCKS_PER_DAY, REVISION_LOAD_OPTIONS, SESSION_MINUTE_OPTIONS, buildWeekPlan, dateFromKey,
   defaultRevisionSubjects, defaultWeeklyPlan, hhmmFromMinutes, loadCalendar, loadRevisionStore, loadUserEvents, loadWeeklyPlan, minutesOf, mondayOf,
   normalizeRevisionConfig, revisionLoad, revisionMinutes, weekdayIndex, weeklyBlockTargets,
-  type RevisionBlock, type RevisionConfig, type RevisionOverride, type SchoolCalendar, type SchoolEvent, type UserEvent, type WeekPlan, type WeeklyBlock,
+  type RevisionBlock, type RevisionConfig, type RevisionOverride, type SchoolCalendar, type SchoolEvent, type UserEvent, type WeekDayPlan, type WeekPlan, type WeeklyBlock,
 } from '../revision';
 import type { WeeklyBlockDraft } from '../uistate';
 import { modalHeader } from './sync';
 import { timetableGuideHtml, timetableSetupHelpHtml } from '../timetableSetup';
 import { WP_GRID_END, WP_GRID_START, WP_SCALE } from '../weeklyPlanDrag';
+import { getTimetableView, type TimetableView } from '../timetableView';
 import '../styles/ux-timetable.css';
+import '../styles/timetable-list.css';
 
 const DAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const DAY_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -297,6 +299,153 @@ function renderCalTray(app: App, plan: WeekPlan): string {
   </aside>`;
 }
 
+interface ListRow {
+  start: number;
+  order: number;
+  html: string;
+}
+
+/** One day's items in the List view, in start-time order. */
+function listDayHtml(app: App, day: WeekDayPlan, index: number, todayDate: string): string {
+  const tasks = taskViewsFor(app.ws);
+  const d = dateFromKey(day.date);
+  const isToday = day.date === todayDate;
+  const weekend = index >= 5;
+  const rows: ListRow[] = [];
+
+  const timeCell = (start: string, end: string) => `<span class="cal-list-time"><strong>${esc(start)}</strong><small>${esc(end)}</small></span>`;
+
+  // School lessons. Lessons linked to a subject open that subject; other school events are read-only.
+  for (const ev of day.events) {
+    const subject = ev.k && app.catalog.some((s) => s.id === ev.k) ? subjectInfo(app.catalog, ev.k) : null;
+    if (subject && ev.k) {
+      const label = `${subject.name} · ${ev.t} · ${ev.s}–${ev.e}${ev.r ? ` · ${ev.r}` : ''}`;
+      rows.push({
+        start: minutesOf(ev.s),
+        order: 0,
+        html: `<button type="button" class="cal-list-item is-lesson" style="--c:${subject.color}" data-action="tt-open" data-kind="lesson" data-date="${esc(ev.d)}" data-start="${esc(ev.s)}" data-end="${esc(ev.e)}" data-subject="${esc(ev.k)}" title="${esc(label)} — open ${esc(subject.name)}">
+          ${timeCell(ev.s, ev.e)}
+          <span class="cal-list-body">
+            <span class="cal-list-title">${esc(subject.name)}</span>
+            <span class="cal-list-meta">${esc(ev.t)}${ev.r ? ` · ${esc(ev.r)}` : ''} · Lesson</span>
+          </span>
+          <span class="cal-list-tail">${icon('chevron-right')}</span>
+        </button>`,
+      });
+    } else {
+      rows.push({
+        start: minutesOf(ev.s),
+        order: 0,
+        html: `<div class="cal-list-item is-other">
+          ${timeCell(ev.s, ev.e)}
+          <span class="cal-list-body">
+            <span class="cal-list-title">${esc(ev.t)}</span>
+            <span class="cal-list-meta">${ev.r ? `${esc(ev.r)} · ` : ''}School event</span>
+          </span>
+        </div>`,
+      });
+    }
+  }
+
+  // Revision blocks from the timetable plan. Tapping opens the existing block editor.
+  for (const b of day.blocks) {
+    const known = app.catalog.some((s) => s.id === b.subjectId);
+    const info = subjectInfo(app.catalog, b.subjectId);
+    const color = known ? info.color : '#2743e3';
+    const link = blockLink(app, b);
+    const title = `${info.name}${link.text ? ` · ${link.text}` : ''}`;
+    const meta = `Revision block${b.done ? ' · Done' : ''}`;
+    rows.push({
+      start: b.startMin,
+      order: 1,
+      html: `<button type="button" class="cal-list-item is-revision ${b.done ? 'is-done' : ''} ${link.linked ? 'is-linked' : ''}" style="--c:${color}" data-action="rev-edit-block" data-kind="revision" data-id="${esc(b.id)}" data-date="${esc(b.date)}" data-start="${esc(b.start)}" data-end="${esc(b.end)}" data-subject="${esc(b.subjectId)}" data-linked="${link.linked ? '1' : '0'}" data-task="${esc(b.taskId || '')}" data-subtopic="${esc(b.subtopicId || '')}" title="${esc(`${title} · ${b.start}–${b.end}${b.done ? ' · done' : ''} — edit this revision block`)}">
+        ${timeCell(b.start, b.end)}
+        <span class="cal-list-body">
+          <span class="cal-list-title">${esc(title)}</span>
+          <span class="cal-list-meta">${icon('timer')} ${esc(meta)}</span>
+        </span>
+        <span class="cal-list-tail">${icon(b.done ? 'circle-check' : 'chevron-right')}</span>
+      </button>`,
+    });
+  }
+
+  // Student events and booked task times. Tapping opens the event editor.
+  for (const ue of day.userEvents) {
+    const task = ue.taskId ? tasks.find((t) => t.id === ue.taskId) : null;
+    const isTask = Boolean(task);
+    const title = task ? task.title : ue.title;
+    const subjectId = task?.subject_id || ue.subjectId || '';
+    const known = Boolean(subjectId && app.catalog.some((s) => s.id === subjectId));
+    const info = subjectId ? subjectInfo(app.catalog, subjectId) : null;
+    const color = known && info ? info.color : isTask && task ? task.listColor : '#0f766e';
+    const kind = isTask ? 'task-block' : 'user-event';
+    const metaBits = [isTask ? 'Booked task' : 'Your event'];
+    if (task?.weekLabel) metaBits.push(task.weekLabel);
+    if (task?.done) metaBits.push('Done');
+    const titleText = `${title} · ${ue.start}–${ue.end}${isTask ? ' · booked task' : ' · your event'}${task?.done ? ' · done' : ''}`;
+    rows.push({
+      start: minutesOf(ue.start),
+      order: 2,
+      html: `<button type="button" class="cal-list-item ${isTask ? 'is-task' : 'is-event'} ${task?.done ? 'is-done' : ''}" style="--c:${color}" data-action="cal-edit-event" data-kind="${kind}" data-id="${esc(ue.id)}" data-date="${esc(ue.date)}" data-start="${esc(ue.start)}" data-end="${esc(ue.end)}" data-task="${esc(ue.taskId || '')}" title="${esc(titleText)} — edit">
+        ${timeCell(ue.start, ue.end)}
+        <span class="cal-list-body">
+          <span class="cal-list-title">${icon(isTask ? 'list-checks' : 'calendar')} <span>${esc(title)}</span></span>
+          <span class="cal-list-meta">${esc(metaBits.join(' · '))}</span>
+        </span>
+        <span class="cal-list-tail">${icon(task?.done ? 'circle-check' : 'chevron-right')}</span>
+      </button>`,
+    });
+  }
+
+  // Away time from the weekly plan. The generic "School" row is left out on days that already show lessons.
+  for (const ab of day.away) {
+    const genericSchool = ab.title.trim().toLowerCase() === 'school';
+    if (day.events.length > 0 && genericSchool) continue;
+    rows.push({
+      start: minutesOf(ab.start),
+      order: 3,
+      html: `<div class="cal-list-item is-away">
+        ${timeCell(ab.start, ab.end)}
+        <span class="cal-list-body">
+          <span class="cal-list-title">${esc(ab.title)}</span>
+          <span class="cal-list-meta">${ab.kind === 'study' ? 'Study time' : 'Away time'} · weekly plan</span>
+        </span>
+      </div>`,
+    });
+  }
+
+  rows.sort((a, b) => a.start - b.start || a.order - b.order);
+
+  const contentCount = day.events.length + day.blocks.length + day.userEvents.length;
+  const summaryBits: string[] = [];
+  if (day.events.length > 0) summaryBits.push(plural(day.events.length, 'lesson'));
+  if (day.blocks.length > 0) summaryBits.push(plural(day.blocks.length, 'block'));
+  if (day.userEvents.length > 0) summaryBits.push(plural(day.userEvents.length, 'event'));
+  const summary = summaryBits.length > 0 ? summaryBits.join(' · ') : 'Free';
+  const dateLabel = d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+  const dayName = isToday ? 'Today' : DAY_LONG[index] || dateLabel;
+  const daySmall = isToday ? dateLabel : `${d.getDate()} ${d.toLocaleDateString('en-GB', { month: 'short' })}`;
+  const emptyHtml = `<p class="cal-list-empty">${icon('calendar')} <span>${weekend || day.noLessons ? 'Free day — nothing scheduled.' : 'Nothing planned yet. Tap <strong>Add event</strong> to put something in this day.'}</span></p>`;
+
+  return `<section class="cal-list-day ${isToday ? 'is-today' : ''} ${weekend ? 'is-weekend' : ''} ${contentCount === 0 ? 'is-empty' : ''}" aria-label="${esc(DAY_LONG[index] || '')} ${esc(daySmall)}">
+    <header class="cal-list-day-head">
+      <div class="cal-list-day-name"><strong>${esc(dayName)}</strong><small>${esc(daySmall)}</small></div>
+      <span class="cal-list-summary">${esc(summary)}</span>
+    </header>
+    <div class="cal-list-items">
+      ${rows.map((r) => r.html).join('')}
+      ${contentCount === 0 ? emptyHtml : ''}
+    </div>
+  </section>`;
+}
+
+/** Day-by-day list view: the readable calendar for phones. */
+function renderTimetableList(app: App, plan: WeekPlan, todayDate: string): string {
+  return `<div class="cal-list" role="list" aria-label="Timetable by day">
+    ${plan.days.map((day, i) => listDayHtml(app, day, i, todayDate)).join('')}
+  </div>`;
+}
+
 export function renderTimetable(app: App): string {
   const now = new Date();
   const { calendar, config, plan } = currentPlan(app, now);
@@ -304,6 +453,7 @@ export function renderTimetable(app: App): string {
   const todayDate = todayKey();
   const badge = weekBadge(plan, calendar);
   const notice = app.ui.timetableNotice || { message: '', ok: null };
+  const view: TimetableView = getTimetableView();
 
   const first = dateFromKey(plan.days[0].date);
   const last = dateFromKey(plan.days[6].date);
@@ -423,7 +573,17 @@ export function renderTimetable(app: App): string {
       <button type="button" class="tt-nav" data-action="tt-week" data-delta="1" aria-label="Next week">${icon('chevron-right')}</button>
     </div>
 
-    <div class="cal-grid-wrap panel">
+    <div class="cal-viewbar">
+      <div class="seg-tabs cal-view-toggle" role="tablist" aria-label="Calendar view">
+        <button type="button" role="tab" aria-selected="${view === 'week'}" class="seg-tab ${view === 'week' ? 'is-active' : ''}" data-action="timetable-view" data-view="week">${icon('calendar-days')} Week</button>
+        <button type="button" role="tab" aria-selected="${view === 'list'}" class="seg-tab ${view === 'list' ? 'is-active' : ''}" data-action="timetable-view" data-view="list">${icon('list')} List</button>
+      </div>
+      <span class="cal-view-hint">${icon('info')} <span>${view === 'list' ? 'Tap a lesson, block or event to open it.' : 'Switch to List for bigger text on a phone.'}</span></span>
+    </div>
+
+    ${view === 'list'
+      ? renderTimetableList(app, plan, todayDate)
+      : `<div class="cal-grid-wrap panel">
       <div class="cal-grid cal-grid-head">
         <div class="cal-corner" aria-hidden="true"></div>
         ${headCells}
@@ -432,7 +592,7 @@ export function renderTimetable(app: App): string {
         <div class="cal-ruler" style="height:${gridHeight}px">${hourMarks.join('')}</div>
         ${columns}
       </div>
-    </div>
+    </div>`}
     <div class="cal-legend">
       <span><i class="cal-legend-swatch is-lesson"></i> School</span>
       <span><i class="cal-legend-swatch is-revision"></i> Revision block</span>
@@ -443,7 +603,7 @@ export function renderTimetable(app: App): string {
 
     <p class="tt-footnote">${icon('info')} <span>Synced to your account. Import your school calendar again when it changes.</span></p>
 
-    ${app.ui.calTray ? renderCalTray(app, plan) : ''}
+    ${view === 'week' && app.ui.calTray ? renderCalTray(app, plan) : ''}
   </div>`;
 }
 

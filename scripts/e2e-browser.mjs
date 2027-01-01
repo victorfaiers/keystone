@@ -59,6 +59,7 @@ async function onboard(page, name) {
       return false;
     }
   }, name);
+  await dismissTour(page);
 }
 
 async function addTask(page, title) {
@@ -94,6 +95,29 @@ async function gotoRoute(page, route, selector) {
   await page.evaluate((r) => { window.location.hash = `#/${r}`; }, route);
   await page.waitForSelector(selector);
   await page.waitForTimeout(140);
+}
+
+/** The guided tour opens once per user; close it when a test only needs the desk. */
+async function dismissTour(page) {
+  await page.waitForTimeout(700);
+  if (await page.$('.tour-root')) {
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.tour-root', { state: 'detached' });
+  }
+}
+
+/** Press one of the six main navigation tabs (Home, Plan, Timer, Study, Practice, More). */
+async function clickTab(page, route) {
+  await page.click(`.nav-item[data-route="${route}"]`);
+  await page.waitForTimeout(120);
+}
+
+/** Open a page through the More menu. */
+async function openMore(page, route, selector) {
+  await clickTab(page, 'more');
+  await page.waitForSelector('.more-page-view');
+  await page.click(`.more-row[data-route="${route}"]`);
+  if (selector) await page.waitForSelector(selector);
 }
 
 async function main() {
@@ -160,9 +184,8 @@ async function main() {
     await page.waitForTimeout(120);
 
     // Social section: a guest sees the sign-in prompt.
-    await page.click('.nav-item[data-route="social"]');
-    await page.waitForSelector('.social-view');
-    check('Social section opens from the sidebar', /Friends need an account/i.test((await page.textContent('.social-view')) || ''));
+    await openMore(page, 'social', '.social-view');
+    check('Social section opens from the More page', /Friends need an account/i.test((await page.textContent('.social-view')) || ''));
     await page.click('.nav-item[data-route="home"]');
     await page.waitForSelector('.home-view');
     check('aria-current marks the active nav item', (await page.getAttribute('.nav-item[data-route="home"]', 'aria-current')) === 'page');
@@ -234,8 +257,7 @@ async function main() {
     await page.evaluate(() => window.dispatchEvent(new Event('offline')));
     await page.waitForTimeout(200);
     check('offline event switches the sync pill to offline mode', /Offline mode/i.test(await page.textContent('.sync-pill')));
-    await page.click('.nav-item[data-route="tutor"]');
-    await page.waitForSelector('.tutor-view');
+    await openMore(page, 'tutor', '.tutor-view');
     check('tutor shows the offline banner and disables sending', Boolean(await page.$('.offline-banner')) && (await page.isDisabled('.chat-composer .send-btn')));
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await context.close();
@@ -256,8 +278,7 @@ async function main() {
     check('offline service worker is registered and active', sw);
     // AI now uses the student's own API key saved on this device. A live streaming answer needs a
     // real provider key, so this suite checks the own-key prompt state and skips the live call.
-    await page.click('.nav-item[data-route="tutor"]');
-    await page.waitForSelector('.tutor-view');
+    await openMore(page, 'tutor', '.tutor-view');
     const tutorOwn = await page.evaluate(() => ({
       text: document.querySelector('.tutor-view')?.textContent || '',
       disabled: Boolean(document.querySelector('.chat-composer .send-btn')?.disabled),
@@ -373,10 +394,8 @@ async function main() {
       };
     });
     check('finishing the wizard builds the desk with Further Mathematics', finished.name === 'Wizard Tester' && finished.options.includes('further-maths') && finished.furtherCards >= 8, `${finished.options.join(', ')}; ${finished.furtherCards} Further Maths cards of ${finished.totalCards}`);
-    // Guided tour: the welcome notice starts it; pressing the glowing buttons moves it on; Esc ends it.
-    await page.waitForSelector('.notice-bar [data-action="tour-start"]');
-    await page.click('.notice-bar [data-action="tour-start"]');
-    await page.waitForSelector('.tour-root[data-tour-step="welcome"]');
+    // Guided tour: opens once for a new user; pressing highlighted nav buttons moves it on.
+    await page.waitForSelector('.tour-root[data-tour-step="welcome"]', { timeout: 8000 });
     await page.click('.tour-card [data-action="tour-next"]');
     await page.waitForSelector('.tour-root[data-tour-step="home"]');
     const tourHome = await page.evaluate(() => ({
@@ -386,20 +405,28 @@ async function main() {
     }));
     check('tour highlights the Home button and can be skipped', tourHome.spot && tourHome.hint && tourHome.skip, JSON.stringify(tourHome));
     await page.click('.nav-item[data-route="home"]');
-    await page.waitForSelector('.tour-root[data-tour-step="tasks"]');
-    await page.click('.nav-item[data-route="tasks"]');
-    await page.waitForSelector('.tour-root[data-tour-step="calendar"]');
-    await page.click('.nav-item[data-route="timetable"]');
-    await page.waitForSelector('.tour-root[data-tour-step="weekly"]');
-    const tourWeekly = await page.evaluate(() => ({
-      target: Boolean(document.querySelector('.tour-card')?.textContent && /Weekly plan/.test(document.querySelector('.tour-card')?.textContent || '')),
+    await page.waitForSelector('.tour-root[data-tour-step="plan"]');
+    await page.click('.nav-item[data-route="plan"]');
+    await page.waitForSelector('.tour-root[data-tour-step="timer"]');
+    await page.click('.nav-item[data-route="timer"]');
+    await page.waitForSelector('.tour-root[data-tour-step="study"]');
+    await page.click('.nav-item[data-route="study"]');
+    await page.waitForSelector('.tour-root[data-tour-step="practice"]');
+    await page.click('.nav-item[data-route="practice"]');
+    await page.waitForSelector('.tour-root[data-tour-step="more"]');
+    const tourMore = await page.evaluate(() => ({
+      target: /AI Tutor/.test(document.querySelector('.tour-card')?.textContent || ''),
       step: document.querySelector('.tour-count')?.textContent.trim() || '',
     }));
-    check('tour moves on when each highlighted nav button is pressed', tourWeekly.target && tourWeekly.step === 'Step 4 of 4', JSON.stringify(tourWeekly));
-    await page.keyboard.press('Escape');
+    check('tour moves through the six tabs and explains More', tourMore.target && tourMore.step === 'Step 6 of 6', JSON.stringify(tourMore));
+    await page.click('.nav-item[data-route="more"]');
+    await page.waitForSelector('.tour-root[data-tour-step="finish"]');
+    await page.click('.tour-card [data-action="tour-skip"]');
     await page.waitForSelector('.tour-root', { state: 'detached' });
     await page.click('.nav-item[data-route="home"]');
     await page.waitForSelector('.home-view');
+    await page.waitForTimeout(700);
+    check('the guided tour does not open again after it is finished', (await page.$('.tour-root')) === null);
 
     // Settings -> Profile: the generated username is valid, and a new display name saves to the
     // account and to the synced desk profile.
@@ -502,7 +529,9 @@ async function main() {
     check('signing in on a second device merges both devices\' tasks', merged.titles.includes('Alpha task') && merged.titles.includes('Beta task') && merged.name === 'Device Beta');
     if (await b.page.$('.modal')) await b.page.click('[data-action="close-modal"]');
     // Signed in: the Social section shows all four tabs and the sync button can be pressed.
-    await b.page.click('.nav-item[data-route="social"]');
+    await clickTab(b.page, 'more');
+    await b.page.waitForSelector('.more-page-view');
+    await b.page.click('.more-row[data-route="social"]');
     await b.page.waitForSelector('.social-view .social-tabs');
     const socialTabs = await b.page.$$eval('.social-tab', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
     check('Social groups Friends, Messages, Status and Streaks', socialTabs.length === 4 && socialTabs.some((t) => /Friends/.test(t)) && socialTabs.some((t) => /Messages/.test(t)) && socialTabs.some((t) => /Status/.test(t)) && socialTabs.some((t) => /Streaks/.test(t)), JSON.stringify(socialTabs));
@@ -953,7 +982,9 @@ async function main() {
     check('ending the set returns to the list with all marks saved', backToList.cards === 8 && backToList.saved === 8 && backToList.markedFull === 8 && /^8 questions/.test(backToList.stat || ''), `${backToList.cards} cards; ${backToList.stat}`);
 
     // ---- Calendar: personal school calendar import + revision timetable ----
-    await page.click('.nav-item[data-route="timetable"]');
+    await clickTab(page, 'plan');
+    await page.waitForSelector('.plan-menu-view');
+    await page.click('.menu-card-head [data-route="timetable"]');
     await page.waitForSelector('.cal-view');
     const calDefault = await page.evaluate(() => ({
       badge: document.querySelector('.tt-week-badge')?.textContent.trim(),
@@ -1222,7 +1253,7 @@ async function main() {
     const offView = await page.evaluate(() => ({ badge: document.querySelector('.tt-week-badge')?.textContent.trim(), events: document.querySelectorAll('.cal-event').length }));
     check('Settings can turn the imported timetable off and hide its lessons', offSettings.on === false && offSettings.checked === 'false' && offView.badge === 'Timetable off' && offView.events === 0, `${offView.badge}; events ${offView.events}`);
 
-    await page.click('.nav-item[data-route="study"]');
+    await clickTab(page, 'timer');
     await page.waitForSelector('.study-hub');
     const initialTimer = (await page.textContent('#pomodoro-display')).trim();
     await page.click('#pomo-toggle');
@@ -1255,10 +1286,38 @@ async function main() {
       labels: Array.from(document.querySelectorAll('.nav-item')).map((el) => (el.querySelector('span:not(.nav-badge)')?.textContent || '').trim()),
       groups: Array.from(document.querySelectorAll('.nav-group-label')).map((el) => el.textContent.trim()),
     }));
-    check('main navigation groups the plan, learn and connect routes under three headings', JSON.stringify(nav.groups) === JSON.stringify(['Plan', 'Learn', 'Connect']) && JSON.stringify(nav.labels) === JSON.stringify(['Home', 'Tasks', 'Calendar', 'Study', 'Subjects', 'Videos', 'Model answers', 'Practice', 'Vault', 'Tutor', 'Coach', 'Social']), `${nav.groups.join(' / ')}: ${nav.labels.join(', ')}`);
-
-    // ---- Vault: subject rail, new note, live Markdown blocks, source toggle ----
-    await page.click('.nav-item[data-route="notes"]');
+    check('main navigation shows the six tabs Home, Plan, Timer, Study, Practice, More', nav.groups.length === 0 && JSON.stringify(nav.labels) === JSON.stringify(['Home', 'Plan', 'Timer', 'Study', 'Practice', 'More']), `${nav.groups.join(' / ')}: ${nav.labels.join(', ')}`);
+    // Study, Practice and More menu pages preview every section and open each full page.
+    await clickTab(page, 'study');
+    await page.waitForSelector('.study-menu-view');
+    const studyMenu = await page.evaluate(() => ({
+      features: document.querySelectorAll('.menu-feature').length,
+      notes: document.querySelector('.menu-feature[data-route="notes"]')?.textContent || '',
+      ai: Boolean(document.querySelector('.study-menu-view [data-route="tutor"]')),
+    }));
+    check('Study menu previews organisers, flashcards, videos, notes and model answers', studyMenu.features >= 6 && /Notes/.test(studyMenu.notes) && studyMenu.ai, JSON.stringify({ features: studyMenu.features, ai: studyMenu.ai }));
+    await clickTab(page, 'practice');
+    await page.waitForSelector('.practice-menu-view');
+    const practiceMenu = await page.evaluate(() => ({
+      quiz: Boolean(document.querySelector('form[data-form="ai-quiz"]')),
+      essay: Boolean(document.querySelector('[data-action="open-essay-practice"]')),
+      targets: Boolean(document.querySelector('[data-tab="targets"]')),
+      timing: Boolean(document.querySelector('[data-tab="timing"]')),
+      papers: Boolean(document.querySelector('[data-route="pastpapers"]')),
+    }));
+    check('Practice menu offers AI quiz, essay practice, targets, timing and past papers', Object.values(practiceMenu).every(Boolean), JSON.stringify(practiceMenu));
+    await clickTab(page, 'more');
+    await page.waitForSelector('.more-page-view');
+    const moreMenu = await page.evaluate(() => ({
+      rows: document.querySelectorAll('.more-row').length,
+      tutor: Boolean(document.querySelector('.more-row[data-route="tutor"]')),
+      research: Boolean(document.querySelector('.more-row[data-route="research"]')),
+      sections: document.querySelectorAll('.more-section-card').length,
+    }));
+    check('More page lists every section plus AI Tutor and Deep research', moreMenu.rows >= 15 && moreMenu.tutor && moreMenu.research && moreMenu.sections === 6, JSON.stringify(moreMenu));
+    await clickTab(page, 'study');
+    await page.waitForSelector('.study-menu-view');
+    await page.click('.menu-feature[data-route="notes"]');
     await page.waitForSelector('.vault-view');
     const rail = await page.$$eval('.vault-subject', (els) => els.map((el) => el.textContent.replace(/\s+/g, ' ').trim()));
     check('vault rail filters by All notes and each subject', rail.length === 7 && /^All notes\s*\d+$/.test(rail[0] || '') && rail.some((t) => /^Biology\s*\d+$/.test(t)) && rail.some((t) => /^Chemistry\s*\d+$/.test(t)), rail.join(' | '));
@@ -1325,7 +1384,9 @@ async function main() {
     check('Markdown source toggle shows the raw text', source.includes('**high**') && source.includes('- [ ] Define osmosis'), source.slice(0, 60).replace(/\n/g, ' / '));
 
     // ---- Subject workspace ----
-    await page.click('.nav-item[data-route="subjects"]');
+    await clickTab(page, 'study');
+    await page.waitForSelector('.study-menu-view');
+    await page.click('.menu-feature[data-route="subjects"]');
     await page.waitForSelector('.subjects-view');
     await page.click('[data-action="open-subject-page"][data-id="biology"]');
     await page.waitForSelector('.subject-page');
@@ -1385,8 +1446,10 @@ async function main() {
     }));
     check('subject Notes tab opens the subject notes in the shared editor', notesTab.list.length === 2 && notesTab.list.includes('Cells and transport') && notesTab.editor && Boolean(notesTab.title), `${notesTab.list.join(', ')}; open: ${notesTab.title}`);
 
-    // ---- Tasks: revision task with subtopic -> Study hub -> focus page, note, flashcard ----
-    await page.click('.nav-item[data-route="tasks"]');
+    // ---- Tasks: revision task with subtopic -> Timer hub -> focus page, note, flashcard ----
+    await clickTab(page, 'plan');
+    await page.waitForSelector('.plan-menu-view');
+    await page.click('.menu-card-head [data-route="tasks"]');
     await page.waitForSelector('.tasks-view');
     await page.click('[data-action="task-list-select"][data-id="study-plan"]');
     await page.waitForTimeout(140);
@@ -1410,7 +1473,7 @@ async function main() {
     const savedTask = await page.evaluate(() => JSON.parse(localStorage.getItem('keystone.state.v1') || '{}').tasks.find((t) => !t.deleted && t.title === 'Revise cell transport'));
     check('Task editor saves a revision task linked to its subject and subtopic', savedTask?.subject_id === 'chemistry' && savedTask?.subtopic_id === subVal && Boolean(savedTask?.topic_id) && Boolean(savedTask?.paper_id) && savedTask?.list_id === 'study-plan', `${savedTask?.list_id} | ${savedTask?.subtopic_id} | ${savedTask?.topic_id} | ${savedTask?.paper_id}`);
 
-    await page.click('.nav-item[data-route="study"]');
+    await clickTab(page, 'timer');
     await page.waitForSelector('.study-hub');
     const startBtn = page.locator('.task-row', { hasText: 'Revise cell transport' }).locator('[data-action="study-start-task"]');
     await startBtn.click();
@@ -1473,7 +1536,7 @@ async function main() {
     });
     check('Add flashcard prefills the subtopic context and saves under that subtopic', /Use chemical symbols/.test(draftCard.context) && /compounds/.test(draftCard.tags) && draftCard.front === '' && !afterCard.modal && /^Flashcards/.test(afterCard.tab) && afterCard.count > 0 && afterCard.papers >= 1 && afterCard.placed === subLabel && afterCard.tags.includes('chemistry') && afterCard.tags.some((t) => t.startsWith('ks:')), `${draftCard.context.slice(0, 48)}; tab ${afterCard.tab}; ${afterCard.count} cards; placed ${afterCard.placed.slice(0, 30)}; tags ${afterCard.tags.join(',')}`);
 
-    await page.click('.nav-item[data-route="study"]');
+    await clickTab(page, 'timer');
     await page.waitForSelector('.study-hub');
     await page.waitForTimeout(200);
     const target = await page.evaluate(() => ({
@@ -1481,6 +1544,219 @@ async function main() {
       toggle: document.getElementById('pomo-toggle')?.textContent.replace(/\s+/g, ' ').trim() || '',
     }));
     check('Study hub keeps the running task as the timer target', /Revise cell transport/.test(target.text) && /Chemistry/.test(target.text) && /Pause/.test(target.toggle), target.text.slice(0, 90));
+    await context.close();
+  }
+
+  // 5. New features: notifications Undo, colour-blind mode, target grades, timing report,
+  // past papers, exam week, deep research, update banner and the phone calendar list.
+  {
+    const { context, page } = await newPage(browser);
+    await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await onboard(page, 'Features E2E');
+
+    // Notifications: Clear all shows an Undo action that puts everything back.
+    await page.evaluate(() => {
+      localStorage.setItem('keystone.notifications.v1', JSON.stringify([
+        { id: 'n1', category: 'updates', title: 'First notice', body: 'Body one', at: Date.now(), route: 'home', tag: 'a', read: false },
+        { id: 'n2', category: 'tasks', title: 'Second notice', body: 'Body two', at: Date.now(), route: 'tasks', tag: 'b', read: true },
+      ]));
+    });
+    await page.click('.notify-bell-btn');
+    await page.waitForSelector('.notifications-modal .notify-item');
+    const notifyBefore = await page.$$eval('.notifications-modal .notify-item', (els) => els.length);
+    await page.click('.notifications-modal [data-action="notify-clear"]');
+    await page.waitForSelector('.toast-action');
+    const clearState = await page.evaluate(() => {
+      const el = Array.from(document.querySelectorAll('.toast')).find((t) => t.querySelector('.toast-action'));
+      return {
+        toast: el?.querySelector('.toast-message')?.textContent.replace(/\s+/g, ' ').trim() || '',
+        action: el?.querySelector('.toast-action')?.textContent.trim() || '',
+        left: JSON.parse(localStorage.getItem('keystone.notifications.v1') || '[]').length,
+      };
+    });
+    await page.click('.toast-action');
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('keystone.notifications.v1') || '[]').length === 2);
+    const notifyAfter = await page.$$eval('.notifications-modal .notify-item', (els) => els.length);
+    check('notifications Clear all offers Undo and restores the history', notifyBefore === 2 && clearState.action === 'Undo' && /All notifications cleared/i.test(clearState.toast) && clearState.left === 0 && notifyAfter === 2, JSON.stringify({ notifyBefore, ...clearState, notifyAfter }));
+    await page.click('.notifications-modal [data-action="close-modal"]');
+    await page.waitForSelector('.notifications-modal', { state: 'detached' });
+
+    // Colour-blind mode: toggle in Settings, letters beside RAG colours, plan bar letters.
+    await page.click('.topbar-avatar');
+    await page.waitForSelector('.settings-nav-item');
+    await page.click('.settings-nav-item[data-tab="personalisation"]');
+    await page.waitForSelector('[data-action="cb-toggle"]');
+    await page.click('[data-action="cb-toggle"]');
+    await page.waitForFunction(() => document.documentElement.dataset.cb === 'on');
+    const cbSetting = await page.evaluate(() => ({
+      on: document.documentElement.dataset.cb,
+      checked: document.querySelector('[data-action="cb-toggle"]')?.getAttribute('aria-checked'),
+      saved: localStorage.getItem('keystone.cb.v1') || '',
+    }));
+    await page.click('.settings-nav-item[data-tab="about"]');
+    await page.waitForSelector('.settings-block [data-action="tour-start"]');
+    await page.click('.settings-block [data-action="tour-start"]');
+    await page.waitForSelector('.tour-root[data-tour-step="welcome"]');
+    await page.click('.tour-card [data-action="tour-skip"]');
+    await page.waitForSelector('.tour-root', { state: 'detached' });
+    await page.evaluate(() => { window.location.hash = '#/rag'; });
+    await page.waitForSelector('.rag-view .rag-row');
+    // Mark one row red, one amber and one green so every mark can be checked.
+    await page.locator('.rag-row .rag-btn-red').first().click();
+    await page.waitForSelector('.rag-row-red');
+    await page.locator('.rag-row .rag-btn-amber').nth(1).click();
+    await page.waitForSelector('.rag-row-amber');
+    await page.locator('.rag-row .rag-btn-green').nth(2).click();
+    await page.waitForSelector('.rag-row-green');
+    await page.waitForTimeout(200);
+    const cbRag = await page.evaluate(() => ({
+      red: document.querySelector('.rag-dot-red')?.textContent.trim() || '',
+      amber: document.querySelector('.rag-dot-amber')?.textContent.trim() || '',
+      green: document.querySelector('.rag-dot-green')?.textContent.trim() || '',
+    }));
+    check('colour-blind mode adds R, A, G letters beside RAG marks and can be replayed from Settings', cbSetting.on === 'on' && cbSetting.checked === 'true' && cbSetting.saved.length > 0 && cbRag.red === 'R' && cbRag.amber === 'A' && cbRag.green === 'G', JSON.stringify({ cbSetting, cbRag }));
+
+    // Target grades tab: set a target and see the evidence gap.
+    await clickTab(page, 'practice');
+    await page.waitForSelector('.practice-menu-view');
+    await page.click('.practice-menu-view [data-action="open-progress-tab"][data-tab="targets"]');
+    await page.waitForSelector('.progress-view .target-card');
+    const firstTarget = page.locator('.target-form').first();
+    await firstTarget.locator('select').selectOption('6');
+    await firstTarget.locator('button[type="submit"]').click();
+    await page.waitForSelector('.target-card.has-target .target-gap');
+    await page.waitForFunction(() => /Target · Grade 6/i.test(document.querySelector('.target-card.has-target')?.textContent || ''));
+    const targetState = await page.evaluate(() => ({
+      saved: localStorage.getItem('keystone.targets.v1') || '',
+      cards: document.querySelectorAll('.target-card.has-target').length,
+      text: document.querySelector('.target-card.has-target')?.textContent || '',
+    }));
+    check('target grade tracker saves a target and shows the gap to close', /"grade":6/.test(targetState.saved) && targetState.cards >= 1 && /Gap to close|No evidence yet/i.test(targetState.text) && /RAG tracker/i.test(targetState.text) && /Target · Grade 6/i.test(targetState.text), JSON.stringify({ cards: targetState.cards, saved: targetState.saved.slice(0, 80) }));
+
+    // Timing report tab renders.
+    await page.click('.progress-tab[data-tab="timing"]');
+    await page.waitForFunction(() => /Timing/i.test(document.querySelector('.progress-view')?.textContent || ''));
+    const timing = await page.evaluate(() => /Timing report|time per|per mark/i.test(document.querySelector('.progress-view')?.textContent || ''));
+    check('question timing report opens from the Practice section', timing);
+
+    // Past paper tracker: tick a real paper and store it as done.
+    await clickTab(page, 'practice');
+    await page.waitForSelector('.practice-menu-view');
+    await page.click('.practice-menu-view [data-route="pastpapers"]');
+    await page.waitForSelector('.pastpapers-view');
+    await page.click('.pastpapers-view [data-action="pastpaper-toggle"]');
+    await page.waitForFunction(() => {
+      try { const raw = JSON.parse(localStorage.getItem('keystone.pastpapers.v1') || '[]'); return Array.isArray(raw) && raw.length > 0; } catch { return false; }
+    });
+    const pastState = await page.evaluate(() => ({
+      saved: (() => { const raw = JSON.parse(localStorage.getItem('keystone.pastpapers.v1') || '[]'); return Array.isArray(raw) ? raw.length : 0; })(),
+      unused: /unused/i.test(document.querySelector('.pastpapers-view')?.textContent || ''),
+      links: Array.from(document.querySelectorAll('.pastpapers-view a[target="_blank"]')).length,
+    }));
+    check('past paper tracker ticks off papers and shows unused ones with links', pastState.saved > 0 && pastState.unused && pastState.links > 0, JSON.stringify(pastState));
+
+    // Exam-week mode: switch on, minimum day, load check and calm card; Home shows the banner.
+    await clickTab(page, 'plan');
+    await page.waitForSelector('.plan-menu-view');
+    await page.click('.plan-menu-view [data-route="examweek"]');
+    await page.waitForSelector('.examweek-view');
+    await page.click('[data-action="examweek-toggle"]');
+    await page.waitForSelector('.ex-banner-on');
+    await page.click('[data-action="examweek-min"][data-min="30"]');
+    await page.waitForSelector('[data-action="examweek-min"][data-min="30"].is-active');
+    const examWeek = await page.evaluate(() => ({
+      banner: /New work is paused/i.test(document.querySelector('.ex-banner-on')?.textContent || ''),
+      steps: document.querySelectorAll('.ex-steps .ex-step').length,
+      load: Boolean(document.querySelector('.ex-load-days .ex-load-day')),
+      calm: Boolean(document.querySelector('.ex-calm-section [data-action="examweek-breath"]')) && Boolean(document.querySelector('.ex-check[data-action="examweek-check"]')),
+      saved: localStorage.getItem('keystone.examweek.v1') || '',
+    }));
+    await page.click('.ex-check[data-action="examweek-check"]');
+    await page.waitForFunction(() => (localStorage.getItem('keystone.examweek.v1') || '').includes('checklist'));
+    check('exam-week mode offers a minimum day, load check and calm card', examWeek.banner && examWeek.steps > 0 && examWeek.load && examWeek.calm && JSON.parse(examWeek.saved).on === true && JSON.parse(examWeek.saved).minMinutes === 30, JSON.stringify({ steps: examWeek.steps, load: examWeek.load, calm: examWeek.calm, saved: examWeek.saved.slice(0, 100) }));
+    await clickTab(page, 'home');
+    await page.waitForSelector('.home-view');
+    const examHome = await page.evaluate(() => /Exam week/i.test(document.querySelector('.home-view')?.textContent || ''));
+    check('Home shows the calm exam-week banner while exam week is on', examHome);
+
+    // New-work entry points stay paused while exam-week mode is on.
+    await clickTab(page, 'plan');
+    await page.waitForSelector('.plan-menu-view');
+    await page.click('.plan-menu-view [data-action="open-task-modal"]');
+    await page.waitForTimeout(250);
+    const examPaused = await page.evaluate(() => ({
+      noComposer: !document.querySelector('.modal'),
+      pausedToast: /New work is paused/i.test(document.body.textContent || ''),
+    }));
+    check('exam-week mode pauses new-work entry points and says why', examPaused.noComposer && examPaused.pausedToast, JSON.stringify(examPaused));
+    await page.evaluate(() => document.querySelectorAll('.toast-action').forEach((b) => b.click()));
+    await page.waitForSelector('.examweek-view');
+
+    // Deep research page opens from More → Deep research.
+    await openMore(page, 'research', '.research-view');
+    const research = await page.evaluate(() => ({
+      form: Boolean(document.querySelector('form[data-form="research"]')),
+      input: Boolean(document.querySelector('#research-input')),
+      examples: document.querySelectorAll('.research-chip').length,
+    }));
+    check('AI tutor has a Deep research side page with a question form', research.form && research.input && research.examples > 0, JSON.stringify(research));
+    await context.close();
+  }
+
+  // 5b. Phone: six-tab bottom nav and the Calendar defaults to the day-by-day List view.
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    page.on('pageerror', (error) => { pageErrors.push(String(error).slice(0, 220)); });
+    await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await onboard(page, 'Phone E2E');
+    const phoneNav = await page.evaluate(() => ({
+      labels: Array.from(document.querySelectorAll('.mobile-nav .mobile-nav-item span:not(.nav-badge)')).map((el) => el.textContent.trim()),
+      visible: (() => { const el = document.querySelector('.mobile-nav'); return Boolean(el) && getComputedStyle(el).display !== 'none'; })(),
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 2,
+    }));
+    check('phone bottom nav shows Home, Plan, Timer, Study, Practice, More', phoneNav.visible && JSON.stringify(phoneNav.labels) === JSON.stringify(['Home', 'Plan', 'Timer', 'Study', 'Practice', 'More']), JSON.stringify(phoneNav));
+    await page.click('.mobile-nav-item[data-route="plan"]');
+    await page.waitForSelector('.plan-menu-view');
+    const planOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
+    await page.click('.plan-menu-view .menu-card-head [data-route="timetable"]');
+    await page.waitForSelector('.cal-view');
+    const phoneCal = await page.evaluate(() => ({
+      list: Boolean(document.querySelector('.cal-list')),
+      listSelected: document.querySelector('[data-action="timetable-view"][data-view="list"]')?.getAttribute('aria-selected'),
+      days: document.querySelectorAll('.cal-list-day').length,
+      grid: Boolean(document.querySelector('.cal-grid-wrap')),
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 2,
+    }));
+    check('phone Calendar defaults to a readable day-by-day List view', phoneCal.list && phoneCal.listSelected === 'true' && phoneCal.days === 7 && !phoneCal.grid && !phoneCal.overflow && !planOverflow, JSON.stringify({ ...phoneCal, planOverflow }));
+    await page.click('[data-action="timetable-view"][data-view="week"]');
+    await page.waitForSelector('.cal-grid-wrap');
+    const weekAgain = await page.evaluate(() => localStorage.getItem('keystone.timetable.view.v1'));
+    check('Calendar view toggle switches back to the Week grid and remembers the choice', weekAgain === 'week');
+    await context.close();
+  }
+
+  // 5c. Open web tab: a different server build shows the New version ready — Reload bar.
+  {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    page.on('pageerror', (error) => { pageErrors.push(String(error).slice(0, 220)); });
+    await page.route('**/api/health', async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.version = '9.9.9';
+      await route.fulfill({ response, json });
+    });
+    await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await onboard(page, 'Update Banner E2E');
+    await page.waitForSelector('.update-ready-bar', { timeout: 10000 });
+    const banner = await page.evaluate(() => ({
+      text: document.querySelector('.update-ready-bar')?.textContent.replace(/\s+/g, ' ').trim() || '',
+      button: document.querySelector('.update-ready-bar [data-action="reload-app"]')?.textContent.replace(/\s+/g, ' ').trim() || '',
+    }));
+    check('open web tab shows New version ready — Reload when the server build differs', /New version ready/i.test(banner.text) && /9\.9\.9/.test(banner.text) && /Reload/.test(banner.button), JSON.stringify(banner));
     await context.close();
   }
 

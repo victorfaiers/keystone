@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const webPkg = join(root, 'web', 'package.json');
@@ -30,6 +31,11 @@ try {
     logLevel: 'silent',
   });
   await import(pathToFileURL(outfile).href);
+  if (process.exitCode !== 1) {
+    // Keep the README and landing page totals in step with the content data.
+    const sync = spawnSync(process.execPath, [join(root, 'scripts', 'sync-content-stats.mjs')], { stdio: 'inherit' });
+    if (sync.status !== 0) process.exitCode = sync.status || 1;
+  }
 } catch (error) {
   console.error('Content check crashed:', error?.message || error);
   process.exitCode = 1;

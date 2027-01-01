@@ -306,3 +306,91 @@ async fn newly_registered_account_cannot_claim_the_admin_email() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "admin_unauthorized");
 }
+
+fn json_admin_request(method: &str, path: &str, token: Option<&str>, body: serde_json::Value) -> axum::http::Request<axum::body::Body> {
+    let mut builder = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json");
+    if let Some(token) = token {
+        builder = builder.header("x-keystone-admin", token);
+    }
+    builder.body(axum::body::Body::from(body.to_string())).unwrap()
+}
+
+#[tokio::test]
+async fn auto_update_is_off_by_default_and_persists_the_switch() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(state_in(&dir, "secret-admin", dir.path()));
+    let (status, body) = call(&app, request("GET", "/api/admin/update", Some("secret-admin"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["auto_update"], false);
+    assert_eq!(body["last_auto_update_at"], serde_json::Value::Null);
+    assert!(body["auto_update_check_seconds"].as_u64().unwrap_or(0) >= 30);
+
+    // Enabling needs a git checkout.
+    let (status, body) = call(
+        &app,
+        json_admin_request("POST", "/api/admin/auto-update", Some("secret-admin"), serde_json::json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "cannot_update");
+
+    // A git checkout accepts the switch and saves it in the data folder.
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    git(&project, &["init", "--quiet"]);
+    let app = build_router(state_in(&dir, "secret-admin", &project));
+    let (status, body) = call(
+        &app,
+        json_admin_request("POST", "/api/admin/auto-update", Some("secret-admin"), serde_json::json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], true);
+    let saved = std::fs::read_to_string(dir.path().join("data").join("auto_update.json")).unwrap();
+    assert!(saved.contains("\"enabled\": true"));
+    let (_, body) = call(&app, request("GET", "/api/admin/update", Some("secret-admin"))).await;
+    assert_eq!(body["auto_update"], true);
+
+    let (status, body) = call(
+        &app,
+        json_admin_request("POST", "/api/admin/auto-update", Some("secret-admin"), serde_json::json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false);
+    let (_, body) = call(&app, request("GET", "/api/admin/update", Some("secret-admin"))).await;
+    assert_eq!(body["auto_update"], false);
+}
+
+#[tokio::test]
+async fn auto_update_switch_requires_admin_auth() {
+    let dir = TempDir::new().unwrap();
+    let app = build_router(state_in(&dir, "secret-admin", dir.path()));
+    let (status, body) = call(
+        &app,
+        json_admin_request("POST", "/api/admin/auto-update", None, serde_json::json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "admin_unauthorized");
+    let (status, body) = call(
+        &app,
+        json_admin_request("POST", "/api/admin/auto-update", Some("wrong"), serde_json::json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"], "admin_unauthorized");
+
+    // Server updates turned off: the switch cannot be turned on.
+    let off = build_router(state_in(&dir, "", dir.path()));
+    let (status, body) = call(
+        &off,
+        json_admin_request("POST", "/api/admin/auto-update", Some("anything"), serde_json::json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "admin_update_disabled");
+}

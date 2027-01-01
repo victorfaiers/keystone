@@ -73,6 +73,9 @@ if [ ! -d web/node_modules ] || [ web/package-lock.json -nt web/node_modules ]; 
   fi
 fi
 
+say "Updating content totals in the README and landing page"
+node scripts/sync-content-stats.mjs
+
 say "Building the web app"
 npm --prefix web run build
 

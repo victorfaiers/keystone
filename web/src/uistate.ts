@@ -158,6 +158,9 @@ export interface Toast {
   id: string;
   message: string;
   kind: 'success' | 'error' | 'info';
+  /** Optional action button on the toast, e.g. Undo. */
+  action?: string;
+  actionLabel?: string;
 }
 
 export type PomodoroMode = 'focus' | 'short' | 'long';
@@ -226,7 +229,7 @@ export interface PapersUi {
 }
 
 export interface ProgressUi {
-  tab: 'overview' | 'mistakes' | 'mocks' | 'planner';
+  tab: 'overview' | 'mistakes' | 'mocks' | 'planner' | 'targets' | 'timing';
   subjectId: string;
   mistakeFilter: 'due' | 'open' | 'resolved';
   showMistakeForm: boolean;
@@ -582,6 +585,8 @@ export interface UIState {
   weeklyEdit: WeeklyBlockDraft | null;
   /** Interactive guided tour step (null = tour closed). */
   tour: { step: number } | null;
+  /** Server version that differs from this open tab's build (empty = up to date). */
+  newVersion: string;
   account: AccountState | null;
   vaultResult: VaultResult | null;
   toasts: Toast[];

@@ -5,9 +5,13 @@ export type CardState = 'new' | 'learning' | 'review' | 'relearning';
 export type Priority = 'low' | 'medium' | 'high';
 export type Route =
   | 'home'
+  | 'plan'
+  | 'timer'
+  | 'study'
+  | 'practice'
+  | 'more'
   | 'subjects'
   | 'subject'
-  | 'study'
   | 'rag'
   | 'knowledge'
   | 'recall'
@@ -21,7 +25,10 @@ export type Route =
   | 'timetable'
   | 'videos'
   | 'answers'
-  | 'social';
+  | 'social'
+  | 'research'
+  | 'examweek'
+  | 'pastpapers';
 export type RagLevel = 'red' | 'amber' | 'green' | 'untested';
 
 export interface Rev {
@@ -733,6 +740,12 @@ export interface ServerUpdateStatus {
   message: string;
   log_tail: string;
   checked_at: string;
+  /** Opt-in: the server updates itself after a new release is pushed to GitHub. */
+  auto_update?: boolean;
+  /** How often the server checks GitHub for a new release while auto-update is on. */
+  auto_update_check_seconds?: number;
+  /** When the last automatic update check ran (ISO time), when known. */
+  last_auto_update_at?: string;
 }
 
 /** Reply from /api/app/update or the GitHub releases fallback. */

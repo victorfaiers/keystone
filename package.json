@@ -1,6 +1,6 @@
 {
   "name": "keystone",
-  "version": "0.1.54",
+  "version": "0.1.55",
   "private": true,
   "description": "Keystone: offline-first GCSE study workspace built in Rust.",
   "scripts": {
@@ -10,6 +10,8 @@
     "start": "bash scripts/start.sh",
     "test": "bash scripts/test.sh",
     "check:content": "node scripts/check-content.mjs",
+    "sync:content": "node scripts/sync-content-stats.mjs",
+    "check:marking": "node scripts/check-marking.mjs",
     "test:e2e": "node scripts/e2e-browser.mjs",
     "update": "bash scripts/update.sh",
     "backup": "bash scripts/backup.sh",

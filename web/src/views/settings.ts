@@ -12,6 +12,7 @@ import { feedbackButton } from './feedback';
 import { deviceSummary, installSteps, pwaInfo } from '../pwa';
 import { aiOwnKeyPanel, aiPlanPanel, notificationsPanel, profileIdentityPanel, profileSocialPanel } from './profileSettings';
 import { emailsPanel, securityPanel } from './account';
+import { isColourBlindMode } from '../accessibility';
 import '../styles/ux-timetable.css';
 
 /** One-line summary of the admin update check for the server admin card. */
@@ -119,6 +120,7 @@ function profilePanel(app: App): string {
 function personalisationPanel(_app: App): string {
   const prefs = loadPrefs();
   const android = isAndroidApp();
+  const colourBlind = isColourBlindMode();
   const themes = [
     ['auto', 'Auto', 'monitor'],
     ['light', 'Light', 'sun'],
@@ -141,8 +143,8 @@ function personalisationPanel(_app: App): string {
     ['recall', 'Recall', 'layers'],
     ['timetable', 'Calendar', 'calendar-days'],
     ['tasks', 'Tasks', 'list-checks'],
-    ['notes', 'Vault', 'notebook-pen'],
-    ['study', 'Study', 'timer'],
+    ['notes', 'Notes', 'notebook-pen'],
+    ['study', 'Study', 'book-open'],
     ['coach', 'Coach', 'compass'],
   ] as const;
   const themeLabel = themes.find(([key]) => key === prefs.theme)?.[1] || 'Dark';
@@ -209,6 +211,24 @@ function personalisationPanel(_app: App): string {
         </div>
       </div>
       <label class="prefs-toggle"><input type="checkbox" ${prefs.reduceMotion ? 'checked' : ''} data-action="pref-set" data-pref="reduceMotion" data-value="${prefs.reduceMotion ? '0' : '1'}" /><span><strong>Reduce motion</strong> — turn off animations and smooth scrolling</span></label>
+    </div>
+    <div class="settings-block pers-block pers-cb-block">
+      <div class="settings-block-head"><h3>${icon('eye')} Colour-blind mode</h3><span>${colourBlind ? 'On' : 'Off'}</span></div>
+      <div class="tt-toggle-row">
+        <button type="button" class="tt-switch ${colourBlind ? 'is-on' : ''}" data-action="cb-toggle" role="switch" aria-checked="${colourBlind}" aria-label="Colour-blind mode">
+          <span class="tt-switch-knob"></span>
+        </button>
+        <div class="tt-toggle-copy">
+          <strong>${colourBlind ? 'Colour-blind mode is on' : 'Colour-blind mode is off'}</strong>
+          <small>Show R, A, G letters and shapes beside red, amber and green marks. Red adds stripes and a circle, amber adds dots and a square, green adds lines and a diamond. Colour is never the only signal.</small>
+        </div>
+      </div>
+      <div class="cb-preview" aria-label="How marks look with colour-blind mode">
+        <span class="cb-preview-chip cb-preview-red"><span class="cb-preview-mark">R</span>Red · revise first</span>
+        <span class="cb-preview-chip cb-preview-amber"><span class="cb-preview-mark">A</span>Amber · one more pass</span>
+        <span class="cb-preview-chip cb-preview-green"><span class="cb-preview-mark">G</span>Green · exam ready</span>
+      </div>
+      <p class="field-help">${icon('info')} <span>Saved on this device. It changes the RAG tracker, subject pages, progress views, charts and the Plan preview.</span></p>
     </div>
     <div class="settings-block pers-block">
       <div class="settings-block-head"><h3>${icon('layout-grid')} Background &amp; corners</h3><span>${esc(patterns.find(([key]) => key === pattern)?.[1] || 'Dots')} · ${esc(corners.find(([key]) => key === corner)?.[1] || 'Rounded')}</span></div>
@@ -308,6 +328,11 @@ function timetablePanel(app: App): string {
       <div class="settings-block-head"><h3>${icon('calendar-days')} Revision timetable</h3><span>On the Calendar</span></div>
       <p class="field-help">${icon('info')} <span>Choose how much each subject matters — <strong>Light</strong>, <strong>Normal</strong>, <strong>High</strong> or <strong>Paused</strong>. Keystone then works out how many revision blocks fill each day and which subjects get the most. Paused subjects stop appearing in Smart Mix and the timetable; flashcards still open by hand.</span></p>
       <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="timetable">${icon('calendar-days')} Edit revision timetable</button>
+    </div>
+    <div class="settings-block">
+      <div class="settings-block-head"><h3>${icon('heart')} Exam week mode</h3><span>Calm plan</span></div>
+      <p class="field-help">${icon('info')} <span>Turn on a minimum-day plan, a load check that warns when a revision day is too full, and a calm card for the night before and the exam room. It works offline and needs no AI.</span></p>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="go" data-route="examweek">${icon('heart')} Open exam week mode</button>
     </div>
   </div>`;
 }
@@ -488,6 +513,11 @@ function aboutPanel(app: App): string {
     </div>
     <div class="about-features">
       ${features.map((f) => `<div class="about-feature"><span>${icon(f.icon)}</span><div><strong>${esc(f.title)}</strong><p>${esc(f.text)}</p></div></div>`).join('')}
+    </div>
+    <div class="settings-block">
+      <div class="settings-block-head"><h3>${icon('circle-play')} Guided tour</h3><span>New navigation</span></div>
+      <p class="field-help">Take the tour again to see what each tab holds: Home, Plan, Timer, Study, Practice and More.</p>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="tour-start">${icon('sparkles')} Replay tutorial</button>
     </div>
     ${touchUI
       ? `<div class="settings-block"><div class="settings-block-head"><h3>${icon('smartphone')} Made for touch</h3><span>Phone and tablet</span></div><p class="field-help">Every button works with a tap. There are no keyboard shortcuts to learn on this device. The timetable, revision plan, notes and practice history stay in sync with your other devices when you are online, and everything works offline.</p></div>`

@@ -185,6 +185,8 @@ export interface QuestionResult {
   confidence?: Confidence;
   answer: string;
   matches?: Record<number, number>;
+  /** Seconds spent on this question. Absent on attempts saved before timing was kept per question. */
+  seconds?: number;
 }
 
 export interface AttemptSummary {
@@ -326,6 +328,7 @@ export function resultForQuestion(attempt: PaperAttempt, q: PaperQuestion): Ques
     confidence: attempt.confidence[q.id],
     answer: attempt.answers[q.id] || '',
     matches: attempt.matches[q.id],
+    seconds: typeof attempt.seconds?.[q.id] === 'number' && attempt.seconds[q.id] > 0 ? attempt.seconds[q.id] : undefined,
   };
 }
 

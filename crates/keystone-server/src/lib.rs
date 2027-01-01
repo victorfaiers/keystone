@@ -955,6 +955,532 @@ pub async fn ai_plan(State(state): State<AppState>, headers: HeaderMap) -> Respo
     }
 }
 
+// ----------------------------- deep research search -----------------------------
+
+#[derive(Deserialize, Debug)]
+pub struct ResearchSearchRequest {
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    queries: Option<Vec<String>>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+struct ResearchSource {
+    id: String,
+    title: String,
+    authors: Vec<String>,
+    year: Option<i32>,
+    venue: String,
+    url: String,
+    #[serde(rename = "abstract")]
+    abstract_text: String,
+    citations: u64,
+    database: String,
+    kind: String,
+    doi: String,
+    open_access: bool,
+}
+
+fn clean_inline_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn clip_text(text: &str, max: usize) -> String {
+    let clean = text.trim();
+    if clean.chars().count() <= max {
+        return clean.to_string();
+    }
+    let mut out: String = clean.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn parse_year(value: Option<&Value>) -> Option<i32> {
+    match value {
+        Some(Value::Number(n)) => n.as_i64().map(|v| v as i32).filter(|y| (1900..=2100).contains(y)),
+        Some(Value::String(s)) => s
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .get(0..4)
+            .and_then(|y| y.parse::<i32>().ok())
+            .filter(|y| (1900..=2100).contains(y)),
+        _ => None,
+    }
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                other => other.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string(),
+            })
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Some(Value::String(s)) => vec![s.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn classify_research_kind(types: &[String], title: &str) -> String {
+    let t = types.join(" ").to_lowercase();
+    let title_l = title.to_lowercase();
+    let review = t.contains("review")
+        || t.contains("meta-analysis")
+        || title_l.contains("systematic review")
+        || title_l.contains("meta-analysis")
+        || title_l.contains("meta analysis");
+    let preprint = t.contains("preprint") || t.contains("posted-content") || title_l.contains("preprint");
+    if preprint && !review {
+        return "preprint".to_string();
+    }
+    if review {
+        return "review".to_string();
+    }
+    if t.contains("journal") || t.contains("article") || t.contains("paper") || t.is_empty() {
+        return "study".to_string();
+    }
+    "other".to_string()
+}
+
+fn parse_europepmc(payload: &Value) -> Vec<ResearchSource> {
+    let items = payload
+        .pointer("/resultList/result")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let title = clean_inline_text(item.get("title").and_then(|v| v.as_str()).unwrap_or(""));
+        if title.is_empty() {
+            continue;
+        }
+        let subtitle = clean_inline_text(item.get("subtitle").and_then(|v| v.as_str()).unwrap_or(""));
+        let title = if !subtitle.is_empty() && !title.to_lowercase().contains(&subtitle.to_lowercase()) {
+            format!("{title}: {subtitle}")
+        } else {
+            title
+        };
+        let authors = item
+            .get("authorString")
+            .and_then(|v| v.as_str())
+            .map(|s| {
+                s.split(',')
+                    .map(|a| a.trim().trim_end_matches('.').to_string())
+                    .filter(|a| !a.is_empty())
+                    .take(4)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let year = parse_year(item.get("pubYear"));
+        let venue = clean_inline_text(item.get("journalTitle").and_then(|v| v.as_str()).unwrap_or(""));
+        let doi = item.get("doi").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+        let pmid = item.get("pmid").and_then(|v| v.as_str()).unwrap_or("");
+        let url = if !doi.is_empty() {
+            format!("https://doi.org/{doi}")
+        } else if !pmid.is_empty() {
+            format!("https://europepmc.org/article/MED/{pmid}")
+        } else {
+            String::new()
+        };
+        let abstract_text = clip_text(
+            &clean_inline_text(item.get("abstractText").and_then(|v| v.as_str()).unwrap_or("")),
+            700,
+        );
+        let citations = item.get("citedByCount").and_then(|v| v.as_u64()).unwrap_or(0);
+        let types = string_list(item.pointer("/pubTypeList/pubType"));
+        let kind = classify_research_kind(&types, &title);
+        let open_access = match item.get("isOpenAccess") {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(s)) => s.eq_ignore_ascii_case("y") || s.eq_ignore_ascii_case("true"),
+            _ => false,
+        };
+        let id = if !pmid.is_empty() {
+            format!("pubmed-{pmid}")
+        } else if !doi.is_empty() {
+            format!("doi-{doi}")
+        } else {
+            format!("epmc-{i}")
+        };
+        out.push(ResearchSource { id, title, authors, year, venue, url, abstract_text, citations, database: "PubMed".into(), kind, doi, open_access });
+    }
+    out
+}
+
+fn openalex_abstract(inv: &Value) -> String {
+    let Some(map) = inv.as_object() else {
+        return String::new();
+    };
+    let mut words: Vec<(usize, String)> = Vec::new();
+    for (word, positions) in map {
+        if let Some(list) = positions.as_array() {
+            for p in list {
+                if let Some(pos) = p.as_u64() {
+                    words.push((pos as usize, word.clone()));
+                }
+            }
+        }
+    }
+    words.sort_by_key(|(pos, _)| *pos);
+    words.into_iter().map(|(_, w)| w).collect::<Vec<_>>().join(" ")
+}
+
+fn parse_openalex(payload: &Value) -> Vec<ResearchSource> {
+    let items = payload.get("results").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for item in &items {
+        if item.get("is_retracted").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
+        let title = clean_inline_text(
+            item.get("display_name")
+                .or_else(|| item.get("title"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        );
+        if title.is_empty() {
+            continue;
+        }
+        let authors = item
+            .get("authorships")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|a| a.pointer("/author/display_name").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                    .take(4)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let year = parse_year(item.get("publication_year"));
+        let venue = item
+            .pointer("/primary_location/source/display_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let doi = item
+            .get("doi")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches("https://doi.org/")
+            .trim_start_matches("http://doi.org/")
+            .to_lowercase();
+        let landing = item.pointer("/primary_location/landing_page_url").and_then(|v| v.as_str()).unwrap_or("");
+        let url = if !doi.is_empty() {
+            format!("https://doi.org/{doi}")
+        } else if !landing.is_empty() {
+            landing.to_string()
+        } else {
+            item.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string()
+        };
+        let inv = item.get("abstract_inverted_index");
+        let abstract_text = clip_text(&inv.map(openalex_abstract).unwrap_or_default(), 700);
+        let citations = item.get("cited_by_count").and_then(|v| v.as_u64()).unwrap_or(0);
+        let types = vec![item.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string()];
+        let kind = classify_research_kind(&types, &title);
+        let open_access = item.pointer("/open_access/is_oa").and_then(|v| v.as_bool()).unwrap_or(false);
+        let raw_id = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.rsplit('/').next().unwrap_or(s).to_string())
+            .unwrap_or_else(|| format!("doi-{doi}"));
+        out.push(ResearchSource {
+            id: format!("openalex-{raw_id}"),
+            title,
+            authors,
+            year,
+            venue,
+            url,
+            abstract_text,
+            citations,
+            database: "OpenAlex".into(),
+            kind,
+            doi,
+            open_access,
+        });
+    }
+    out
+}
+
+fn parse_semantic_scholar(payload: &Value) -> Vec<ResearchSource> {
+    let items = payload.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let title = clean_inline_text(item.get("title").and_then(|v| v.as_str()).unwrap_or(""));
+        if title.is_empty() {
+            continue;
+        }
+        let authors = item
+            .get("authors")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|a| a.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                    .take(4)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let year = parse_year(item.get("year"));
+        let venue = item.get("venue").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let doi = item.pointer("/externalIds/DOI").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+        let url = item
+            .get("url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| if !doi.is_empty() { format!("https://doi.org/{doi}") } else { String::new() });
+        let abstract_text = clip_text(&clean_inline_text(item.get("abstract").and_then(|v| v.as_str()).unwrap_or("")), 700);
+        let citations = item.get("citationCount").and_then(|v| v.as_u64()).unwrap_or(0);
+        let types = string_list(item.get("publicationTypes"));
+        let kind = classify_research_kind(&types, &title);
+        let open_access = item.get("isOpenAccess").and_then(|v| v.as_bool()).unwrap_or(false)
+            || item.get("openAccessPdf").map(|v| !v.is_null()).unwrap_or(false);
+        let id = item
+            .get("paperId")
+            .and_then(|v| v.as_str())
+            .map(|s| format!("s2-{s}"))
+            .unwrap_or_else(|| format!("s2-{i}-{doi}"));
+        out.push(ResearchSource { id, title, authors, year, venue, url, abstract_text, citations, database: "Semantic Scholar".into(), kind, doi, open_access });
+    }
+    out
+}
+
+fn normalise_research_title(title: &str) -> String {
+    title.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(100).collect()
+}
+
+fn research_rank_score(src: &ResearchSource) -> i64 {
+    let base: i64 = match src.kind.as_str() {
+        // Reviews and meta-analyses always rank above single studies.
+        "review" => 1000,
+        "study" => 180,
+        "other" => 80,
+        _ => 40,
+    };
+    let cites = if src.citations == 0 {
+        0
+    } else {
+        (((src.citations as f64) + 1.0).ln() * 60.0) as i64
+    };
+    let current_year = chrono::Utc::now().format("%Y").to_string().parse::<i64>().unwrap_or(2026);
+    let recency = src
+        .year
+        .map(|y| {
+            let age = (current_year - y as i64).clamp(0, 12);
+            (12 - age) * 5
+        })
+        .unwrap_or(0);
+    base + cites + recency + if src.open_access { 15 } else { 0 } + if !src.abstract_text.is_empty() { 20 } else { 0 }
+}
+
+fn merge_and_rank_sources(sources: Vec<ResearchSource>, limit: usize) -> Vec<ResearchSource> {
+    let mut merged: Vec<ResearchSource> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for src in sources {
+        let key = if src.doi.is_empty() {
+            format!("t:{}", normalise_research_title(&src.title))
+        } else {
+            format!("d:{}", src.doi)
+        };
+        if key == "t:" {
+            continue;
+        }
+        if let Some(&i) = index.get(&key) {
+            let existing = &mut merged[i];
+            if existing.abstract_text.is_empty() && !src.abstract_text.is_empty() {
+                existing.abstract_text = src.abstract_text;
+            }
+            if existing.citations < src.citations {
+                existing.citations = src.citations;
+            }
+            if existing.authors.is_empty() && !src.authors.is_empty() {
+                existing.authors = src.authors;
+            }
+            if existing.year.is_none() {
+                existing.year = src.year;
+            }
+            if existing.venue.is_empty() && !src.venue.is_empty() {
+                existing.venue = src.venue;
+            }
+            if existing.url.is_empty() && !src.url.is_empty() {
+                existing.url = src.url;
+            }
+            existing.open_access = existing.open_access || src.open_access;
+            if src.kind == "review" && existing.kind != "review" {
+                existing.kind = "review".into();
+            }
+            if src.database == "PubMed" {
+                existing.database = "PubMed".into();
+            }
+        } else {
+            index.insert(key, merged.len());
+            merged.push(src);
+        }
+    }
+    merged.sort_by(|a, b| {
+        research_rank_score(b)
+            .cmp(&research_rank_score(a))
+            .then_with(|| b.year.unwrap_or(0).cmp(&a.year.unwrap_or(0)))
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    merged.truncate(limit.max(1));
+    merged
+}
+
+fn research_user_agent() -> String {
+    format!("Keystone/{} (https://keystone.ddnsfree.com)", keystone_core::VERSION)
+}
+
+async fn fetch_europepmc(http: &reqwest::Client, query: &str) -> Vec<ResearchSource> {
+    let Ok(mut url) = reqwest::Url::parse("https://www.ebi.ac.uk/europepmc/webservices/rest/search") else {
+        return Vec::new();
+    };
+    url.query_pairs_mut()
+        .append_pair("query", query)
+        .append_pair("format", "json")
+        .append_pair("pageSize", "8")
+        .append_pair("resultType", "core");
+    let res = http
+        .get(url)
+        .header("user-agent", research_user_agent())
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await;
+    match res {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.map(|v| parse_europepmc(&v)).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+async fn fetch_openalex(http: &reqwest::Client, query: &str) -> Vec<ResearchSource> {
+    let Ok(mut url) = reqwest::Url::parse("https://api.openalex.org/works") else {
+        return Vec::new();
+    };
+    url.query_pairs_mut().append_pair("search", query).append_pair("per-page", "8");
+    let res = http
+        .get(url)
+        .header("user-agent", research_user_agent())
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await;
+    match res {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.map(|v| parse_openalex(&v)).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+async fn fetch_semantic_scholar(http: &reqwest::Client, query: &str) -> Vec<ResearchSource> {
+    let Ok(mut url) = reqwest::Url::parse("https://api.semanticscholar.org/graph/v1/paper/search") else {
+        return Vec::new();
+    };
+    url.query_pairs_mut()
+        .append_pair("query", query)
+        .append_pair("limit", "6")
+        .append_pair("fields", "title,abstract,year,venue,authors,citationCount,url,externalIds,publicationTypes,isOpenAccess,openAccessPdf");
+    let res = http
+        .get(url)
+        .header("user-agent", research_user_agent())
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await;
+    match res {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.map(|v| parse_semantic_scholar(&v)).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn normalise_research_queries(req: &ResearchSearchRequest) -> Result<Vec<String>, (&'static str, &'static str)> {
+    let mut list: Vec<String> = Vec::new();
+    if let Some(q) = &req.query {
+        list.push(q.clone());
+    }
+    if let Some(qs) = &req.queries {
+        for q in qs {
+            list.push(q.clone());
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for raw in list {
+        let q = raw.trim().to_string();
+        let len = q.chars().count();
+        if len < 2 || len > 300 {
+            return Err(("invalid_query", "Each research query must be between 2 and 300 characters."));
+        }
+        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(&q)) {
+            out.push(q);
+        }
+    }
+    if out.is_empty() {
+        return Err(("invalid_query", "Add a question or topic to research."));
+    }
+    if out.len() > 4 {
+        return Err(("too_many_queries", "Send at most 4 research queries at once."));
+    }
+    Ok(out)
+}
+
+/// Search free scholarly databases (PubMed via Europe PMC, OpenAlex, Semantic Scholar) for
+/// a question and return ranked, de-duplicated sources with abstracts for the Deep research
+/// synthesis. Signed-in accounts only.
+pub async fn research_search(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<ResearchSearchRequest>) -> Response {
+    if let Err(response) = require_account(&state, &headers) {
+        return response;
+    }
+    let queries = match normalise_research_queries(&req) {
+        Ok(list) => list,
+        Err((code, message)) => return error_json(StatusCode::BAD_REQUEST, code, message),
+    };
+    let limit = req.limit.unwrap_or(10).clamp(4, 16);
+    let mut all: Vec<ResearchSource> = Vec::new();
+    for query in &queries {
+        let (pubmed, openalex, scholar) = tokio::join!(
+            fetch_europepmc(&state.http, query),
+            fetch_openalex(&state.http, query),
+            fetch_semantic_scholar(&state.http, query)
+        );
+        all.extend(pubmed);
+        all.extend(openalex);
+        all.extend(scholar);
+    }
+    let sources = merge_and_rank_sources(all, limit);
+    let note = if sources.is_empty() {
+        "The research databases did not answer. Check the connection and try again in a moment."
+    } else {
+        ""
+    };
+    Json(json!({
+        "ok": true,
+        "count": sources.len(),
+        "query": queries.join(" | "),
+        "note": note,
+        "sources": sources,
+    }))
+    .into_response()
+}
+
 // ----------------------------- accounts (website login) -----------------------------
 
 #[derive(Deserialize, Debug)]
@@ -3130,6 +3656,10 @@ fn admin_repo_status(state: &AppState) -> Value {
         "log_tail": update_log_tail(&state.data_dir),
         "checked_at": chrono::Utc::now().to_rfc3339(),
     });
+    let auto_cfg = load_auto_update_config(state);
+    reply["auto_update"] = json!(auto_cfg.enabled);
+    reply["auto_update_check_seconds"] = json!(auto_update_check_seconds());
+    reply["last_auto_update_at"] = json!(auto_cfg.last_checked_at);
     if !dir.join(".git").exists() {
         reply["message"] = json!("The server folder is not a git checkout. Run the server from a clone of the GitHub repository to update from Settings.");
         return reply;
@@ -3234,6 +3764,182 @@ fn spawn_update_script(state: &AppState, log_path: &FsPath) -> Result<std::proce
         .stderr(Stdio::from(log_err))
         .env("KEYSTONE_SKIP_VERSION_BUMP", "1");
     cmd.spawn().map_err(|e| format!("Could not start the update script: {e}"))
+}
+
+// ----------------------------- automatic server update -----------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+struct AutoUpdateConfig {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    last_checked_at: Option<String>,
+}
+
+fn auto_update_config_path(state: &AppState) -> PathBuf {
+    state.data_dir.join("auto_update.json")
+}
+
+fn load_auto_update_config(state: &AppState) -> AutoUpdateConfig {
+    std::fs::read(auto_update_config_path(state))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<AutoUpdateConfig>(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_auto_update_config(state: &AppState, cfg: &AutoUpdateConfig) -> Result<(), String> {
+    let path = auto_update_config_path(state);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    }
+    let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, format!("{text}\n")).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Could not save {}: {e}", path.display())
+    })
+}
+
+/// How often the background worker checks GitHub while auto-update is on (default 5 minutes).
+fn auto_update_check_seconds() -> u64 {
+    std::env::var("KEYSTONE_AUTO_UPDATE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|secs| secs.max(30))
+        .unwrap_or(300)
+}
+
+/// True only when an automatic update should start now.
+fn should_auto_update(enabled: bool, admin_enabled: bool, in_progress: bool, can_update: bool, update_available: bool, dirty: bool) -> bool {
+    enabled && admin_enabled && !in_progress && can_update && update_available && !dirty
+}
+
+#[derive(Deserialize, Debug)]
+pub struct AutoUpdateRequest {
+    pub enabled: bool,
+}
+
+/// Auth for turning auto-update off: allowed for an admin even when server updates were disabled.
+fn admin_off_authorized(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    if let Some(token) = session_token(headers) {
+        if let Ok(Some(account)) = state.db.account_for_session(&token) {
+            if can_admin(state, &account) {
+                return Ok(());
+            }
+        }
+    }
+    let given = headers.get("x-keystone-admin").and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    if !state.admin_token.is_empty() && constant_time_eq(given.as_bytes(), state.admin_token.as_bytes()) {
+        return Ok(());
+    }
+    Err(error_json(StatusCode::UNAUTHORIZED, "admin_unauthorized", "Sign in as the server admin or enter the admin token."))
+}
+
+/// Turn the opt-in "Update after release" switch on or off (server admin only).
+pub async fn admin_auto_update_set(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<AutoUpdateRequest>) -> Response {
+    if req.enabled {
+        if let Err(response) = admin_authorized(&state, &headers) {
+            return response;
+        }
+        if !state.app_dir.join(".git").exists() {
+            return error_json(
+                StatusCode::CONFLICT,
+                "cannot_update",
+                "The server folder is not a git checkout, so it cannot update from GitHub. Run the server from a clone of the repository first.",
+            );
+        }
+    } else if let Err(response) = admin_off_authorized(&state, &headers) {
+        return response;
+    }
+    let mut cfg = load_auto_update_config(&state);
+    cfg.enabled = req.enabled;
+    if let Err(message) = save_auto_update_config(&state, &cfg) {
+        return error_json(StatusCode::INTERNAL_SERVER_ERROR, "auto_update_save_failed", message);
+    }
+    let minutes = auto_update_check_seconds() / 60;
+    let message = if req.enabled {
+        format!("Update after release is on. Keystone checks GitHub every {minutes} minutes, backs up the database, rebuilds and restarts when a new release is ready.")
+    } else {
+        "Update after release is off.".to_string()
+    };
+    Json(json!({ "ok": true, "enabled": req.enabled, "message": message })).into_response()
+}
+
+/// Start the update script for an automatic update, reusing the admin update path.
+fn launch_auto_update(state: &AppState) -> Result<(), String> {
+    let script = state.app_dir.join("scripts").join("update.sh");
+    if !script.is_file() {
+        return Err("The update script was not found in the server folder.".into());
+    }
+    let log_path = state.data_dir.join("update.log");
+    let _ = std::fs::create_dir_all(&state.data_dir);
+    if let Ok(mut guard) = state.updating_since.lock() {
+        *guard = Some(Instant::now());
+    }
+    match spawn_update_script(state, &log_path) {
+        Ok(mut child) => {
+            let flag = state.updating_since.clone();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+                if let Ok(mut guard) = flag.lock() {
+                    *guard = None;
+                }
+            });
+            Ok(())
+        }
+        Err(message) => {
+            if let Ok(mut guard) = state.updating_since.lock() {
+                *guard = None;
+            }
+            Err(message)
+        }
+    }
+}
+
+/// One background check: if the opt-in switch is on and GitHub has a newer release, update.
+async fn auto_update_tick(state: &AppState) {
+    if !admin_update_enabled(state) {
+        return;
+    }
+    let cfg = load_auto_update_config(state);
+    if !cfg.enabled || update_in_progress(state) {
+        return;
+    }
+    let status = {
+        let state = state.clone();
+        match tokio::task::spawn_blocking(move || admin_repo_status(&state)).await {
+            Ok(value) => value,
+            Err(_) => return,
+        }
+    };
+    let can_update = status.get("can_update").and_then(|v| v.as_bool()).unwrap_or(false);
+    let available = status.get("update_available").and_then(|v| v.as_bool()).unwrap_or(false);
+    let dirty = status.get("dirty").and_then(|v| v.as_bool()).unwrap_or(true);
+    let mut next = load_auto_update_config(state);
+    next.last_checked_at = Some(chrono::Utc::now().to_rfc3339());
+    let _ = save_auto_update_config(state, &next);
+    if !should_auto_update(next.enabled, admin_update_enabled(state), update_in_progress(state), can_update, available, dirty) {
+        return;
+    }
+    let latest = status.get("latest_version").and_then(|v| v.as_str()).unwrap_or("newer");
+    println!("Auto-update: newer release v{latest} found; backing up, rebuilding and restarting.");
+    if let Err(message) = launch_auto_update(state) {
+        eprintln!("Auto-update could not start: {message}");
+    }
+}
+
+/// Background worker for the opt-in "Update after release" switch. Never blocks startup.
+pub fn spawn_auto_update_worker(state: AppState) {
+    tokio::spawn(async move {
+        let period = Duration::from_secs(auto_update_check_seconds());
+        // Give the server time to finish starting before the first check.
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        loop {
+            auto_update_tick(&state).await;
+            tokio::time::sleep(period).await;
+        }
+    });
 }
 
 /// Pull the newest GitHub code, back up, rebuild and restart the server.
@@ -4114,6 +4820,8 @@ pub fn api_router(state: AppState) -> Router {
         .route("/api/downloads", get(downloads))
         .route("/api/app/update", get(app_update))
         .route("/api/admin/update", get(admin_update_status).post(admin_update_start))
+        .route("/api/admin/auto-update", post(admin_auto_update_set))
+        .route("/api/research/search", post(research_search))
         .route("/downloads/{file}", get(download_file))
         .route("/downloads/github/{file}", get(download_github))
         .route("/api/sync", post(sync))
@@ -4379,5 +5087,159 @@ mod android_update_choice_tests {
         );
         assert_eq!(offline.len(), 1);
         assert_eq!(offline[0]["url"], "/downloads/Keystone-0.1.0-android.apk");
+    }
+}
+
+#[cfg(test)]
+mod auto_update_and_research_tests {
+    use super::*;
+
+    #[test]
+    fn auto_update_needs_every_condition() {
+        assert!(should_auto_update(true, true, false, true, true, false));
+        assert!(!should_auto_update(false, true, false, true, true, false));
+        assert!(!should_auto_update(true, false, false, true, true, false));
+        assert!(!should_auto_update(true, true, true, true, true, false));
+        assert!(!should_auto_update(true, true, false, false, true, false));
+        assert!(!should_auto_update(true, true, false, true, false, false));
+        assert!(!should_auto_update(true, true, false, true, true, true));
+    }
+
+    #[test]
+    fn auto_update_config_round_trips_and_defaults_to_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(dir.path().join("data"), dir.path().join("web"), AiConfig::new("http://127.0.0.1:1/v1", "", "auto", 5));
+        assert!(!load_auto_update_config(&state).enabled);
+        let cfg = AutoUpdateConfig { enabled: true, last_checked_at: Some("2027-01-01T00:00:00Z".into()) };
+        save_auto_update_config(&state, &cfg).unwrap();
+        let loaded = load_auto_update_config(&state);
+        assert!(loaded.enabled);
+        assert_eq!(loaded.last_checked_at.as_deref(), Some("2027-01-01T00:00:00Z"));
+        assert!(auto_update_config_path(&state).is_file());
+        // A corrupt file falls back to the safe default (off).
+        std::fs::write(auto_update_config_path(&state), "not json").unwrap();
+        assert!(!load_auto_update_config(&state).enabled);
+    }
+
+    #[test]
+    fn research_queries_are_validated_and_deduplicated() {
+        let req = |q: Option<&str>, qs: Option<Vec<&str>>| ResearchSearchRequest {
+            query: q.map(|s| s.to_string()),
+            queries: qs.map(|list| list.into_iter().map(|s| s.to_string()).collect()),
+            limit: None,
+        };
+        assert_eq!(normalise_research_queries(&req(Some(" spaced practice "), None)).unwrap(), vec!["spaced practice"]);
+        assert_eq!(
+            normalise_research_queries(&req(Some("spaced practice"), Some(vec!["Spaced Practice", "retrieval practice"]))).unwrap(),
+            vec!["spaced practice", "retrieval practice"]
+        );
+        assert_eq!(normalise_research_queries(&req(Some("x"), None)).unwrap_err().0, "invalid_query");
+        assert_eq!(normalise_research_queries(&req(None, None)).unwrap_err().0, "invalid_query");
+        assert_eq!(
+            normalise_research_queries(&req(None, Some(vec!["one", "two", "three", "four", "five"]))).unwrap_err().0,
+            "too_many_queries"
+        );
+        let long = "a".repeat(301);
+        assert_eq!(normalise_research_queries(&req(Some(&long), None)).unwrap_err().0, "invalid_query");
+    }
+
+    #[test]
+    fn europepmc_results_are_parsed_with_abstracts_and_reviews() {
+        let payload = json!({
+            "resultList": { "result": [
+                {
+                    "pmid": "12345", "doi": "10.1000/ABC", "title": "Spaced retrieval <i>practice</i> and long-term learning",
+                    "authorString": "Smith J, Jones A, Brown B, White C, Green D, Black E.",
+                    "pubYear": "2024", "journalTitle": "Educational Psychology Review", "citedByCount": 120,
+                    "abstractText": "<h4>Background</h4> Testing improves recall.",
+                    "pubTypeList": { "pubType": ["Review", "Journal Article"] }, "isOpenAccess": "Y"
+                },
+                { "pmid": "", "title": "" }
+            ] }
+        });
+        let sources = parse_europepmc(&payload);
+        assert_eq!(sources.len(), 1);
+        let s = &sources[0];
+        assert_eq!(s.database, "PubMed");
+        assert_eq!(s.title, "Spaced retrieval practice and long-term learning");
+        assert_eq!(s.authors.len(), 4);
+        assert_eq!(s.year, Some(2024));
+        assert_eq!(s.citations, 120);
+        assert_eq!(s.kind, "review");
+        assert!(s.open_access);
+        assert_eq!(s.doi, "10.1000/abc");
+        assert_eq!(s.url, "https://doi.org/10.1000/abc");
+        assert_eq!(s.abstract_text, "Background Testing improves recall.");
+        assert_eq!(s.id, "pubmed-12345");
+    }
+
+    #[test]
+    fn openalex_results_rebuild_the_abstract_and_skip_retracted_work() {
+        let payload = json!({
+            "results": [
+                {
+                    "id": "https://openalex.org/W123", "display_name": "Interleaved practice in GCSE mathematics",
+                    "publication_year": 2021, "cited_by_count": 55, "doi": "https://doi.org/10.1000/xyz", "type": "article",
+                    "is_retracted": false, "open_access": { "is_oa": true },
+                    "authorships": [{ "author": { "display_name": "Ada Lovelace" } }],
+                    "primary_location": { "source": { "display_name": "British Journal of Educational Psychology" } },
+                    "abstract_inverted_index": { "Practice": [0], "matters": [1] }
+                },
+                { "id": "https://openalex.org/W999", "display_name": "Retracted study", "is_retracted": true }
+            ]
+        });
+        let sources = parse_openalex(&payload);
+        assert_eq!(sources.len(), 1);
+        let s = &sources[0];
+        assert_eq!(s.database, "OpenAlex");
+        assert_eq!(s.abstract_text, "Practice matters");
+        assert_eq!(s.doi, "10.1000/xyz");
+        assert_eq!(s.kind, "study");
+        assert_eq!(s.authors, vec!["Ada Lovelace"]);
+        assert_eq!(s.url, "https://doi.org/10.1000/xyz");
+        assert_eq!(s.id, "openalex-W123");
+    }
+
+    #[test]
+    fn semantic_scholar_results_are_parsed() {
+        let payload = json!({
+            "data": [{
+                "paperId": "abc123", "title": "Sleep and exam performance in adolescents", "year": 2023, "venue": "Journal of Sleep Research",
+                "abstract": "More sleep predicted better scores.", "citationCount": 31, "url": "https://www.semanticscholar.org/paper/abc123",
+                "authors": [{ "name": "A. One" }, { "name": "B. Two" }], "externalIds": { "DOI": "10.1000/SLEEP" },
+                "publicationTypes": ["JournalArticle"], "isOpenAccess": false, "openAccessPdf": null
+            }]
+        });
+        let sources = parse_semantic_scholar(&payload);
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].database, "Semantic Scholar");
+        assert_eq!(sources[0].kind, "study");
+        assert_eq!(sources[0].citations, 31);
+        assert_eq!(sources[0].doi, "10.1000/sleep");
+    }
+
+    #[test]
+    fn merge_ranks_reviews_first_and_removes_duplicates() {
+        let study = ResearchSource {
+            id: "a".into(), title: "Spaced practice trial".into(), authors: vec![], year: Some(2024), venue: "Journal".into(),
+            url: "https://doi.org/10.1/x".into(), abstract_text: String::new(), citations: 5, database: "OpenAlex".into(),
+            kind: "study".into(), doi: "10.1/x".into(), open_access: false,
+        };
+        let dup = ResearchSource { id: "b".into(), database: "PubMed".into(), citations: 90, abstract_text: "An abstract.".into(), open_access: true, ..study.clone() };
+        let review = ResearchSource {
+            id: "c".into(), title: "A systematic review of retrieval practice".into(), authors: vec!["R".into()], year: Some(2023), venue: "Review Journal".into(),
+            url: "https://doi.org/10.1/r".into(), abstract_text: "Review abstract.".into(), citations: 2, database: "OpenAlex".into(),
+            kind: "review".into(), doi: "10.1/r".into(), open_access: true,
+        };
+        let preprint = ResearchSource { id: "d".into(), title: "A preprint".into(), kind: "preprint".into(), doi: "10.1/p".into(), ..study.clone() };
+        let merged = merge_and_rank_sources(vec![study, dup, review, preprint], 10);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].kind, "review");
+        let combined = merged.iter().find(|s| s.doi == "10.1/x").unwrap();
+        assert_eq!(combined.citations, 90);
+        assert_eq!(combined.abstract_text, "An abstract.");
+        assert!(combined.open_access);
+        assert_eq!(combined.database, "PubMed");
+        assert_eq!(merge_and_rank_sources(merged, 2).len(), 2);
     }
 }

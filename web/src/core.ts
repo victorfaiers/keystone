@@ -326,7 +326,7 @@ export function restoreLocalBackup(id: string): Workspace {
  * Used when a student signs out on a shared computer, so the next student starts clean.
  */
 export function clearDeviceWorkspace(): void {
-  const drop = new Set<string>([STORAGE.state, STORAGE.sync, STORAGE.ui, STORAGE.touched, STORAGE.snapshot, 'keystone.ai.v1', 'keystone.pending-restore.v1', 'keystone.ui.prefs.v1', 'keystone.ui.notices.v1', 'keystone.music.v1']);
+  const drop = new Set<string>([STORAGE.state, STORAGE.sync, STORAGE.ui, STORAGE.touched, STORAGE.snapshot, 'keystone.ai.v1', 'keystone.pending-restore.v1', 'keystone.ui.prefs.v1', 'keystone.ui.notices.v1', 'keystone.music.v1', 'keystone.targets.v1', 'keystone.pastpapers.v1', 'keystone.pastpapers.view.v1', 'keystone.examweek.v1', 'keystone.cb.v1', 'keystone.timetable.view.v1']);
   try {
     for (let i = 0; i < localStorage.length; i += 1) {
       const key = localStorage.key(i);
@@ -1259,6 +1259,23 @@ export async function startServerUpdate(): Promise<{ started: boolean; message?:
     started: Boolean(data.started),
     message: typeof data.message === 'string' ? data.message : '',
   };
+}
+
+/** Turn the opt-in "Update after release" switch on or off (server admin account only). */
+export async function setServerAutoUpdate(enabled: boolean): Promise<{ enabled: boolean; message?: string }> {
+  let res: Response;
+  try {
+    res = await adminFetch('/api/admin/auto-update', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+  } catch {
+    throw new Error('Could not reach the Keystone server.');
+  }
+  const data = await apiJson(res);
+  if (!res.ok) throw new Error(apiMessage(data, 'Could not change the update setting.'));
+  return { enabled: Boolean(data.enabled), message: typeof data.message === 'string' ? data.message : '' };
 }
 
 // ----------------------------- app updates -----------------------------

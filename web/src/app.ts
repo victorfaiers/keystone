@@ -66,8 +66,12 @@ import { syncAppIcon } from './appIcon';
 import { pomoTargetText } from './views/pomodoro';
 import { renderCalendarEventModal, renderCalendarPickModal, renderCalendarTipsModal, renderRevisionBlockModal, renderRevisionPlanModal, renderTimetable, renderTimetableGuideModal, renderTimetableImportModal, renderWeeklyPlanModal } from './views/timetable';
 import { bindWeeklyPlanDrag } from './weeklyPlanDrag';
-import { bindTour, mountTour, renderTour } from './tour';
+import { bindTour, maybeStartTour, mountTour, renderTour } from './tour';
 import { renderMoreMenu } from './views/more';
+import { renderPlanMenu, renderStudyMenu, renderPracticeMenu, renderMorePage } from './views/menus';
+import { renderResearch } from './views/research';
+import { renderExamWeek } from './views/examweek';
+import { renderPastPapers } from './views/pastpapers';
 import {
   calendarDragEnd, calendarDragOver, calendarDragStart, calendarDrop, completeFocusBlock, handleStudyAction, handleStudyChange,
   handleStudyForm, handleStudyInput, handleStudyKeydown, loadPaperResults, updateCoverTimer, updatePaperTimer,
@@ -82,45 +86,22 @@ import { studyStats } from './studyStats';
 import { badgeCount, checkStudyBlocks, initNotifications, notificationsOnResume, notifyUpdateAvailable } from './notifications';
 import { profileBoot, profileOnReconnect } from './actions-profile';
 
-const ROUTES: Route[] = ['home', 'timetable', 'subjects', 'subject', 'study', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'coach', 'notes', 'tasks', 'focus', 'videos', 'answers', 'social'];
+const ROUTES: Route[] = ['home', 'plan', 'timer', 'study', 'practice', 'more', 'timetable', 'subjects', 'subject', 'rag', 'knowledge', 'recall', 'papers', 'progress', 'tutor', 'coach', 'notes', 'tasks', 'focus', 'videos', 'answers', 'social', 'research', 'examweek', 'pastpapers'];
+
+const CORE_NAV: { route: Route; label: string; icon: string }[] = [
+  { route: 'home', label: 'Home', icon: 'house' },
+  { route: 'plan', label: 'Plan', icon: 'list-checks' },
+  { route: 'timer', label: 'Timer', icon: 'timer' },
+  { route: 'study', label: 'Study', icon: 'book-open' },
+  { route: 'practice', label: 'Practice', icon: 'clipboard-check' },
+  { route: 'more', label: 'More', icon: 'layout-grid' },
+];
 
 const NAV_GROUPS: { label: string; items: { route: Route; label: string; icon: string }[] }[] = [
-  {
-    label: 'Plan',
-    items: [
-      { route: 'home', label: 'Home', icon: 'house' },
-      { route: 'tasks', label: 'Tasks', icon: 'list-checks' },
-      { route: 'timetable', label: 'Calendar', icon: 'calendar-days' },
-      { route: 'study', label: 'Study', icon: 'timer' },
-    ],
-  },
-  {
-    label: 'Learn',
-    items: [
-      { route: 'subjects', label: 'Subjects', icon: 'library' },
-      { route: 'videos', label: 'Videos', icon: 'clapperboard' },
-      { route: 'answers', label: 'Model answers', icon: 'award' },
-      { route: 'papers', label: 'Practice', icon: 'clipboard-check' },
-      { route: 'notes', label: 'Vault', icon: 'notebook-pen' },
-      { route: 'tutor', label: 'Tutor', icon: 'sparkles' },
-      { route: 'coach', label: 'Coach', icon: 'compass' },
-    ],
-  },
-  {
-    label: 'Connect',
-    items: [
-      { route: 'social', label: 'Social', icon: 'users' },
-    ],
-  },
+  { label: '', items: CORE_NAV },
 ];
 
-const MOBILE_NAV: { route: Route | 'menu'; label: string; icon: string }[] = [
-  { route: 'home', label: 'Home', icon: 'house' },
-  { route: 'tasks', label: 'Tasks', icon: 'list-checks' },
-  { route: 'timetable', label: 'Calendar', icon: 'calendar-days' },
-  { route: 'subjects', label: 'Subjects', icon: 'library' },
-  { route: 'menu', label: 'More', icon: 'menu' },
-];
+const MOBILE_NAV: { route: Route; label: string; icon: string }[] = CORE_NAV;
 
 /** True inside the Android app shell (set on <html data-platform="android"> by main.ts). */
 function isAndroidPlatform(): boolean {
@@ -141,7 +122,7 @@ export class App {
   ws!: Workspace;
   catalog: Subject[] = [];
   analytics: Analytics = emptyAnalytics();
-  version = '0.1.54';
+  version = '0.1.55';
   serverInfo: ServerInfo | null = null;
   ui!: UIState;
   root: HTMLElement;
@@ -382,19 +363,56 @@ export class App {
           // Installed app: offer the in-app popup that installs the new build, never a page refresh.
           if (serverNewer) void checkAppUpdate(this);
         } else {
-          this.toast(
-            serverNewer
-              ? `A newer Keystone is on the server (v${serverInfo.version}). This app is v${this.version}. Reload the page to get the update.`
-              : `This app is v${this.version} but the server is v${serverInfo.version}. Reload the page after the server updates to get the matching version.`,
-            'info',
-          );
+          // Open web tab: show the "New version ready — Reload" bar until the page is reloaded.
+          this.ui.newVersion = serverInfo.version;
           if (serverNewer) void notifyUpdateAvailable(this, serverInfo.version);
+          if (!this.isTyping() && !this.ui.onboarding && !this.ui.authGate && !this.ui.tour) this.render();
         }
       }
       if (this.ui.modal === 'settings' || this.ui.route === 'tutor') {
         if (!this.isTyping()) this.render();
       }
     }
+    // Guided tour: show once per user. Wait a moment so the first paint settles first.
+    window.setTimeout(() => this.maybeAutoStartTour(), 500);
+    // Open web tabs check for a new server build while they stay open.
+    if (!isAppShell()) window.setInterval(() => void this.pollServerVersion(), 5 * 60 * 1000);
+  }
+
+  /** Show the guided tour once per user, if this user has not seen it yet. */
+  maybeAutoStartTour(): void {
+    if (!maybeStartTour(this)) return;
+    if (this.ui.route !== 'home') this.go('home');
+    else this.render();
+  }
+
+  /**
+   * Open web tabs keep running the code they loaded with. Check the server version now and then
+   * so an old tab shows the "New version ready — Reload" bar instead of stale code and art.
+   */
+  async pollServerVersion(): Promise<void> {
+    if (isAppShell() || !this.ws.profile || this.ui.authGate || this.ui.onboarding) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    const info = await fetchServerInfo().catch(() => null);
+    if (!info) return;
+    this.serverInfo = info;
+    const next = info.version !== this.version ? info.version : '';
+    if (this.ui.newVersion === next) return;
+    this.ui.newVersion = next;
+    if (next && isNewerVersion(info.version, this.version)) void notifyUpdateAvailable(this, info.version);
+    if (!this.isTyping() && !this.ui.study && !this.ui.tour) this.render();
+  }
+
+  /** Bar shown at the top of an open web tab when the server has a different build. */
+  updateReadyHtml(): string {
+    const version = this.ui.newVersion;
+    if (!version || isAppShell()) return '';
+    const newer = isNewerVersion(version, this.version);
+    return `<div class="update-ready-bar" role="status">
+      <span class="update-ready-icon">${icon(newer ? 'sparkles' : 'refresh-cw')}</span>
+      <span class="update-ready-text">${newer ? `New version ready — v${esc(version)} is on the server. Reload to get it.` : `The server is on v${esc(version)}. Reload to match it.`}</span>
+      <button type="button" class="btn btn-primary btn-sm" data-action="reload-app">${icon('refresh-cw')} Reload</button>
+    </div>`;
   }
 
   private bindLifecycle(): void {
@@ -452,6 +470,7 @@ export class App {
       const meta = getCloudMeta();
       if (meta.connected && meta.code && isOnline() && !this.cloudSyncing) void this.syncCloud(false);
       if (isAppShell()) void maybeAutoCheckAppUpdate(this);
+      else void this.pollServerVersion();
     });
   }
 
@@ -604,6 +623,7 @@ export class App {
       calendarPick: null,
       weeklyEdit: null,
       tour: null,
+      newVersion: '',
       account: null,
       vaultResult: null,
       toasts: [],
@@ -936,16 +956,24 @@ export class App {
       hapticTick();
       return;
     }
-    if (['subject', 'rag', 'knowledge', 'recall'].includes(this.ui.route)) {
-      this.go('subjects');
+    if (['subject', 'subjects', 'knowledge', 'recall', 'videos', 'answers', 'notes'].includes(this.ui.route)) {
+      this.go('study');
       return;
     }
-    if (this.ui.route === 'progress') {
-      this.go('papers');
+    if (this.ui.route === 'rag' || this.ui.route === 'timetable' || this.ui.route === 'tasks' || this.ui.route === 'examweek') {
+      this.go('plan');
+      return;
+    }
+    if (['papers', 'progress', 'pastpapers'].includes(this.ui.route)) {
+      this.go('practice');
+      return;
+    }
+    if (['tutor', 'coach', 'social', 'research'].includes(this.ui.route)) {
+      this.go('more');
       return;
     }
     if (this.ui.route === 'focus') {
-      this.go('study');
+      this.go('timer');
       return;
     }
     if (!MOBILE_NAV.some((item) => item.route === this.ui.route)) this.go('home');
@@ -976,8 +1004,20 @@ export class App {
         return renderSubjects(this);
       case 'subject':
         return renderSubjectPage(this);
+      case 'plan':
+        return renderPlanMenu(this);
       case 'study':
-        return renderStudyHub(this);
+        return renderStudyMenu(this);
+      case 'practice':
+        return renderPracticeMenu(this);
+      case 'more':
+        return renderMorePage(this);
+      case 'research':
+        return renderResearch(this);
+      case 'examweek':
+        return renderExamWeek(this);
+      case 'pastpapers':
+        return renderPastPapers(this);
       case 'rag':
         return renderRag(this);
       case 'knowledge':
@@ -1001,6 +1041,7 @@ export class App {
         return renderNotes(this);
       case 'tasks':
         return renderTasks(this);
+      case 'timer':
       case 'focus':
         return renderStudyHub(this);
       case 'timetable':
@@ -1097,7 +1138,7 @@ export class App {
     if (!f.running && !target && f.remaining >= f.total) return '';
     const label = target?.title || (f.mode === 'focus' ? 'Focus timer' : f.mode === 'long' ? 'Long break' : 'Short break');
     const short = label.length > 28 ? `${label.slice(0, 27)}…` : label;
-    return `<button type="button" class="topbar-timer ${f.running ? 'is-running' : ''} ${f.mode !== 'focus' ? 'is-break' : ''}" data-action="go" data-route="study" aria-label="Open study timer">
+    return `<button type="button" class="topbar-timer ${f.running ? 'is-running' : ''} ${f.mode !== 'focus' ? 'is-break' : ''}" data-action="go" data-route="timer" aria-label="Open study timer">
       ${icon(f.mode === 'focus' ? 'timer' : 'coffee')}
       <span class="topbar-timer-text"><span id="topbar-timer-text">${formatTimer(f.remaining)}</span><small>${esc(short)}</small></span>
     </button>`;
@@ -1175,28 +1216,26 @@ export class App {
     const due = this.analytics.due_now;
     const meta = getCloudMeta();
     const navActive = (route: Route) => this.ui.route === route
-      || (route === 'subjects' && ['subject', 'rag', 'knowledge', 'recall'].includes(this.ui.route))
-      || (route === 'papers' && this.ui.route === 'progress')
-      || (route === 'study' && this.ui.route === 'focus');
+      || (route === 'plan' && ['timetable', 'tasks', 'rag', 'examweek'].includes(this.ui.route))
+      || (route === 'study' && ['subject', 'subjects', 'knowledge', 'recall', 'videos', 'answers', 'notes'].includes(this.ui.route))
+      || (route === 'practice' && ['papers', 'progress', 'pastpapers'].includes(this.ui.route))
+      || (route === 'more' && ['tutor', 'coach', 'social', 'research'].includes(this.ui.route));
     const taskBadge = taskBuckets(this.ws, todayKey()).todayCount;
     const socialCache = loadSocialCache();
     const socialBadge = (socialCache?.incoming.length || 0) + (Number(socialCache?.me?.unread_messages) || 0);
     const navBadge = (route: Route) => {
-      if (route === 'social' && socialBadge > 0) return `<span class="nav-badge">${socialBadge > 9 ? '9+' : socialBadge}</span>`;
-      if (route === 'tasks' && taskBadge > 0) return `<span class="nav-badge">${taskBadge}</span>`;
+      if (route === 'more' && socialBadge > 0) return `<span class="nav-badge">${socialBadge > 9 ? '9+' : socialBadge}</span>`;
+      if (route === 'plan' && taskBadge > 0) return `<span class="nav-badge">${taskBadge > 9 ? '9+' : taskBadge}</span>`;
       return '';
     };
     const sideNav = NAV_GROUPS.map((group) => `<div class="nav-group">
-        <p class="nav-group-label">${esc(group.label)}</p>
+        ${group.label ? `<p class="nav-group-label">${esc(group.label)}</p>` : ''}
         ${group.items.map((item) => {
           const active = navActive(item.route);
           return `<button type="button" class="nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}<span>${esc(item.label)}</span>${navBadge(item.route)}</button>`;
         }).join('')}
       </div>`).join('');
     const mobileNav = MOBILE_NAV.map((item) => {
-      if (item.route === 'menu') {
-        return `<button type="button" class="mobile-nav-item mobile-nav-more" data-action="open-menu">${icon('menu')}<span>${esc(item.label)}</span></button>`;
-      }
       const active = navActive(item.route);
       return `<button type="button" class="mobile-nav-item ${active ? 'is-active' : ''}" data-action="go" data-route="${item.route}" ${active ? 'aria-current="page"' : ''}>${icon(item.icon)}${navBadge(item.route)}<span>${esc(item.label)}</span></button>`;
     }).join('');
@@ -1232,10 +1271,11 @@ export class App {
             <button type="button" class="topbar-date" data-action="go" data-route="timetable" aria-label="Open calendar" title="Open calendar">${icon('calendar-days')} <span>${esc(dateKey(Date.now()) === todayKey() ? new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date()) : '')}</span></button>
             <button type="button" class="icon-btn bordered mobile-sync-btn" data-action="open-sync" data-sync-pill-icon aria-label="Sync status">${icon(this.syncPillIconName())}</button>
             ${this.bellButtonHtml()}
-            <button type="button" class="icon-btn bordered desktop-menu-btn" data-action="open-menu" aria-label="Menu and account" title="Menu and account">${icon('menu')}</button>
+            <button type="button" class="icon-btn bordered desktop-menu-btn" data-action="go" data-route="more" aria-label="More pages" title="More pages">${icon('menu')}</button>
             <button type="button" class="topbar-avatar" data-action="open-settings" aria-label="Open settings">${avatarContent(profile.name, profileAvatar(this))}</button>
           </div>
         </header>
+        ${this.updateReadyHtml()}
         <main class="main" id="main-scroll">${renderNotices(this)}${view}</main>
       </div>
       <nav class="mobile-nav" aria-label="Mobile navigation">${mobileNav}</nav>
@@ -1248,13 +1288,21 @@ export class App {
     switch (this.ui.route) {
       case 'home':
         return p?.name ? `Hi, ${p.name.trim().split(/\s+/)[0]}` : 'Keystone';
+      case 'plan':
+        return 'Plan';
+      case 'study':
+        return 'Study';
+      case 'practice':
+        return 'Practice';
+      case 'more':
+        return 'More';
+      case 'timer':
+      case 'focus':
+        return 'Timer';
       case 'tasks':
         return 'Tasks';
       case 'timetable':
         return 'Calendar';
-      case 'study':
-      case 'focus':
-        return 'Study';
       case 'subjects':
         return 'Subjects';
       case 'subject':
@@ -1270,9 +1318,15 @@ export class App {
       case 'progress':
         return 'Progress';
       case 'notes':
-        return 'Vault';
+        return 'Notes';
       case 'tutor':
-        return 'Tutor';
+        return 'AI Tutor';
+      case 'research':
+        return 'Deep research';
+      case 'examweek':
+        return 'Exam week';
+      case 'pastpapers':
+        return 'Past papers';
       case 'coach':
         return 'Study coach';
       case 'videos':
@@ -1330,6 +1384,7 @@ export class App {
   }
 
   go(route: Route): void {
+    if (route === 'focus') route = 'timer';
     if (!ROUTES.includes(route)) return;
     const previousRoute = this.ui.route;
     if (route === 'papers' || this.ui.route === 'papers') this.clearFinishedPaperResults();
@@ -1361,6 +1416,8 @@ export class App {
     if (route === 'subject' && !this.ui.subjectPage.id) {
       this.ui.subjectPage.id = subjectIds(this.ws.profile)[0] || 'chemistry';
     }
+    // First visit for this user: open the guided tour on the new navigation.
+    if (!this.ui.tour) maybeStartTour(this);
     this.render();
   }
 
@@ -1484,7 +1541,8 @@ export class App {
   toastItemsHtml(): string {
     return this.ui.toasts.map((t) => `<div class="toast toast-${t.kind}" role="status">
       <span class="toast-icon">${icon(t.kind === 'success' ? 'check' : t.kind === 'error' ? 'circle-alert' : 'info')}</span>
-      <span>${esc(t.message)}</span>
+      <span class="toast-message">${esc(t.message)}</span>
+      ${t.action && t.actionLabel ? `<button type="button" class="toast-action" data-action="${esc(t.action)}">${esc(t.actionLabel)}</button>` : ''}
       <button type="button" class="toast-close" data-action="toast-dismiss" data-id="${esc(t.id)}" aria-label="Dismiss">${icon('x')}</button>
     </div>`).join('');
   }
@@ -1497,11 +1555,14 @@ export class App {
     }
   }
 
-  toast(message: string, kind: 'success' | 'error' | 'info' = 'success'): void {
+  toast(message: string, kind: 'success' | 'error' | 'info' = 'success', options?: { action?: string; actionLabel?: string; duration?: number }): void {
     const id = uid('toast');
-    this.ui.toasts = [...this.ui.toasts.slice(-3), { id, message, kind }];
+    const item = options?.action && options.actionLabel
+      ? { id, message, kind, action: options.action, actionLabel: options.actionLabel }
+      : { id, message, kind };
+    this.ui.toasts = [...this.ui.toasts.slice(-3), item];
     this.refreshToasts();
-    window.setTimeout(() => this.dismissToast(id), kind === 'error' ? 6500 : 4200);
+    window.setTimeout(() => this.dismissToast(id), options?.duration ?? (kind === 'error' ? 6500 : 4200));
   }
 
   dismissToast(id: string): void {
@@ -1867,8 +1928,9 @@ export class App {
       if (isAppShell()) {
         if (serverNewer) await checkAppUpdate(this);
         else await maybeAutoCheckAppUpdate(this);
-      } else if (serverNewer) {
-        this.toast(`A newer Keystone is on the server (v${info.version}). Reload the page to get the update.`, 'info');
+      } else {
+        this.ui.newVersion = info.version !== this.version ? info.version : '';
+        if (serverNewer) void notifyUpdateAvailable(this, info.version);
       }
     } else if (isAppShell()) {
       await maybeAutoCheckAppUpdate(this);

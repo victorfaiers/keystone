@@ -76,9 +76,12 @@ export function renderTutor(app: App): string {
   return `<div class="view tutor-view">
     <header class="view-head">
       <div>
-        <p class="eyebrow">Tutor</p>
+        <p class="eyebrow">AI Tutor</p>
         <h1 class="view-title">AI tutor</h1>
         <p class="view-sub">Ask about your subjects, or work through an exam question.</p>
+      </div>
+      <div class="head-actions">
+        <button type="button" class="btn btn-secondary" data-action="go" data-route="research">${icon('telescope')} Deep research</button>
       </div>
     </header>
 

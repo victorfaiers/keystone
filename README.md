@@ -8,16 +8,16 @@ download cards, sign-in and account creation, and the full web app at `/app/`. O
 command starts the website, web server and a SQLite database, and the RAG tracker,
 knowledge organisers, exam practice, progress tools, Pomodoro timer, school calendar
 import and revision timetable live inside the app.
-- **RAG (Red / Amber / Green) tracking** — 48 subjects and 1,610 subtopics across 283
+- **RAG (Red / Amber / Green) tracking** — 49 subjects and 1,645 subtopics across 290
   topics: the 11 core subjects (Chemistry, Biology and Physics Papers 1
   and 2, History Papers 1–3, Maths, English Language, English Literature, Spanish, IT
-  (Cambridge National), Graphics GCSE and Religious Studies) plus 37 more GCSE option subjects. Rate a subtopic with one tap or the R / A / G keys; Red
+  (Cambridge National), Graphics GCSE and Religious Studies) plus 38 more GCSE option subjects. Rate a subtopic with one tap or the R / A / G keys; Red
   rows lead the revision queue. Each subject has its own page with tabs for RAG,
   organisers, flashcards, exam practice and notes; Combined Science shows the
   Chemistry, Biology and Physics sheets together. The RAG tracker, knowledge library
   and exam practice show your core subjects plus the option subjects from your
   profile.
-- **Knowledge organisers, search and retrieval-augmented AI** — 300 organisers are
+- **Knowledge organisers, search and retrieval-augmented AI** — 307 organisers are
   bundled for offline search, one for every RAG topic, matched to the current AQA,
   Edexcel, OCR and Eduqas specifications. History and core-subject organisers open as
   full-page, printable study sheets with diagrams, key terms, examiner phrases,
@@ -38,8 +38,8 @@ import and revision timetable live inside the app.
   panel, provenance (Keystone originals written to the mark scheme, not official
   exam-board scripts) and links to real exemplar answers and examiner material on
   the web.
-- **Exam practice** — 433 original exam-style questions with mark schemes across all
-  48 subjects: full papers or quick practice, one question per page, connect-lines
+- **Exam practice** — 441 original exam-style questions with mark schemes across all
+  49 subjects: full papers or quick practice, one question per page, connect-lines
   matching, hints, knowledge organiser access, strict marking and a Grade 9 essay
   coach for English and History. Marking checks your answer against the local mark
   scheme first (typo-tolerant key-point matching for short answers and connect-lines)
@@ -529,7 +529,7 @@ build; `setup.sh` does the same unless a parent script already bumped.
   server (it does not bump the version; versions come from GitHub commits), stops the
   old server (from `.keystone-data/keystone.pid`), starts the new build, waits for
   `/api/health` and prints the live version. You do not need to restart it by hand.
-- **Home beta server:** push to `main`, then update from **Server admin** in Settings, which pulls the newest code and restarts the server by itself. Run `scripts\install-server-task.ps1` on Windows or
+- **Home beta server:** push to `main`, then update from **Server admin** in Settings, which pulls the newest code and restarts the server by itself. Turn on **Admin → Server → Update after release** to let the server back up, rebuild and restart by itself after each push (off by default). Run `scripts\install-server-task.ps1` on Windows or
   `scripts/run-server.sh` on Linux/macOS to keep the server running and restart it
   after crashes and updates. Set `KEYSTONE_HOST=0.0.0.0` to reach it from other
   devices in the house. See [docs/RUNNING.md](docs/RUNNING.md).
@@ -547,7 +547,10 @@ build; `setup.sh` does the same unless a parent script already bumped.
   (each bumps the version) and install the new package over the old one. Your data
   stays in the app's native autosave file and WebView storage, and syncs from your
   server once you sign in to it in Account.
-- **GitHub flow:** push every change to `main` so servers can auto-update. The
+- **GitHub flow:** push every change to `main`. Servers can turn on **Update after
+  release** in the admin panel to back up, rebuild and restart by themselves after a
+  new release; it is off by default, and an admin can always press **Update server**
+  by hand. The
   public repository is <https://github.com/victorfaiers/keystone>. The `Release Keystone` workflow
   (`.github/workflows/release.yml`) sets the version from the pushed tag, builds the
   website + server, the Windows installer and the Android APK, and publishes them on
@@ -604,8 +607,7 @@ no RAG sheet, or the AI tutor's retrieval probes find no organiser (for example 
 Maths query, a Spanish grammar query or an RS quote). It also prints a per-subject
 count of RAG rows, organisers and questions; it also checks that every option subject
 has a RAG sheet, an organiser for every topic, practice questions for every paper and
-official paper link. Current total: 48 subjects, 1,610 RAG rows, 283 topics, 283
-knowledge organisers and 433 practice questions (37 option subjects).
+official paper link. Current total: 49 subjects, 1,645 RAG rows, 290 topics, 307 knowledge organisers and 441 practice questions (38 option subjects).
 
 The Rust test suite covers curriculum, scheduling, notes, vault sync including trash
 backup, sync/CRDT, RAG marks, AI parsing, knowledge context and crypto, plus server

@@ -179,6 +179,14 @@ export function clearNotifyHistory(): void {
   saveHistory([]);
 }
 
+/** Put a snapshot back after "Clear all" (Undo), keeping any notifications that arrived since. */
+export function replaceNotifyHistory(items: NotifyItem[]): void {
+  const current = loadNotifyHistory();
+  const seen = new Set(current.map((n) => n.id));
+  const restored = items.filter((n) => !seen.has(n.id));
+  saveHistory([...current, ...restored].sort((a, b) => b.at - a.at));
+}
+
 export function inQuietHours(s = loadNotifySettings(), now = new Date()): boolean {
   if (!s.quiet || s.quietStart === s.quietEnd) return false;
   const h = now.getHours();

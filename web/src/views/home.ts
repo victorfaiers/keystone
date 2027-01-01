@@ -4,6 +4,7 @@ import { findTaskSubtopic, subjectRagCounts } from '../taskLinks';
 import { studyStats } from '../studyStats';
 import { dateKey, dueLabel, esc, examCountdown, greeting, icon, plural, tint, todayKey } from '../ui';
 import { formatFocusMinutes } from './social';
+import { isExamWeekOn, loadExamWeek } from '../examWeek';
 
 function subjectMeta(profile: { maths_tier: string; science_tier: string; science_route: string }, subject: { id: string; qualification: string }): string {
   if (subject.id === 'mathematics') return `Maths · ${profile.maths_tier === 'higher' ? 'Higher' : 'Foundation'}`;
@@ -48,6 +49,12 @@ export function renderHome(app: App): string {
         <button type="button" class="btn btn-primary" data-action="start-smart-mix">${icon('zap')} Smart Mix</button>
       </div>
     </header>
+
+    ${isExamWeekOn() ? `<button type="button" class="ex-home-banner" data-action="go" data-route="examweek">
+      <span class="ex-home-banner-icon" aria-hidden="true">${icon('heart')}</span>
+      <span class="ex-home-banner-copy"><strong>Exam week mode is on.</strong><small>Minimum day: ${loadExamWeek().minMinutes} minutes. New work is paused. Open your calm card.</small></span>
+      ${icon('arrow-right')}
+    </button>` : ''}
 
     <div class="home-grid">
       <div class="home-main">
@@ -159,7 +166,7 @@ export function renderHome(app: App): string {
             <div><dt>Today</dt><dd>${reviewed}<small>/${goal}</small></dd></div>
             <div><dt>30-day recall</dt><dd>${retention}</dd></div>
           </dl>
-          <button type="button" class="btn btn-secondary btn-sm btn-block" data-action="go" data-route="study">${icon('timer')} Open study timer</button>
+          <button type="button" class="btn btn-secondary btn-sm btn-block" data-action="go" data-route="timer">${icon('timer')} Open study timer</button>
         </section>
       </aside>
     </div>

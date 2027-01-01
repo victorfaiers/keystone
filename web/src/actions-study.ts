@@ -5,6 +5,7 @@
 
 import type { App } from './app';
 import { openAiCards, sendTutorMessage } from './actions';
+import { examWeekPaused } from './examWeek';
 import { resetAccountPanels } from './actions-account';
 import { handleKoAction, handleKoForm, handleKoInput } from './actions-ko';
 import { apiFetch, clearAccountCache, clearAuthToken, clearDeviceWorkspace, clearNativeStorage, command, getCloudMeta, isAiConfigured, isOnline, saveCloudMeta, setGuestMode } from './core';
@@ -32,6 +33,8 @@ import {
 import { aiHintForQuestion, aiMarkAnswer, aiPointsToAwards, aiPointsToChecks, continueEssayCoach, finalEssayAudit, isEssayQuestion, isMatchingQuestion, startEssayCoach } from './marking';
 import { autoMarkPaper, autoMarkQuestion, summarizeAutoMark, type AutoMarkOutcome } from './autoMark';
 import { defaultBoardFor } from './examSchemes';
+import { setSubjectTarget } from './targetGrades';
+import { addDonePaper, paperOptionsFor, removeDonePaper, setTrackerBoard, setTrackerSubject, toggleDonePaper, updateDoneScore } from './pastPapers';
 import { allQuestions, customQuestions, findQuestion, questionAllowedForProfile, questionsForPaper } from './paperBank';
 import { blankDraftQuestion, blankImportDraft, draftsToQuestions, extractPdfText, parsePaperJson, parsePaperText, type ImportDraft } from './paperImport';
 import {
@@ -41,7 +44,7 @@ import {
   type RevisionConfig, type RevisionOverride, type UserEvent, type WeeklyBlock,
 } from './revision';
 import { WP_GRID_END, WP_GRID_START, WP_SCALE } from './weeklyPlanDrag';
-import { TOUR_STEPS } from './tour';
+import { TOUR_STEPS, markTourSeen } from './tour';
 import { STUDY_LIST, loadTaskLists, taskListInfo, taskViewsFor } from './taskSystem';
 import { cycleSpotifyPosition, getMusic, hideSpotify, playSpotify, setMusicTrack, setMusicVolume, setSpotifyUrl, showSpotify, spotifyEmbedUrl, stopAllMusic, stopSpotify, toggleMusic, toggleSpotifyCollapsed } from './music';
 import { setSpotifyDraft, setSpotifyError } from './views/music';
@@ -151,7 +154,7 @@ function startStudyTask(app: App, taskId: string): void {
   if (!task.subject_id) {
     setPomoTarget(app, null);
     app.toast(`Focus started: ${task.title}`, 'success');
-    if (app.ui.route !== 'study') go(app, 'study');
+    if (app.ui.route !== 'timer' && app.ui.route !== 'focus') go(app, 'timer');
     else app.render();
     return;
   }
@@ -1693,6 +1696,8 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
         app.toast('No saved attempt to resume.', 'info');
         return true;
       }
+      // Start the question clock fresh on resume so time away is never counted.
+      attempt.questionStartedAt = Date.now();
       app.ui.papers.attempt = attempt;
       app.ui.papers.subjectId = attempt.subjectId || app.ui.papers.subjectId;
       app.ui.papers.paper = attempt.paperId || app.ui.papers.paper;
@@ -1792,10 +1797,13 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       if (attempt.paused) {
         attempt.paused = false;
         attempt.timerDeadline = Date.now() + (attempt.remainingSec ?? 0) * 1000;
+        attempt.questionStartedAt = Date.now();
       } else {
         if (attempt.timerDeadline) attempt.remainingSec = Math.max(0, Math.ceil((attempt.timerDeadline - Date.now()) / 1000));
+        addCurrentTime(attempt);
         attempt.paused = true;
         attempt.timerDeadline = null;
+        attempt.questionStartedAt = 0;
       }
       saveActiveAttempt(attempt);
       app.render();
@@ -1812,14 +1820,21 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       startAttempt(app, attempt.ids, { kind, title: `${attempt.title} · Retry` });
       return true;
     }
-    case 'papers-end':
-      if (app.ui.papers.attempt && !app.ui.papers.attempt.finished) saveActiveAttempt(app.ui.papers.attempt);
+    case 'papers-end': {
+      const attempt = app.ui.papers.attempt;
+      if (attempt && !attempt.finished) {
+        // Bank the time spent on the current question, then clear the clock.
+        if (!attempt.paused) addCurrentTime(attempt);
+        attempt.questionStartedAt = 0;
+        saveActiveAttempt(attempt);
+      }
       app.ui.papers.attempt = null;
       app.ui.papers.answer = '';
       app.ui.papers.view = 'library';
       app.ui.papers.hint = { open: false, loading: false, text: '', error: '' };
       app.render();
       return true;
+    }
     case 'papers-discard':
       removeStore(STORAGE.attempt);
       app.ui.papers.attempt = null;
@@ -1969,6 +1984,34 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       app.ui.progress.tab = (ds.tab as typeof app.ui.progress.tab) || 'overview';
       app.render();
       return true;
+    case 'open-progress-tab': {
+      const tab = ds.tab || 'overview';
+      app.ui.progress.tab = (['overview', 'mistakes', 'mocks', 'planner', 'targets', 'timing'].includes(tab) ? tab : 'overview') as typeof app.ui.progress.tab;
+      app.go('progress');
+      return true;
+    }
+    case 'open-essay-practice':
+      if (examWeekPaused(app)) return true;
+      app.ui.papers.setFilter = 'essay';
+      app.go('papers');
+      return true;
+    case 'pastpaper-toggle': {
+      const year = Number(ds.year);
+      const subjectId = ds.subjectId || '';
+      const board = ds.board || '';
+      const paperId = ds.paperId || '';
+      if (!subjectId || !board || !paperId || !Number.isFinite(year)) return true;
+      const res = toggleDonePaper({ subjectId, board, year, series: ds.series || 'May/June', paperId, paperTitle: ds.paperTitle || paperId });
+      app.toast(res.done ? 'Paper ticked off as done.' : 'Paper marked as unused.', res.done ? 'success' : 'info');
+      app.render();
+      return true;
+    }
+    case 'pastpaper-delete': {
+      if (!id) return true;
+      if (removeDonePaper(id)) app.toast('Paper removed from the tracker.', 'info');
+      app.render();
+      return true;
+    }
     case 'progress-subject':
       app.ui.progress.subjectId = id || 'all';
       app.render();
@@ -2087,12 +2130,14 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       app.ui.calTray = null;
       app.ui.weeklyEdit = null;
       dismissNotice('welcome');
+      markTourSeen(app);
       app.ui.tour = { step: 0 };
       app.render();
       return true;
     case 'tour-next': {
       if (!app.ui.tour) return true;
       if (app.ui.tour.step >= TOUR_STEPS.length - 1) {
+        markTourSeen(app);
         app.ui.tour = null;
       } else {
         app.ui.tour = { step: app.ui.tour.step + 1 };
@@ -2107,6 +2152,7 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
       }
       return true;
     case 'tour-skip':
+      markTourSeen(app);
       app.ui.tour = null;
       app.render();
       return true;
@@ -2645,10 +2691,9 @@ export function handleStudyAction(app: App, action: string, target: HTMLElement,
 
     // ---------------- Menu, account, tutor ----------------
     case 'open-menu':
-      app.ui.modal = 'menu';
-      // Opening the menu checks for new messages and friend requests, so the bell shows them at once.
+      // The old menu sheet now lives at the More page. Refresh social counts on the way in.
       if (app.ui.account) void import('./profileStore').then((m) => m.refreshSocial(app));
-      app.render();
+      app.go('more');
       return true;
     case 'tutor-knowledge':
       app.ui.tutor.useKnowledge = !app.ui.tutor.useKnowledge;
@@ -2834,6 +2879,16 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
     return true;
   }
   const kind = el.dataset.change || '';
+  if (kind === 'pastpaper-subject') {
+    setTrackerSubject(app, el.value || '');
+    app.render();
+    return true;
+  }
+  if (kind === 'pastpaper-board') {
+    setTrackerBoard(app, el.value || '');
+    app.render();
+    return true;
+  }
   if (kind === 'music-track') {
     setMusicTrack(el.value as Parameters<typeof setMusicTrack>[0]);
     app.render();
@@ -2966,6 +3021,57 @@ export function handleStudyChange(app: App, el: HTMLInputElement | HTMLTextAreaE
 /** Form submit events. Returns true when handled. */
 export async function handleStudyForm(app: App, form: HTMLFormElement): Promise<boolean> {
   if (await handleKoForm(app, form)) return true;
+  if (form.dataset.form === 'target-set') {
+    const fd = new FormData(form);
+    const subjectId = String(fd.get('subjectId') || '');
+    const rawGrade = String(fd.get('grade') || '').trim();
+    const grade = rawGrade === '' ? null : Number(rawGrade);
+    if (!subjectId) return true;
+    const map = setSubjectTarget(subjectId, grade);
+    const info = app.catalog.find((s) => s.id === subjectId);
+    const name = info?.short_name || info?.name || subjectId;
+    const saved = map[subjectId]?.grade ?? null;
+    app.toast(saved !== null ? `Target set: Grade ${saved} in ${name}.` : `Target removed for ${name}.`, saved !== null ? 'success' : 'info');
+    app.render();
+    return true;
+  }
+  if (form.dataset.form === 'pastpaper-add') {
+    const fd = new FormData(form);
+    const subjectId = String(fd.get('subjectId') || '');
+    const board = String(fd.get('board') || '');
+    const year = Number(fd.get('year'));
+    const series = String(fd.get('series') || 'May/June');
+    const paperId = String(fd.get('paperId') || '');
+    if (!subjectId || !board || !paperId || !Number.isFinite(year)) {
+      app.toast('Choose a year and paper first.', 'error');
+      return true;
+    }
+    const meta = paperOptionsFor(subjectId, board).find((p) => p.id === paperId);
+    const res = addDonePaper({
+      subjectId, board, year, series, paperId, paperTitle: meta?.title || paperId,
+      score: fd.get('score'), total: fd.get('total'),
+    });
+    if (!res) {
+      app.toast('Could not add that paper. Check the year and paper.', 'error');
+      return true;
+    }
+    app.toast(res.added ? 'Paper added to your tracker.' : 'Paper updated in your tracker.', 'success');
+    app.render();
+    return true;
+  }
+  if (form.dataset.form === 'pastpaper-score') {
+    const fd = new FormData(form);
+    const paperId = String(fd.get('id') || '');
+    const updated = updateDoneScore(paperId, String(fd.get('score') || ''), String(fd.get('total') || ''));
+    if (!updated) {
+      app.toast('That paper is no longer in the tracker.', 'error');
+      app.render();
+      return true;
+    }
+    app.toast(updated.score !== null && updated.total !== null ? `Score saved: ${updated.score}/${updated.total}.` : 'Score saved.', 'success');
+    app.render();
+    return true;
+  }
   if (form.dataset.form === 'coursework-add') {
     const fd = new FormData(form);
     const subjectId = String(fd.get('subject_id') || app.ui.subjectPage.id || '');

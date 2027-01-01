@@ -52,9 +52,9 @@ export function renderStudyHub(app: App): string {
   return `<div class="view study-hub">
     <header class="view-head study-head">
       <div>
-        <p class="eyebrow">Study</p>
-        <h1 class="view-title">Study timer</h1>
-        <p class="view-sub">Focus timer and a quick start for your next task or subject.</p>
+        <p class="eyebrow">Timer</p>
+        <h1 class="view-title">Timer</h1>
+        <p class="view-sub">Focus timer, study soundtrack and a quick start for your next task or subject.</p>
       </div>
       <div class="head-actions">
         <button type="button" class="btn btn-secondary" data-action="go" data-route="tasks">${icon('list-checks')} Open Tasks</button>

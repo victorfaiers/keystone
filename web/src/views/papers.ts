@@ -414,7 +414,7 @@ function resultsHtml(app: App, attempt: PaperAttempt): string {
               <summary class="pq-result-row">
                 <span class="pq-result-icon">${icon(tone === 'full' ? 'circle-check' : tone === 'partial' ? 'circle' : 'circle-alert')}</span>
                 <span class="pq-result-main"><strong>${index + 1}. ${esc(q.topic)}</strong><small>${esc(q.question.length > 130 ? `${q.question.slice(0, 129)}…` : q.question)}</small></span>
-                <span class="pq-result-meta"><b>${res.gained}/${res.total}</b><small>${res.confidence ? `${res.confidence} confidence` : 'not rated'}</small></span>
+                <span class="pq-result-meta"><b>${res.gained}/${res.total}</b><small>${res.seconds ? `${fmtDuration(res.seconds)} · ` : ''}${res.confidence ? `${res.confidence} confidence` : 'not rated'}</small></span>
                 ${icon('chevron-down')}
               </summary>
               <div class="pq-result-detail">

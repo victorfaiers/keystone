@@ -16,19 +16,21 @@ interface TourStep {
 }
 
 const NAV_HOME = ['.nav-item[data-route="home"]', '.mobile-nav-item[data-route="home"]'];
-const NAV_TASKS = ['.nav-item[data-route="tasks"]', '.mobile-nav-item[data-route="tasks"]'];
-const NAV_CALENDAR = ['.nav-item[data-route="timetable"]', '.mobile-nav-item[data-route="timetable"]'];
-const WEEKLY_BUTTON = ['.cal-head [data-action="open-weekly-plan"]', '[data-action="open-weekly-plan"]'];
+const NAV_PLAN = ['.nav-item[data-route="plan"]', '.mobile-nav-item[data-route="plan"]'];
+const NAV_TIMER = ['.nav-item[data-route="timer"]', '.mobile-nav-item[data-route="timer"]'];
+const NAV_STUDY = ['.nav-item[data-route="study"]', '.mobile-nav-item[data-route="study"]'];
+const NAV_PRACTICE = ['.nav-item[data-route="practice"]', '.mobile-nav-item[data-route="practice"]'];
+const NAV_MORE = ['.nav-item[data-route="more"]', '.mobile-nav-item[data-route="more"]'];
 
 export const TOUR_STEPS: TourStep[] = [
   {
     id: 'welcome',
     title: 'Take the one-minute tour',
-    body: 'Keystone will point at the buttons to press, one step at a time. You can skip the tour at any point.',
+    body: 'Keystone has six tabs: <strong>Home, Plan, Timer, Study, Practice</strong> and <strong>More</strong>. Press each glowing button to see what is inside. You can skip the tour at any point.',
   },
   {
     id: 'home',
-    title: 'Your study desk',
+    title: 'Home',
     body: 'Press <strong>Home</strong> to see what is due today, your next task and a quick way to start studying.',
     targets: NAV_HOME,
     advanceOnClick: true,
@@ -36,38 +38,89 @@ export const TOUR_STEPS: TourStep[] = [
     placement: 'right',
   },
   {
-    id: 'tasks',
-    title: 'Every task in one place',
-    body: 'Press <strong>Tasks</strong>. Use Brain dump, Homework and Study plan lists, or add a task of your own.',
-    targets: NAV_TASKS,
+    id: 'plan',
+    title: 'Plan',
+    body: 'Press <strong>Plan</strong> for your calendar, tasks and RAG tracker with a preview of each. Each one also opens as its own full page. Build your week with AI planning or the study coach.',
+    targets: NAV_PLAN,
     advanceOnClick: true,
-    hint: 'Press the glowing Tasks button.',
+    hint: 'Press the glowing Plan button.',
     placement: 'right',
   },
   {
-    id: 'calendar',
-    title: 'Plan your week',
-    body: 'Press <strong>Calendar</strong>. Your school lessons, revision blocks and your own events sit side by side on one week.',
-    targets: NAV_CALENDAR,
+    id: 'timer',
+    title: 'Timer',
+    body: 'Press <strong>Timer</strong> for the Pomodoro focus timer, the study soundtrack and what to do next.',
+    targets: NAV_TIMER,
     advanceOnClick: true,
-    hint: 'Press the glowing Calendar button.',
+    hint: 'Press the glowing Timer button.',
     placement: 'right',
   },
   {
-    id: 'weekly',
-    title: 'Build your normal week',
-    body: 'Press <strong>Weekly plan</strong>. Set school and club times, then drag study blocks to the days and times that suit you. It repeats every week, and it works even without a school calendar file.',
-    targets: WEEKLY_BUTTON,
+    id: 'study',
+    title: 'Study',
+    body: 'Press <strong>Study</strong> for knowledge organisers, flashcards, videos, notes and Grade 9 model answers. Every card opens its own page, with AI helpers alongside.',
+    targets: NAV_STUDY,
     advanceOnClick: true,
-    hint: 'Press the glowing Weekly plan button.',
-    placement: 'bottom',
+    hint: 'Press the glowing Study button.',
+    placement: 'right',
+  },
+  {
+    id: 'practice',
+    title: 'Practice',
+    body: 'Press <strong>Practice</strong> for exam questions with AI marking, AI quizzes, essay practice, past papers, target grades and the timing report.',
+    targets: NAV_PRACTICE,
+    advanceOnClick: true,
+    hint: 'Press the glowing Practice button.',
+    placement: 'right',
+  },
+  {
+    id: 'more',
+    title: 'More',
+    body: 'Press <strong>More</strong> for the AI Tutor, Deep research, study coach, social, settings and every other page in the app.',
+    targets: NAV_MORE,
+    advanceOnClick: true,
+    hint: 'Press the glowing More button.',
+    placement: 'right',
   },
   {
     id: 'finish',
     title: "That's the tour",
-    body: 'You can replay this tour any time from <strong>Help</strong> in the menu. Change subjects, timetable and weekly plan in <strong>Settings</strong>.',
+    body: 'You can replay this tour any time from <strong>Settings → About</strong>, or from <strong>More → Replay the tour</strong>. Change subjects, timetable and weekly plan in <strong>Settings</strong>.',
   },
 ];
+
+const TOUR_KEY_PREFIX = 'keystone.tour.v2.';
+
+/** One tour key per account (or local profile), so each user sees the tour once. */
+export function tourSeenKey(app: App): string {
+  const userId = app.ui?.account?.user?.id || app.ws?.profile?.id || 'local';
+  return `${TOUR_KEY_PREFIX}${userId}`;
+}
+
+export function isTourSeen(app: App): boolean {
+  try {
+    return localStorage.getItem(tourSeenKey(app)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markTourSeen(app: App): void {
+  try {
+    localStorage.setItem(tourSeenKey(app), '1');
+  } catch {
+    /* private mode or storage full: the tour may show again next time */
+  }
+}
+
+/** Start the tour automatically once per user. Returns true when the tour was opened. */
+export function maybeStartTour(app: App): boolean {
+  if (!app || app.ui.tour || app.ui.onboarding || app.ui.authGate || app.ui.study || app.ui.cover || !app.ws?.profile) return false;
+  if (isTourSeen(app)) return false;
+  markTourSeen(app);
+  app.ui.tour = { step: 0 };
+  return true;
+}
 
 let lastTourKey = '';
 

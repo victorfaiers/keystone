@@ -16,6 +16,11 @@ import { handleCustomAction, handleCustomChange, handleCustomForm } from './acti
 import { handleAvatarFile, handleProfileAction, handleProfileChange, handleProfileForm, handleProfileInput, profileBoot } from './actions-profile';
 import { handleAccountAction, handleAccountChange, handleAccountForm, loadAccountSettingsTab, resetAccountPanels } from './actions-account';
 import { handleCoachAction } from './coach';
+import { handleResearchAction, handleResearchForm, handleResearchInput } from './deepResearch';
+import { maybeStartTour } from './tour';
+import { handleAccessibilityAction } from './accessibility';
+import { examWeekPaused, handleExamWeekAction } from './examWeek';
+import { handleTimetableViewAction } from './timetableView';
 import { saveLocalProfile } from './profileStore';
 import { collapseVaultList } from './sidebar';
 import { notifyUpdateAvailable } from './notifications';
@@ -109,7 +114,11 @@ export async function handleAction(app: App, action: string, target: HTMLElement
     if (await handleProfileAction(app, action, target)) return;
     if (await handleAccountAction(app, action, target)) return;
     if (handleCoachAction(app, action)) return;
+    if (handleAccessibilityAction(app, action, target)) return;
+    if (handleExamWeekAction(app, action, target)) return;
+    if (handleTimetableViewAction(app, action, target)) return;
     if (await handleCustomAction(app, action, target)) return;
+    if (await handleResearchAction(app, action, target)) return;
     switch (action) {
       // ---------- shell & modals ----------
       case 'go': {
@@ -129,6 +138,9 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         break;
       case 'toast-dismiss':
         if (id) app.dismissToast(id);
+        break;
+      case 'reload-app':
+        window.location.reload();
         break;
       case 'open-sync':
         openSync(app);
@@ -344,7 +356,11 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         toggleTask(app, id);
         break;
       case 'open-task-modal':
+        if (examWeekPaused(app)) break;
         openTaskComposer(app, ds.list || '');
+        break;
+      case 'examweek-open':
+        app.go('examweek');
         break;
       case 'edit-task': {
         const view = taskViewFor(app.ws, id);
@@ -467,6 +483,7 @@ export async function handleAction(app: App, action: string, target: HTMLElement
         break;
       }
       case 'open-ai-cards':
+        if (examWeekPaused(app)) break;
         openAiCards(app);
         break;
       case 'ai-card-remove': {
@@ -876,8 +893,9 @@ async function runNamedAction(app: App, name: string): Promise<void> {
     case 'start-smart-mix': app.startSmartMix(); break;
     case 'new-note': newNote(app); break;
     case 'new-card': openNewCard(app, null); app.render(); break;
-    case 'open-task-modal': openTaskComposer(app, ''); break;
-    case 'open-ai-cards': openAiCards(app); break;
+    case 'open-task-modal': if (!examWeekPaused(app)) openTaskComposer(app, ''); break;
+    case 'open-ai-cards': if (!examWeekPaused(app)) openAiCards(app); break;
+    case 'examweek-open': app.go('examweek'); break;
     case 'open-sync': openSync(app); break;
     case 'open-vault': app.ui.modal = 'vault'; app.render(); break;
     case 'open-settings': app.ui.modal = 'settings'; app.ui.settingsTab = 'profile'; app.render(); break;
@@ -1033,6 +1051,8 @@ async function submitOnboarding(app: App, form: HTMLFormElement): Promise<void> 
         : 'Your study desk is ready. Starter decks and unit maps are waiting.';
       app.toast(ready, 'success');
       app.persistUi();
+      // New user: show the guided tour of the six tabs once.
+      if (!app.ui.tour) maybeStartTour(app);
       app.render();
     }
   } catch (error) {
@@ -3160,6 +3180,7 @@ export async function handleForm(app: App, form: HTMLFormElement): Promise<void>
     if (await handleProfileForm(app, form)) return;
     if (await handleAccountForm(app, form)) return;
     if (await handleCustomForm(app, form)) return;
+    if (await handleResearchForm(app, form)) return;
     switch (name) {
       case 'onboarding': await submitOnboarding(app, form); break;
       case 'quick-task': await submitQuickTask(app, form); break;
@@ -3174,6 +3195,18 @@ export async function handleForm(app: App, form: HTMLFormElement): Promise<void>
       case 'tutor': {
         const text = field(form, '#tutor-input') || app.ui.tutor.input;
         await sendTutorMessage(app, text);
+        break;
+      }
+      case 'ai-quiz': {
+        if (examWeekPaused(app)) break;
+        const fd = new FormData(form);
+        const subjectId = String(fd.get('subjectId') || '');
+        const count = Math.max(1, Math.min(10, Number(fd.get('count')) || 5));
+        const subject = subjectId ? app.catalog.find((s) => s.id === subjectId) : null;
+        app.ui.tutor.useKnowledge = true;
+        app.go('tutor');
+        const prompt = `Quiz me with ${count} GCSE exam-style questions${subject ? ` on ${subject.name}` : ''}. Ask one question at a time. After I answer, mark it strictly, give the marks and the reason for each mark, then ask the next question. Start with question 1 now.`;
+        await sendTutorMessage(app, prompt);
         break;
       }
       case 'account-auth': await submitAccountAuth(app, form); break;
@@ -3197,6 +3230,7 @@ export async function handleForm(app: App, form: HTMLFormElement): Promise<void>
 export function handleInput(app: App, el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): void {
   const target = el as HTMLInputElement;
   if (handleProfileInput(app, el)) return;
+  if (handleResearchInput(app, el)) return;
   const ob = target.dataset.ob;
   if (ob !== undefined && target.type !== 'checkbox') {
     const d = app.ui.onboarding;

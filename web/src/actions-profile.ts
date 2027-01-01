@@ -8,7 +8,7 @@ import {
 import { mountIcons } from './icons';
 import {
   checkAdminAlerts, checkTaskDigest, clearNotifyHistory, getNotify, loadNotifyHistory, markAllRead, markNotifyRead,
-  pushNotification, refreshNotifyDots, removeNotify, removeSocialNotify, requestNotifyPermission, saveNotifySettings, syncNativeBackground, syncNativeSchedule,
+  pushNotification, refreshNotifyDots, removeNotify, removeSocialNotify, replaceNotifyHistory, requestNotifyPermission, saveNotifySettings, syncNativeBackground, syncNativeSchedule,
 } from './notifications';
 import {
   CURATED_TAGS, afterAccountLoaded, clearSocialCache, loadSocialCache, localProfile, pushLocalProfile, refreshSocial, saveLocalProfile, saveSocialCache, syncStudyActivity,
@@ -19,6 +19,8 @@ import { copyText, icon } from './ui';
 
 const MAX_TAGS = 5;
 const PROFILE_TOGGLES = ['social_enabled', 'allow_friends', 'share_study_time', 'show_badges', 'private_profile'] as const;
+/** Notifications removed by "Clear all", kept for a few seconds so Undo can restore them. */
+let pendingCleared: { items: ReturnType<typeof loadNotifyHistory>; at: number } | null = null;
 const NOTIFY_TOGGLES = ['enabled', 'updates', 'tasks', 'study', 'social', 'admin'] as const;
 
 function msg(error: unknown): string {
@@ -420,10 +422,31 @@ export async function handleProfileAction(app: App, action: string, target: HTML
       return true;
     }
     case 'notify-clear': {
+      const items = loadNotifyHistory();
       clearNotifyHistory();
-      app.toast('All notifications cleared.', 'info');
-      app.render();
       refreshNotifyDots();
+      if (items.length > 0) {
+        pendingCleared = { items, at: Date.now() };
+        app.toast('All notifications cleared.', 'info', { action: 'notify-undo-clear', actionLabel: 'Undo', duration: 8000 });
+      } else {
+        pendingCleared = null;
+        app.toast('All notifications cleared.', 'info');
+      }
+      app.render();
+      return true;
+    }
+    case 'notify-undo-clear': {
+      if (!pendingCleared || Date.now() - pendingCleared.at > 15000) {
+        pendingCleared = null;
+        app.toast('That undo has expired.', 'info');
+        return true;
+      }
+      const restore = pendingCleared.items;
+      pendingCleared = null;
+      replaceNotifyHistory(restore);
+      refreshNotifyDots();
+      app.toast('Notifications restored.', 'success');
+      app.render();
       return true;
     }
     case 'notify-clear-social': {
